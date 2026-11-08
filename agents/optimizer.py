@@ -11,6 +11,7 @@ from agents.tokens import countTokens, DEFAULT_TARGET
 from agents.locks import findBrokenLocks
 from agents.intent import findIntentChanges
 from agents.vagueness import findDroppedOptions
+from agents.style import findDroppedStyle
 from agents.validator import ValidationResult
  
 #A rewrite is short, so a minute is plenty; a hung call raises APITimeoutError, which the orchestrator catches
@@ -388,8 +389,9 @@ def buildUserMessage(prompt: str, issues: list[str], rejectedAttempts: list[Reje
 * @brief Lists everything a rewrite dropped or changed from the original.
 * @post
 * 1. The rewrite is checked against the original's locks (code blocks, inline code,
-*    URLs, rules, numbered steps, numbers, see locks.py), its tasks (intent.py) and
-*    its options (a "maybe" that was cut, vagueness.py).
+*    URLs, rules, numbered steps, numbers, see locks.py), its tasks (intent.py),
+*    its options (a "maybe" that was cut, vagueness.py) and its tone, wording, length,
+*    format and audience (style.py).
 * 2. One line per problem is returned; an empty list means the rewrite keeps everything.
 * 3. The Optimizer's submit_rewrite tool and the orchestrator both use this, so the
 *    model sees exactly what the pipeline would reject.
@@ -397,7 +399,8 @@ def buildUserMessage(prompt: str, issues: list[str], rejectedAttempts: list[Reje
 def findRewriteProblems(original: str, rewrite: str) -> list[str]:
     return (findBrokenLocks(original, rewrite)
             + findIntentChanges(original, rewrite)
-            + findDroppedOptions(original, rewrite))
+            + findDroppedOptions(original, rewrite)
+            + findDroppedStyle(original, rewrite))
 
 """
 * @brief Lists why a changed submission can't be accepted yet, cheapest check first.

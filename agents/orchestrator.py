@@ -13,6 +13,7 @@ from agents.locks import extractLocks
 from agents.local_rewrite import localRewrite, isFillerOnlyEdit
 from agents.intent import detectIntent, describeIntent
 from agents.vagueness import findVagueness, findOptionalMarkers, VaguenessReport
+from agents.style import describeStyle
 from agents.prompt_types import detectPromptTypes, combineProfiles, DEFAULT_TYPE
 from agents.tokens import countTokens, DEFAULT_TARGET
 
@@ -95,7 +96,10 @@ class AttemptOutcome:
 * 2. Then every constraint and number lock (locks.py), as "rule: ..." and "number: ..." lines.
 * 3. Then every optional request ("Maybe add tests."), as "optional: ..." lines, so the "maybe"
 *    isn't cut as filler.
-* 4. These are the same things the local checks reject a rewrite for, so the Optimizer sees
+* 4. Then what the answer should be like (style.py), one line per family: "tone: professional / polished
+*    (asked 2 times, once is enough); not casual". A requirement asked in several sentences is one line,
+*    so the Optimizer can say it once instead of keeping every repeat.
+* 5. These are the same things the local checks reject a rewrite for, so the Optimizer sees
 *    them before its first attempt instead of only after a rejection.
 """
 def buildMustPreserve(prompt: str) -> list[str]:
@@ -104,6 +108,7 @@ def buildMustPreserve(prompt: str) -> list[str]:
         if lock.kind in PRESERVE_LOCK_KINDS:
             items.append(f"{'rule' if lock.kind == 'constraint' else lock.kind}: {lock.text}")
     items += [f"optional (keep it optional): {sentence}" for sentence in findOptionalMarkers(prompt)]
+    items += describeStyle(prompt)
     return items
 
 """

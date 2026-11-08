@@ -77,6 +77,8 @@ User types a prompt
 
 A free, local check (`agents/locks.py`) that runs between the Optimizer and the Validator. It finds what a rewrite must keep: code blocks, inline code, URLs, rules (sentences with *must*, *never*, *always*, *do not*...) and numbered steps, and rejects any rewrite that drops or changes one, without paying for a Validator call. The exact reasons (e.g. `constraint dropped: "Always use parameterized queries..."`) go back to the Optimizer for its next attempt. A rule may be shortened (the explanation after "to prevent" or "because" can go), but negative rules must stay negative.
 
+The same check covers what the answer should be like (`agents/style.py`): its tone, wording, length, format and audience. "Keep the tone professional. Make sure it sounds polished and businesslike." is one requirement asked twice, so the Optimizer is told `tone: professional / polished / businesslike (asked 2 times, once is enough)`, and a rewrite may merge the repeats into "professional" but may not drop the tone or flip "not casual" to "casual".
+
 ### The Local Rewrite
 
 Two free shortcuts in `agents/local_rewrite.py` cut the pipeline's own API calls:
@@ -106,6 +108,7 @@ TokenWatching/
 │   ├── optimizer.py            # Agent 2: rewrites the prompt to cut tokens, reports tokens/percent saved
 │   ├── validator.py            # Agent 3: structured check that the rewrite preserves intent (what was lost, score 1-10)
 │   ├── locks.py                # Local lock check: rejects rewrites that drop code, URLs, rules or steps
+│   ├── style.py                # Tone, wording, length, format and audience a rewrite must keep (repeats may merge)
 │   ├── local_rewrite.py        # Free rewrite that deletes politeness/filler, and the filler-only check that skips the Validator
 │   ├── orchestrator.py         # runPipeline(): Auditor → Optimizer → lock check → Validator, with retries
 │   ├── tokens.py               # Shared token counting per target LLM (tiktoken / Claude count_tokens)
@@ -117,6 +120,7 @@ TokenWatching/
 │   ├── test_optimizer.py       # Offline unit tests for the Optimizer (fake Anthropic client)
 │   ├── test_validator.py       # Offline unit tests for the Validator (fake Anthropic client)
 │   ├── test_locks.py           # Offline unit tests for the lock check (with and without the spaCy model)
+│   ├── test_style.py           # Offline unit tests for the style requirements (needs the spaCy model)
 │   ├── test_orchestrator.py    # Offline pipeline tests with fake agents
 │   ├── test_tokens.py          # Offline token counting tests
 │   ├── test_cors.py            # Backend CORS tests

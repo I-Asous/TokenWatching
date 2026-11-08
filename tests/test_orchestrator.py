@@ -139,13 +139,13 @@ def test_runPipeline_defaults_to_chatgpt(fakeAgents):
 def test_runPipeline_retries_with_validator_feedback(fakeAgents):
     fake = fakeAgents(
         issues=["filler"],
-        rewrites=[("Write a story.", 15), (REWRITE, 12)],
+        rewrites=[("Write a short story.", 15), (REWRITE, 12)],
         verdicts=[(False, "Dropped the dragon."), (True, "Only filler removed.")],
     )
     result = orchestrator.runPipeline(PROMPT)
 
     assert fake.optimizerCalls == [["filler"], ["filler"]]
-    assert fake.rejectedCalls == [[], [RejectedAttempt("Write a story.", "Dropped the dragon.")]]
+    assert fake.rejectedCalls == [[], [RejectedAttempt("Write a short story.", "Dropped the dragon.")]]
     assert result.finalPrompt == REWRITE
     assert result.wasOptimized is True
     assert [attempt.passed for attempt in result.attempts] == [False, True]
@@ -156,15 +156,25 @@ def test_runPipeline_passes_all_rejected_attempts(fakeAgents, monkeypatch):
     monkeypatch.setattr(orchestrator, "MAX_OPTIMIZATION_ATTEMPTS", 3)
     fake = fakeAgents(
         issues=["filler"],
-        rewrites=[("Write a story.", 15), ("Write a short story.", 14), (REWRITE, 12)],
-        verdicts=[(False, "Dropped the dragon and 'short'."), (False, "Dropped the dragon."), (True, "Fine.")],
+        rewrites=[("Write a short story.", 15), ("Write a short story about a lizard.", 14), (REWRITE, 12)],
+        verdicts=[(False, "Dropped the dragon."), (False, "Swapped the dragon for a lizard."), (True, "Fine.")],
     )
     orchestrator.runPipeline(PROMPT)
 
     assert fake.rejectedCalls[2] == [
-        RejectedAttempt("Write a story.", "Dropped the dragon and 'short'."),
         RejectedAttempt("Write a short story.", "Dropped the dragon."),
+        RejectedAttempt("Write a short story about a lizard.", "Swapped the dragon for a lizard."),
     ]
+
+#A rewrite that drops the length ("short") is rejected locally, without a Validator call
+def test_runPipeline_dropped_style_skips_validator(fakeAgents):
+    fake = fakeAgents(issues=["filler"], rewrites=[("Write a story about a dragon.", 15), (REWRITE, 12)],
+                      verdicts=[(True, "Only filler removed.")])
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert len(fake.rejectedCalls[1]) == 1 and 'length dropped: "short"' in fake.rejectedCalls[1][0].reason
+    assert result.finalPrompt == REWRITE
+    assert [attempt.passed for attempt in result.attempts] == [False, True]
 
 #Retry feedback never leaks into the audit's own issue list
 def test_runPipeline_does_not_mutate_audit_issues(fakeAgents):
@@ -348,6 +358,13 @@ def test_buildMustPreserve():
     assert "rule: Never change its name." in items
     assert "number: 2" in items
     assert not any("example.com" in item or "def add" in item for item in items)
+
+#Tone, length, format and audience come last, a repeated one as a single line the Optimizer can say once
+def test_buildMustPreserve_lists_style():
+    prompt = "Explain TCP to a beginner. Keep it short. It shouldn't be long."
+    items = orchestrator.buildMustPreserve(prompt)
+    assert items[0] == 'task: explain "TCP"'
+    assert items[-2:] == ["length: short / not long (asked 2 times, once is enough)", "audience: beginner"]
 
 #The vagueness report is attached even when optimization is skipped, so the extension can ask its questions
 def test_runPipeline_attaches_vagueness(fakeAgents):
