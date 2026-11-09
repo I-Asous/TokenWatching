@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { useApi } from "../api";
+import { useOrchestrator } from "../api";
 
 type ChatTurn = {
   id: number;
   prompt: string;
   result: string | null;
   status: "processing" | "complete" | "error";
+  stage: string | null;
   wasOptimized: boolean | null;
   optimizationMessage: string | null;
   // the quick result came back and the LLM pass could still improve it
@@ -24,6 +25,22 @@ type OrchestrationResponse = {
   canOptimizeFurther?: boolean;
 };
 
+const STAGE_MESSAGES: Record<string, string> = {
+  auditing: "Calculating cost",
+  optimizing: "Optimizing prompt",
+  validating: "Checking the meaning stayed the same",
+};
+
+// The loading icon with the stage the agents are on
+function StageProgress({ stage }: { stage: string | null }) {
+  return (
+    <p className="progress" role="status">
+      <span className="spinner" />
+      {STAGE_MESSAGES[stage ?? ""] ?? "Working on your prompt…"}
+    </p>
+  );
+}
+
 // What to show under a result that wasn't optimized
 function optimizationMessage(result: OrchestrationResponse) {
   if (result.error) return `Optimization failed: ${result.error}`;
@@ -40,7 +57,7 @@ const promptExamples = [
 ];
 
 function Chatbox() {
-  const api = useApi();
+  const runOrchestrator = useOrchestrator();
   const [promptValue, setPromptValue] = useState("");
   const [promptExampleIndex, setPromptExampleIndex] = useState(0);
   const [showPromptExample, setShowPromptExample] = useState(true);
@@ -82,6 +99,10 @@ function Chatbox() {
     };
   }, [promptValue]);
 
+  function setTurnStage(turnId: number, stage: string) {
+    setTurns((previousTurns) => previousTurns.map((turn) => (turn.id === turnId ? { ...turn, stage } : turn)));
+  }
+
   async function sendPrompt() {
     const txtPrompt = promptValue.trim();
     if (!txtPrompt) {
@@ -97,16 +118,16 @@ function Chatbox() {
     setTurns((previousTurns) => [
       ...previousTurns,
       {
-        id: turnId, prompt: txtPrompt, result: null, status: "processing", wasOptimized: null,
+        id: turnId, prompt: txtPrompt, result: null, status: "processing", stage: null, wasOptimized: null,
         optimizationMessage: null, canOptimizeFurther: false, optimizingFurther: false, rewrittenByLlm: false,
       },
     ]);
 
     try {
-      const result = await api("/orchestrator", {
-        method: "POST",
-        body: JSON.stringify({ prompt: txtPrompt, target: "chatgpt" }),
-      }) as OrchestrationResponse;
+      const result = await runOrchestrator(
+        { prompt: txtPrompt, target: "chatgpt" },
+        (stage) => setTurnStage(turnId, stage),
+      ) as OrchestrationResponse;
 
       setTurns((previousTurns) => previousTurns.map((turn) =>
         turn.id === turnId
@@ -139,14 +160,14 @@ function Chatbox() {
   async function optimizeFurther(turnId: number, txtPrompt: string) {
     setSendError("");
     setTurns((previousTurns) => previousTurns.map((turn) =>
-      turn.id === turnId ? { ...turn, optimizingFurther: true } : turn,
+      turn.id === turnId ? { ...turn, optimizingFurther: true, stage: null } : turn,
     ));
 
     try {
-      const result = await api("/orchestrator", {
-        method: "POST",
-        body: JSON.stringify({ prompt: txtPrompt, target: "chatgpt", optimizeFurther: true }),
-      }) as OrchestrationResponse;
+      const result = await runOrchestrator(
+        { prompt: txtPrompt, target: "chatgpt", optimizeFurther: true },
+        (stage) => setTurnStage(turnId, stage),
+      ) as OrchestrationResponse;
 
       setTurns((previousTurns) => previousTurns.map((turn) =>
         turn.id !== turnId
@@ -186,7 +207,7 @@ function Chatbox() {
               </div>
               <div className="chat-message result-message">
                 <span className="message-label">Result</span>
-                {turn.status === "processing" && <p>Working on your prompt…</p>}
+                {turn.status === "processing" && <StageProgress stage={turn.stage} />}
                 {turn.status === "error" && <p>Could not generate a result. You can try again.</p>}
                 {turn.status === "complete" && (
                   <>
@@ -196,15 +217,15 @@ function Chatbox() {
                         ? turn.rewrittenByLlm ? "Rewritten for clarity" : "Filler cut for free"
                         : turn.optimizationMessage}
                     </small>
-                    {turn.canOptimizeFurther && (
+                    {turn.optimizingFurther && <StageProgress stage={turn.stage} />}
+                    {turn.canOptimizeFurther && !turn.optimizingFurther && (
                       <button
                         type="button"
                         className="optimize-further-button"
                         onClick={() => optimizeFurther(turn.id, turn.prompt)}
-                        disabled={turn.optimizingFurther}
                         title="An AI rewrite that makes the prompt clearer. It won't make it noticeably cheaper to send."
                       >
-                        {turn.optimizingFurther ? "Rewriting…" : "Make it clearer"}
+                        Make it clearer
                       </button>
                     )}
                   </>
