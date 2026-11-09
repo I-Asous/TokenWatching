@@ -1,55 +1,39 @@
 import { useEffect, useState } from "react";
 import { useOrchestrator } from "../api";
+import { keepsPreviousResult, optimizationMessage, STAGE_MESSAGES, type OrchestrationResponse } from "../orchestrator";
+import ValidationScore from "../components/ValidationScore";
+import RemovedPromptText from "../components/RemovedPromptText";
+import DetailsHeader from "../components/DetailsHeader";
+import { getPromptTarget, type CapturedPrompt, type PromptTarget } from "../promptCapture";
+import { autoApplyResult, prepareAutoApply, type PromptSource } from "../autoApply";
+import PromptCost from "../components/PromptCost";
 
 type ChatTurn = {
   id: number;
   prompt: string;
+  target: PromptTarget;
   result: string | null;
   status: "processing" | "complete" | "error";
-  stage: string | null;
   wasOptimized: boolean | null;
   optimizationMessage: string | null;
-  // the quick result came back and the LLM pass could still improve it
+  details: OrchestrationResponse | null;
+  stage: string | null;
   canOptimizeFurther: boolean;
-  // the "Make it clearer" (LLM pass) request is running
   optimizingFurther: boolean;
-  // the result came from the LLM pass, not the free cleanup
+  furtherDetails: OrchestrationResponse | null;
   rewrittenByLlm: boolean;
-};
-
-type OrchestrationResponse = {
-  finalPrompt: string;
-  wasOptimized: boolean;
-  error?: string | null;
-  attempts?: Array<{ passed: boolean }>;
-  canOptimizeFurther?: boolean;
+  furtherMessage: string | null;
+  promptSource: PromptSource | null;
+  applyMessage: string | null;
 };
 
 const MAX_PROMPT_LENGTH = 20000;
 const SHOW_COUNTER_WITHIN = 10000;
 
-const STAGE_MESSAGES: Record<string, string> = {
-  auditing: "Calculating cost",
-  optimizing: "Optimizing prompt",
-  validating: "Checking the meaning stayed the same",
-};
-
-// The loading icon with the stage the agents are on
 function StageProgress({ stage }: { stage: string | null }) {
-  return (
-    <p className="progress" role="status">
-      <span className="spinner" />
-      {STAGE_MESSAGES[stage ?? ""] ?? "Working on your prompt…"}
-    </p>
-  );
-}
-
-// What to show under a result that wasn't optimized
-function optimizationMessage(result: OrchestrationResponse) {
-  if (result.error) return `Optimization failed: ${result.error}`;
-  if (result.canOptimizeFurther) return "No filler to cut for free.";
-  if (result.attempts?.length) return "No rewrite passed validation; original returned.";
-  return "Original returned unchanged (no changes needed or no token savings).";
+  return <p className="progress" role="status"><span className="spinner" aria-hidden="true" />
+    {STAGE_MESSAGES[stage ?? ""] ?? "Working on your prompt…"}
+  </p>;
 }
 
 const promptExamples = [
@@ -62,20 +46,26 @@ const promptExamples = [
 function Chatbox() {
   const runOrchestrator = useOrchestrator();
   const [promptValue, setPromptValue] = useState("");
+  const [target, setTarget] = useState<PromptTarget>("chatgpt");
   const [promptExampleIndex, setPromptExampleIndex] = useState(0);
   const [showPromptExample, setShowPromptExample] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [sendMessage, setSendMessage] = useState("");
   const [sendError, setSendError] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [selectedDetails, setSelectedDetails] = useState<ChatTurn | null>(null);
 
   useEffect(() => {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const activeTab = tabs[0];
-      if (!activeTab?.id) return;
+      const siteTarget = getPromptTarget(activeTab?.url ?? "");
+      if (!activeTab?.id || !siteTarget) return;
+      setTarget(siteTarget);
 
-      chrome.tabs.sendMessage(activeTab.id, { action: "get_chatgpt_text" }, (response) => {
-        if (response?.promptText) setPromptValue(response.promptText);
+      chrome.tabs.sendMessage(activeTab.id, { action: "get_prompt_text" }, (response: CapturedPrompt | undefined) => {
+        // Pages opened before the extension reload may need a refresh before capture works.
+        if (chrome.runtime.lastError) return;
+        if (response?.promptText) setPromptValue((current) => current || response.promptText);
       });
     });
   }, []);
@@ -102,14 +92,11 @@ function Chatbox() {
     };
   }, [promptValue]);
 
-  function setTurnStage(turnId: number, stage: string) {
-    setTurns((previousTurns) => previousTurns.map((turn) => (turn.id === turnId ? { ...turn, stage } : turn)));
-  }
-
   const charactersLeft = MAX_PROMPT_LENGTH - promptValue.length;
   const isTooLong = charactersLeft < 0;
 
   async function sendPrompt() {
+    if (isSending) return;
     const txtPrompt = promptValue.trim();
     if (!txtPrompt) {
       setSendError("Enter a prompt first.");
@@ -128,17 +115,17 @@ function Chatbox() {
     const turnId = Date.now();
     setTurns((previousTurns) => [
       ...previousTurns,
-      {
-        id: turnId, prompt: txtPrompt, result: null, status: "processing", stage: null, wasOptimized: null,
-        optimizationMessage: null, canOptimizeFurther: false, optimizingFurther: false, rewrittenByLlm: false,
-      },
+      { id: turnId, prompt: txtPrompt, target, result: null, status: "processing", wasOptimized: null,
+        optimizationMessage: null, details: null, stage: null, canOptimizeFurther: false,
+        optimizingFurther: false, furtherDetails: null, rewrittenByLlm: false, furtherMessage: null,
+        promptSource: null, applyMessage: null },
     ]);
 
     try {
-      const result = await runOrchestrator(
-        { prompt: txtPrompt, target: "chatgpt" },
-        (stage) => setTurnStage(turnId, stage),
-      ) as OrchestrationResponse;
+      const promptSource = await prepareAutoApply(target);
+      const result = await runOrchestrator({ prompt: txtPrompt, target },
+        (stage) => setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, stage } : turn)));
+      window.dispatchEvent(new Event("prompt-history-updated"));
 
       setTurns((previousTurns) => previousTurns.map((turn) =>
         turn.id === turnId
@@ -147,13 +134,18 @@ function Chatbox() {
               result: result.finalPrompt,
               status: "complete",
               wasOptimized: result.wasOptimized,
-              optimizationMessage: optimizationMessage(result),
+              details: result,
+              promptSource,
               canOptimizeFurther: Boolean(result.canOptimizeFurther),
+              optimizationMessage: optimizationMessage(result),
             }
           : turn,
       ));
       setPromptValue("");
       setSendMessage("Result ready.");
+      const applied = await autoApplyResult(promptSource, result, target);
+      setTurns((current) => current.map((turn) => turn.id === turnId
+        ? { ...turn, promptSource: applied.source, applyMessage: applied.message } : turn));
     } catch (error) {
       setSendError(error instanceof Error ? error.message : "Could not reach the backend");
       setTurns((previousTurns) => previousTurns.map((turn) =>
@@ -164,44 +156,107 @@ function Chatbox() {
     }
   }
 
-  // Runs the LLM pass (Optimizer + Validator) on a turn's original prompt and replaces its quick result.
-  // If it fails, the quick result stays and the error is shown. It's offered for a clearer prompt, not a cheaper one:
-  // the free cleanup already cuts the filler, and the LLM calls cost more than the extra tokens it saves are worth
-  // (phase5 eval: the same prompt would have to be sent 17-34 times to pay one pass back)
-  async function optimizeFurther(turnId: number, txtPrompt: string) {
+  async function optimizeFurther(turnId: number, prompt: string, promptTarget: PromptTarget) {
+    if (isSending) return;
+    setIsSending(true);
     setSendError("");
-    setTurns((previousTurns) => previousTurns.map((turn) =>
-      turn.id === turnId ? { ...turn, optimizingFurther: true, stage: null } : turn,
-    ));
-
+    setSendMessage("");
+    setTurns((current) => current.map((turn) => turn.id === turnId
+      ? { ...turn, optimizingFurther: true, stage: null, furtherMessage: null } : turn));
     try {
-      const result = await runOrchestrator(
-        { prompt: txtPrompt, target: "chatgpt", optimizeFurther: true },
-        (stage) => setTurnStage(turnId, stage),
-      ) as OrchestrationResponse;
-
-      setTurns((previousTurns) => previousTurns.map((turn) =>
-        turn.id !== turnId
-          ? turn
-          // a full pass that found nothing better keeps the quick rewrite instead of going back to the original
-          : !result.wasOptimized && turn.wasOptimized
-            ? { ...turn, canOptimizeFurther: false, optimizingFurther: false }
-            : {
-                ...turn,
-                result: result.finalPrompt,
-                wasOptimized: result.wasOptimized,
-                optimizationMessage: optimizationMessage(result),
-                canOptimizeFurther: false,
-                optimizingFurther: false,
-                rewrittenByLlm: result.wasOptimized,
-              },
-      ));
+      const result = await runOrchestrator({ prompt, target: promptTarget, optimizeFurther: true },
+        (stage) => setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, stage } : turn)));
+      window.dispatchEvent(new Event("prompt-history-updated"));
+      const applied = await autoApplyResult(turns.find((turn) => turn.id === turnId)?.promptSource ?? null, result, promptTarget);
+      setTurns((current) => current.map((turn) => turn.id !== turnId ? turn
+        : keepsPreviousResult(result)
+          ? { ...turn, optimizingFurther: false, canOptimizeFurther: Boolean(result.error), furtherDetails: result,
+            furtherMessage: result.error ? "The optional rewrite failed. Your previous result was kept."
+              : "No replacement was accepted. Your previous result was kept." }
+          : { ...turn, result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized,
+            optimizationMessage: optimizationMessage(result), optimizingFurther: false,
+            canOptimizeFurther: false, rewrittenByLlm: true, furtherDetails: null,
+            promptSource: applied.source, applyMessage: applied.message }));
     } catch (error) {
-      setSendError(error instanceof Error ? error.message : "Could not reach the backend");
-      setTurns((previousTurns) => previousTurns.map((turn) =>
-        turn.id === turnId ? { ...turn, optimizingFurther: false } : turn,
-      ));
+      setSendError(error instanceof Error ? error.message : "Could not reach the backend.");
+      setTurns((current) => current.map((turn) => turn.id === turnId
+        ? { ...turn, optimizingFurther: false, furtherMessage: "The optional rewrite failed. Your previous result was kept." } : turn));
+    } finally {
+      setIsSending(false);
     }
+  }
+
+  if (selectedDetails?.details) {
+    const { details } = selectedDetails;
+    const optimizerAttempts = details.optimizerAttempts ?? [];
+    const validationAttempts = details.attempts ?? [];
+    const hasAuditData = Boolean(details.auditResult?.severity || details.auditResult?.issues?.length
+      || typeof details.auditResult?.token_count === "number" || selectedDetails.prompt !== details.finalPrompt);
+    const hasOptimizerData = Boolean(optimizerAttempts.length || details.changes?.length || details.promptTypes?.length
+      || details.questions?.length || typeof details.tokensSaved === "number");
+
+    return (
+      <div className="Board1 optimization-details">
+        <DetailsHeader onBack={() => setSelectedDetails(null)} />
+        <h2>Prompt details</h2>
+        <section className="details-section details-section-original">
+          <h3>Your prompt</h3>
+          <p className="details-prompt">{selectedDetails.prompt}</p>
+        </section>
+
+        {hasAuditData && <section className="details-section details-section-auditor">
+          <h3>Auditor</h3>
+          {details.auditResult?.severity && <p>Severity: {details.auditResult.severity}</p>}
+          {typeof details.auditResult?.token_count === "number" && <p>Original tokens: {details.auditResult.token_count}</p>}
+          {Boolean(details.auditResult?.issues?.length) && (
+            <ul>{details.auditResult?.issues?.map((issue, index) => <li key={index}>{issue}</li>)}</ul>
+          )}
+          <RemovedPromptText original={selectedDetails.prompt} result={details.finalPrompt} />
+        </section>}
+
+        {hasOptimizerData && <section className="details-section details-section-optimizer">
+          <h3>Optimizer</h3>
+          {optimizerAttempts.length ? optimizerAttempts.map((attempt, index) => (
+            <div className="details-attempt" key={index}>
+              <strong>Candidate {index + 1}</strong>
+              <p>{attempt.tokensSaved} tokens saved ({Math.round(attempt.percentSaved)}%)</p>
+              <p>{attempt.originalTokens} → {attempt.optimizedTokens} tokens</p>
+              {Boolean(attempt.changes?.length) && <><strong>Changes</strong><ul>{attempt.changes?.map((change, changeIndex) => <li key={changeIndex}>{change}</li>)}</ul></>}
+              {attempt.preservedConstraints?.length ? <><strong>Requirements preserved</strong><ul>{attempt.preservedConstraints.map((item, itemIndex) => <li key={itemIndex}>{item}</li>)}</ul></> : null}
+              <details><summary>Candidate prompt</summary><p className="details-prompt">{attempt.optimizedPrompt}</p></details>
+            </div>
+          )) : <>
+            {typeof details.tokensSaved === "number" && <p>
+              {details.tokensSaved} tokens saved{typeof details.percentSaved === "number" ? ` (${details.percentSaved.toFixed(1)}%)` : ""}
+            </p>}
+            {Boolean(details.changes?.length) && <ul>{details.changes?.map((change, index) => <li key={index}>{change}</li>)}</ul>}
+          </>}
+          {details.needsClarification && <>
+            <ul>{details.questions?.map((question, index) => <li key={index}>{question}</li>)}</ul>
+          </>}
+          {details.promptTypes?.length ? <p>Prompt type: {details.promptTypes.join(", ")}</p> : null}
+          <PromptCost target={selectedDetails.target} originalTokens={details.auditResult?.token_count} tokensSaved={details.tokensSaved} />
+        </section>}
+
+        {(validationAttempts.length > 0 || details.error) && <section className="details-section details-section-validator">
+          <h3>Validator</h3>
+          {validationAttempts.map((attempt, index) => (
+            <div className="details-attempt" key={index}>
+              <strong>Candidate {index + 1}: {attempt.passed ? "Passed" : "Did not pass"}</strong>
+              <ValidationScore score={attempt.qualityScore} passed={attempt.passed} promptTypes={details.promptTypes ?? []} />
+              <p>{attempt.reasoning}</p>
+              {attempt.reactTrace ? <details><summary>Full validation review</summary><p className="details-prompt">{attempt.reactTrace}</p></details> : null}
+            </div>
+          ))}
+          {details.error ? <p role="alert">{details.error}</p> : null}
+        </section>}
+        <section className="details-section details-section-result">
+          <h3>Result</h3>
+          <p>{details.wasOptimized ? "Optimized prompt accepted." : "Original prompt kept."}</p>
+          <p className="details-prompt">{details.finalPrompt}</p>
+        </section>
+      </div>
+    );
   }
 
   return (
@@ -223,22 +278,27 @@ function Chatbox() {
                 {turn.status === "complete" && (
                   <>
                     <p>{turn.result}</p>
+                    <PromptCost target={turn.target} originalTokens={turn.details?.auditResult?.token_count} tokensSaved={turn.details?.tokensSaved} />
                     <small>
                       {turn.wasOptimized
                         ? turn.rewrittenByLlm ? "Rewritten for clarity" : "Filler cut for free"
                         : turn.optimizationMessage}
                     </small>
                     {turn.optimizingFurther && <StageProgress stage={turn.stage} />}
-                    {turn.canOptimizeFurther && !turn.optimizingFurther && (
-                      <button
-                        type="button"
-                        className="optimize-further-button"
-                        onClick={() => optimizeFurther(turn.id, turn.prompt)}
-                        title="An AI rewrite that makes the prompt clearer. It won't make it noticeably cheaper to send."
-                      >
-                        Make it clearer
+                    {turn.canOptimizeFurther && !turn.optimizingFurther && <button type="button"
+                      className="optimize-further-button" disabled={isSending}
+                      onClick={() => void optimizeFurther(turn.id, turn.prompt, turn.target)}>Make it clearer</button>}
+                    {turn.furtherMessage && <p role="status">{turn.furtherMessage}</p>}
+                    {turn.applyMessage && <p className="auto-apply-message" role="status">{turn.applyMessage}</p>}
+                    {turn.details && (
+                      <button type="button" className="view-details-button" onClick={() => setSelectedDetails(turn)}>
+                        View details
                       </button>
                     )}
+                    {turn.furtherDetails && <button type="button" className="view-details-button"
+                      onClick={() => setSelectedDetails({ ...turn, details: turn.furtherDetails })}>
+                      View optional rewrite details
+                    </button>}
                   </>
                 )}
               </div>
