@@ -1,7 +1,6 @@
 """
 Tests for Clerk token verification (backend/auth.py) - every API route needs a
-token, and the routes the backend verifies itself (/users, /orchestrator) reject
-every kind of bad token before the database is touched.
+token, and every kind of bad token is rejected before the database is touched.
 """
 import base64
 import hashlib

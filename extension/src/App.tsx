@@ -3,7 +3,9 @@ import { Show, SignIn, SignUp, UserButton } from '@clerk/chrome-extension';
 import Chatbox from './pages/Chatbox';
 import History from './pages/History';
 import Stats from './pages/Stats';
+import Settings from './pages/Settings';
 import Navbar, { type Tab } from './components/Navbar';
+import PasswordStrength from './components/PasswordStrength';
 import extensionLogo from '../../Logo.png';
 
 // Done with google login
@@ -38,6 +40,7 @@ function App() {
       {tab === 'stats' && <Stats />}
       {tab === 'prompt' && <Chatbox />}
       {tab === 'history' && <History />}
+      {tab === 'settings' && <Settings />}
     </>
   );
 
@@ -55,7 +58,11 @@ function App() {
 
       <Show when="signed-out">
         <div className="Board1">
-          {mode === 'sign-in' ? <SignIn routing="hash" /> : <SignUp routing="hash" />}
+          {mode === 'sign-in' ? <SignIn routing="hash" /> : (
+            <PasswordStrength>
+              <SignUp routing="hash" />
+            </PasswordStrength>
+          )}
 
           <div className="buttons">
             {mode === 'sign-in' ? (
