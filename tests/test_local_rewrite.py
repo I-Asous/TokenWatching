@@ -150,9 +150,26 @@ def test_localRewrite_rewrites_filler_heavy_prompt():
     assert 0 < result.percentSaved < 100
     assert "removed politeness and filler" in result.changes[0]
 
-#A lone "please" isn't worth a rewrite, same as the Auditor and Optimizer decide
-def test_localRewrite_skips_prompt_with_little_filler():
-    assert localRewrite("Please explain the difference between TCP and UDP.") is None
+#The local rewrite is free, so even a lone "please" or "thanks" is cut (the Auditor's bar is only for LLM calls)
+@pytest.mark.parametrize("prompt, expected", [
+    ("Please explain the difference between TCP and UDP.", "Explain the difference between TCP and UDP."),
+    ("Please explain what a software engineer does. thanks", "Explain what a software engineer does."),
+    ("explain what a software engineer does, thanks!", "explain what a software engineer does"),
+    ("List three uses of a hash map in Python, thank you so much.", "List three uses of a hash map in Python"),
+])
+def test_localRewrite_cuts_a_little_filler(prompt, expected):
+    result = localRewrite(prompt)
+    assert result is not None
+    assert result.optimizedPrompt == expected
+
+#Thanks that are what the prompt asks for, or that sit inside a sentence, are kept
+@pytest.mark.parametrize("prompt", [
+    "Write a reply to the invitation saying no, thanks.",
+    "How do I say thank you in Japanese?",
+    "Thanks to the new API, what can we drop from the client?",
+])
+def test_localRewrite_keeps_thanks_that_are_the_request(prompt):
+    assert localRewrite(prompt) is None
 
 #Rules, numbers and negations survive the local rewrite
 def test_localRewrite_keeps_rules_and_numbers():
@@ -243,3 +260,13 @@ def test_isFillerOnlyEdit_accepts_phrases_and_repeats(rewrite):
 def test_isFillerOnlyEdit_rejects_rewording_beyond_the_table():
     original = "Due to the fact that the API is able to time out, add retries prior to the release."
     assert not isFillerOnlyEdit(original, "Since the API can time out, add retries before the release.")
+
+#The free edits stop where pasted material starts, so the lock check doesn't throw out the whole rewrite:
+#the person's "Please" goes, the "Please" inside their FAQ stays
+def test_localRewrite_leaves_pasted_material_alone():
+    prompt = ("Please rewrite this FAQ so each answer is under 40 words.\n\n"
+              "Q: Can I return it?\nA: Please contact us within 30 days, and we would be happy to help.")
+    result = localRewrite(prompt)
+    assert result is not None
+    assert result.optimizedPrompt.startswith("Rewrite this FAQ")
+    assert "A: Please contact us within 30 days, and we would be happy to help." in result.optimizedPrompt

@@ -108,7 +108,7 @@ Replaced the old pylint-only workflow (which was failing on every PR at a 5.61/1
 The Optimizer used to make one structured-output call. Its rewrite was only checked afterwards, in the orchestrator, and a failure cost a whole retry. Now `callOptimizerLLM()` runs a manual tool-use loop with one tool:
 
 - `submit_rewrite(...)` takes the `Rewrite` fields and ends the loop once accepted. `findSubmissionProblems()` checks a changed rewrite, cheapest first, and a failing one is refused (`is_error`) with the reasons, so the model fixes it and submits again:
-  1. `findRewriteProblems()` (`findBrokenLocks` + `findIntentChanges` + `findDroppedOptions`)
+  1. `findRewriteProblems()` (`findBrokenLocks` + `findIntentChanges` + `findDroppedOptions` + `findDroppedStyle`)
   2. The saving, with the target's tokenizer, against `minTokensSaved` / `minPercentSaved` (the orchestrator passes `MIN_TOKENS_SAVED` / `MIN_PERCENT_SAVED`, or 0 with answers, which refuses only a longer rewrite). The refusal gives the measured saving, so the model can cut more or submit unchanged. Since 11/4 the message also states the bar before the first submission: the prompt's token count and the fewest tokens a changed rewrite must cut (`tokensToSave()`, the larger of the two minimums). The model can't count tokens, so before this it learned the bar only from refusals, one turn each: in the phase3 eval `multi-translate` spent 3 turns on them and saved nothing, and 16 Optimizer runs took 25 turns
   3. `validate`, when the caller passes one: the orchestrator's `SubmissionValidator`, which runs the Validator (or passes a filler-only edit without it). A failed verdict is refused with the Validator's reasoning and how many reviews are left. At most `MAX_VALIDATIONS = 2` per run; once they're all used and the last failed, the loop stops
 - A submission identical to the prompt counts as unchanged, so it never spends a validation
@@ -521,9 +521,56 @@ The orchestrator uses it in two places:
 
 - `en_core_web_sm` still misparses some prompts: in "Compare Python, Go or Rust", "Go" is read as a verb, so the object is just "Python"
 - Objects are the main noun phrase only: "What is the capital of France?" gives "the capital"
-- The output-format, audience and length slots (first suggestion, step 1) aren't extracted yet, so only tasks, rules and numbers are checked
+- The output-format, audience and length slots are extracted by `style.py` (11/8/2026), not here: tasks, rules and numbers are checked here, tone, wording, length, format and audience there
 - Verb lists are hand-made. An unknown command verb ("Draft" is known, "Jot down" isn't) is skipped rather than guessed
 - `findIntentChanges()` hasn't been run on real Optimizer output yet. The false-rejection rate should be measured before relying on it
+
+---
+
+## Style requirements (`style.py`)
+
+### Status: Working and tested offline. Used for the must-preserve list and as a local check on every rewrite (11/8/2026). Not yet confirmed with an LLM eval run
+
+### What it does
+
+`findStyle(prompt)` uses spaCy (the Auditor's `loadNlp()`, no API call) to find what the prompt asks the answer to be like, in five families, and groups the words that ask for the same thing:
+
+| Family   | Example groups                                                          | Prompt → requirement                                                         |
+| -------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| tone     | professional / polished / businesslike / formal; friendly / warm / encouraging; casual | "Keep the tone professional. ... polished and businesslike. Don't be too casual." → professional (asked 2 times), not casual |
+| wording  | plain / simple / clear / easy / no jargon                               | "Use plain language. Avoid jargon and keep the wording simple." → plain (asked 2 times) |
+| length   | short / brief / concise / quick, and the opposite: long / detailed      | "Keep it short. It shouldn't be long." → short (asked 2 times)               |
+| format   | bullets, numbered, table, JSON, CSV, YAML, Markdown, headings, paragraphs | "Use bullet points. Format it as a bulleted list." → bullets (asked 2 times) |
+| audience | kids, beginners, parents / families, students, managers / boss, ...     | "The audience is families with young kids. It's for parents..." → parents, kids |
+
+It's used in two places:
+
+- **`buildMustPreserve()`** (orchestrator) adds one line per family after the tasks, rules, numbers and options: `tone: professional / polished / businesslike (asked 2 times, once is enough); not casual`. Words joined by "/" are one requirement, so the Optimizer knows it can say them once instead of keeping every repeat
+- **`findDroppedStyle(original, rewrite)`** runs in `findRewriteProblems()`, so a rewrite that drops a requirement ("professional" gone) or flips it ("not casual" → "casual", "short" → "detailed") is refused without a Validator call. Any word of the group keeps it, so merging repeats passes
+
+### To test: pytest tests/test_style.py -v
+
+### Design decisions
+
+- **Only words about the answer count.** A style word counts in a sentence that gives an instruction (imperative, "you", "the tone should...", "It should...", "I need...") and only where it describes the answer (a complement of the request's verb, a word on what it makes, or on a noun like "tone"). So backstory ("It's been a really long week"), the person's own message ("Quick question:"), their material ("Turn these bullet points into an email", "our `orders` table") and content ("a packing list for staying warm") ask for nothing
+- **The original is read strictly, the rewrite leniently.** A rewrite only needs a word of the group anywhere, with the same polarity, so "Tone: polished, not casual." keeps both requirements. A false extraction costs one Optimizer retry; a strict reading of the rewrite would reject good terse rewrites
+- **Negation flips a word, not the group:** "It shouldn't be long" asks for short, "Avoid jargon" for plain wording, and "Don't be too casual" is its own requirement (not casual)
+- **Comparatives don't count:** "no shorter than 32 characters" is an exact limit, and its number is already locked (`locks.py`); "make it shorter" is a direction the task carries
+- **Groups are general English, not the eval's template sentences.** The composed eval cases reuse 7 repeat pairs; adding those sentences as patterns would flip the cases without generalizing
+
+### Measured (offline, 11/8/2026)
+
+- **False rejections:** 0 of 480 known-good rewrites (the hand-written `direct` forms in `evals/sources/` plus the composed cases' direct forms). Three rules came from this set (friendly and encouraging are one tone, a clause's own subject is checked, comparatives don't count), so it isn't held out
+- **Held out:** 0 of 81 distinct rewrites accepted in earlier eval runs (`evals/results/*.jsonl`) are rejected
+- **Coverage:** 142 of the 1000 eval prompts have at least one requirement; 54 ask for one in 2+ sentences
+- **No effect on the free path:** the 1000 prompts end exactly as before with `llm=False` (all 178 local rewrites still pass)
+
+### Known limitations / things to revisit
+
+- The gate doesn't use it yet. 46 of the 54 prompts with a repeated requirement are returned unchanged by the Auditor's gate, so the Optimizer never sees their line. Flagging "asked 2+ times" as an Auditor issue (like `findRepeatedLengthWording`) would reach them
+- Word groups are hand-made; a tone word not in a group ("snarky") isn't found, and "Don't make it a long description" is missed by the small model's parse
+- Terse prompts in "Tone: warm, casual." form aren't read: `proseOf()` drops a comma list after a colon as pasted material
+- English only, like `intent.py`
 
 ---
 
