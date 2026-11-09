@@ -5,11 +5,12 @@ from dataclasses import dataclass, field, replace
  
 from anthropic import APIError
 
-from agents.auditor import auditPrompt, runRuleCheck, AuditResult
+from agents.auditor import (auditPrompt, runRuleCheck, AuditResult, MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE,
+                            MIN_REMOVABLE_FOR_SHARE)
 from agents.optimizer import (optimizePrompt, findRewriteProblems, rewriteResult, OptimizationResult,
                               RejectedAttempt, Answer, Rewrite)
 from agents.validator import validatePrompt, ValidationResult, ValidatorReplyError
-from agents.locks import extractLocks
+from agents.locks import extractLocks, shorten
 from agents.local_rewrite import localRewrite, isFillerOnlyEdit
 from agents.intent import detectIntent, describeIntent
 from agents.vagueness import findVagueness, findOptionalMarkers, VaguenessReport
@@ -29,6 +30,8 @@ MAX_OPTIMIZATION_ATTEMPTS = 2
 #Lock kinds listed for the Optimizer up front. Code, URLs and steps are left out: the system prompt
 #already says to copy them exactly, and repeating a long code block would cost more than it saves
 PRESERVE_LOCK_KINDS = ("constraint", "number")
+#Listed shortened, as a pointer into the prompt: the Optimizer copies them from there, so repeating them in full isn't needed
+VERBATIM_LOCK_KINDS = ("pasted", "quoted")
 #A prompt shorter than this rarely has MIN_TOKENS_SAVED to cut, so it isn't worth an Optimizer call. Tune on real runs
 MIN_TOKENS_FOR_OPTIMIZER = 15
 #A clean-looking prompt at or above this many tokens still gets the Optimizer's own judgment (it reads the
@@ -93,7 +96,9 @@ class AttemptOutcome:
 * @brief Lists what a rewrite of this prompt must keep, for the Optimizer's message.
 * @post
 * 1. Each task the prompt asks for (intent.py) comes first, as "task: ..." lines.
-* 2. Then every constraint and number lock (locks.py), as "rule: ..." and "number: ..." lines.
+* 2. Then every constraint and number lock (locks.py), as "rule: ..." and "number: ..." lines, and any
+*    pasted material or quoted text, shortened, as lines saying to copy it word for word: editing it does the
+*    task instead of leaving it to the model.
 * 3. Then every optional request ("Maybe add tests."), as "optional: ..." lines, so the "maybe"
 *    isn't cut as filler.
 * 4. Then what the answer should be like (style.py), one line per family: "tone: professional / polished
@@ -107,6 +112,8 @@ def buildMustPreserve(prompt: str) -> list[str]:
     for lock in extractLocks(prompt):
         if lock.kind in PRESERVE_LOCK_KINDS:
             items.append(f"{'rule' if lock.kind == 'constraint' else lock.kind}: {lock.text}")
+        elif lock.kind in VERBATIM_LOCK_KINDS:
+            items.append(f'{lock.kind} text (copy it word for word, don\'t edit it): "{shorten(lock.text)}"')
     items += [f"optional (keep it optional): {sentence}" for sentence in findOptionalMarkers(prompt)]
     items += describeStyle(prompt)
     return items
@@ -182,6 +189,14 @@ def isEnglish(prompt: str) -> bool:
 #A rewrite saves enough to be worth a Validator call, a retry or offering it to the Optimizer
 def savesEnough(optimizationResult: OptimizationResult) -> bool:
     return optimizationResult.tokensSaved >= MIN_TOKENS_SAVED and optimizationResult.percentSaved >= MIN_PERCENT_SAVED
+
+#A local rewrite saves enough to stand in for the Optimizer, or to be offered to it as use_local_rewrite. It's free,
+#so it isn't held to MIN_TOKENS_SAVED (a floor that pays for LLM calls) but to the Auditor's filler bar. One that
+#saves less (a lone "Please") is still used when the Optimizer won't run, and as the fallback when it does
+def localSavesEnough(localResult: OptimizationResult) -> bool:
+    return (localResult.tokensSaved >= MIN_REMOVABLE_TOKENS
+            or (localResult.tokensSaved >= MIN_REMOVABLE_FOR_SHARE
+                and localResult.percentSaved >= MIN_REMOVABLE_SHARE * 100))
 
 """
 * @brief Validates the Optimizer's submissions during its tool loop (passed to optimizePrompt as validate).
@@ -290,9 +305,12 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    The local checks compare rewrites against the prompt plus the answers alone (referencePrompt).
 * 1. The Auditor runs first.
 * 1b. If the local edits (local_rewrite.py: politeness and filler, word-for-word repeated sentences,
-*    wordy phrases) leave nothing for the rule checks to flag and save at least MIN_TOKENS_SAVED and
-*    MIN_PERCENT_SAVED, that rewrite is returned with no Optimizer or Validator call (not with answers,
-*    which need the Optimizer). This is tried even when the Auditor found no issues.
+*    wordy phrases) leave nothing for the rule checks to flag and save enough by the Auditor's filler bar
+*    (localSavesEnough: MIN_REMOVABLE_TOKENS, or MIN_REMOVABLE_FOR_SHARE at MIN_REMOVABLE_SHARE of the
+*    prompt), that rewrite is returned with no Optimizer or Validator call (not with answers, which need
+*    the Optimizer). This is tried even when the Auditor found no issues, since it's free.
+*    Where 1c or 1d would return the prompt unchanged, any local rewrite is returned instead, however little
+*    it saves, so "Please explain DNS. Thanks" loses its "Please" and "Thanks" with no LLM call.
 * 1c. Otherwise, if the Auditor found no issues and the prompt is under MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
 *    tokens, the original prompt is returned unchanged with no LLM call: a clean, short prompt is trusted
 *    as clean. At or above that length, the Optimizer gets a look anyway even with no issues, since the
@@ -313,7 +331,8 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    returns a rewrite that passes the local checks below.
 * 2b. The Optimizer may instead choose one of two other tools:
 *    - use_local_rewrite, offered when the local edits save enough but leave other
-*      issues. That rewrite is accepted with no Validator call.
+*      issues. That rewrite is accepted with no Validator call. A local rewrite that saves less isn't
+*      offered, but is still the fallback when no LLM rewrite passes.
 *    - ask_user, offered when the vagueness report has questions and fewer than MAX_ANSWERED_QUESTIONS
 *      have been answered. No rewrite is made: the result has needsClarification set and the
 *      Optimizer's questions, for the extension to ask.
@@ -373,28 +392,34 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
         return orchestrationResult
 
     #The local edits (politeness and filler, repeated sentences, wordy phrases) are free and can't change the request.
-    #When they fix everything the rule checks found, they're the whole rewrite: neither the Optimizer nor the
-    #Validator is called. They're tried even when the audit found nothing, since a word-for-word repeat too short
-    #for the audit's repeat check still saves tokens. One that leaves other issues is offered to the Optimizer, and
-    #is the fallback if no LLM rewrite passes. One that saves too little goes to the Optimizer instead, same bar
-    #as an Optimizer rewrite
+    #They're tried even when the audit found nothing, so a lone "Please" or a word-for-word repeat too short for the
+    #audit's checks is still cut. With answers, the Optimizer's own bar applies, since the Optimizer is always called then
     localResult = localRewrite(prompt, target, profile.skipChecks, requireClean=False)
     if localResult and answers:
         localResult = withAnswers(localResult, clarified, answers, target)
-    if localResult and not savesEnough(localResult):
-        localResult = None
-    if localResult and not answers and not runRuleCheck(localResult.optimizedPrompt, localResult.optimizedTokens,
-                                                         profile.skipChecks):
+        if not savesEnough(localResult):
+            localResult = None
+    #Offered to the Optimizer as use_local_rewrite only when it saves enough, so a lone "Please" cut doesn't
+    #talk it out of looking for more
+    offeredLocal = localResult if localResult and (answers or localSavesEnough(localResult)) else None
+
+    #A long prompt gets the Optimizer's own look even with no rule-flagged issues (see MIN_TOKENS_TO_LET_OPTIMIZER_LOOK)
+    givesOptimizerAChance = auditResult.issues or auditResult.token_count >= MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
+    optimizerRuns = ((answers or givesOptimizerAChance and auditResult.token_count >= MIN_TOKENS_FOR_OPTIMIZER)
+                     and isEnglish(prompt))
+
+    #The local rewrite is the whole rewrite, with no Optimizer or Validator call, when the Optimizer won't run, or when
+    #it saves enough and leaves nothing for the rule checks to flag. One that leaves other issues is offered to the
+    #Optimizer, and is the fallback if no LLM rewrite passes
+    if localResult and not answers and (not optimizerRuns or offeredLocal and not runRuleCheck(
+            localResult.optimizedPrompt, localResult.optimizedTokens, profile.skipChecks)):
         hook.updateStage("optimizing")
         hook.saveOptimization(localResult)
         orchestrationResult = acceptLocal(prompt, clarified, localResult, auditResult, [], vagueness, promptTypes, hook)
         hook.finishJob(orchestrationResult)
         return orchestrationResult
 
-    #A long prompt gets the Optimizer's own look even with no rule-flagged issues (see MIN_TOKENS_TO_LET_OPTIMIZER_LOOK)
-    givesOptimizerAChance = auditResult.issues or auditResult.token_count >= MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
-    if ((not givesOptimizerAChance or auditResult.token_count < MIN_TOKENS_FOR_OPTIMIZER) and not answers
-            or not isEnglish(prompt)):
+    if not optimizerRuns:
         orchestrationResult = unchangedResult(prompt, clarified, auditResult, vagueness, promptTypes)
         hook.finishJob(orchestrationResult)
         return orchestrationResult
@@ -442,7 +467,7 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
                                                 rejectedAttempts=list(rejectedAttempts),
                                                 mustPreserve=mustPreserve,
                                                 typeRules=profile.optimizerRules,
-                                                localResult=localResult,
+                                                localResult=offeredLocal,
                                                 questions=vagueness.questions,
                                                 maxQuestions=maxQuestions,
                                                 answers=answers,

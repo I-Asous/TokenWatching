@@ -1,9 +1,10 @@
 # Token Watching
 
-**Real-time prompt cost optimization, built into the everyday tools you already use.**
+**See what your prompts cost, and cut the filler for free, in the tools you already use.**
 
-Token Watching is a browser extension that lives in your browser and supports you as you prompt. Using a 3-agent pipeline,
-it shows real-time token cost and offers an optimized rewrite of your prompt before you even hit enter.
+Token Watching is a browser extension that supports you as you prompt. It shows a prompt's token cost in real time and
+cuts its filler (greetings, request wrappers, closing thanks, repeated sentences) on the spot, for free and with no API
+call, before you even hit enter. When you want a clearer prompt, one click ("Make it clearer") runs a 3-agent AI rewrite.
 
 ---
 
@@ -26,12 +27,24 @@ no way to catch it in the moment, and no easy way to fix it without slowing peop
 
 ## The Solution
 
-Token Watching sits on top of the AI tools people already use (ChatGPT, Claude.ai), watches prompts as they're typed, and runs them through a 3-agent pipeline to:
+Token Watching sits on top of the AI tools people already use (ChatGPT, Claude.ai) and watches prompts as they're typed. For each prompt it:
 
-1. Calculate real-time token cost
-2. Rewrite the prompt to be more efficient
-3. Validate that the optimized version still produces comparable output quality
-   The result: fewer wasted tokens, lower cost, and a better prompt every time.
+1. Calculates the real-time token cost
+2. Cuts the filler for free: local edits that can't change what the prompt asks for, returned at once with no API call
+3. On request ("Make it clearer"), rewrites the prompt with an AI pass for a clearer, more direct prompt, and checks the
+   rewrite still asks for the same thing (a free lock check, then an AI Validator)
+
+### What saves money, and what doesn't
+
+The free cleanup is the cost feature. On the 1,000-prompt eval set it cuts 7% of all prompt tokens, at no cost and in
+under 100 ms.
+
+The AI pass is offered for clarity, not as a saving. Its own Claude calls cost more than the extra tokens it removes
+beyond the free cleanup are worth: the same prompt would have to be sent about 17–34 times (at Opus or Sonnet prices)
+to pay one pass back. And the prompt is a small part of what a send costs, since the answer is usually far longer: in
+our tests the prompt was 1–3% of a send's cost, and AI-rewritten prompts didn't get shorter answers (if anything,
+longer ones). So the AI pass pays off in tokens only for prompts that get reused many times, like system prompts and
+templates. For a one-off chat message, its value is a clearer prompt.
 
 ---
 
@@ -75,13 +88,16 @@ User types a prompt
 
 ### The Lock Check
 
-A free, local check (`agents/locks.py`) that runs between the Optimizer and the Validator. It finds what a rewrite must keep: code blocks, inline code, URLs, rules (sentences with *must*, *never*, *always*, *do not*...) and numbered steps, and rejects any rewrite that drops or changes one, without paying for a Validator call. The exact reasons (e.g. `constraint dropped: "Always use parameterized queries..."`) go back to the Optimizer for its next attempt. A rule may be shortened (the explanation after "to prevent" or "because" can go), but negative rules must stay negative.
+A free, local check (`agents/locks.py`) that runs between the Optimizer and the Validator. It finds what a rewrite must keep: code blocks, inline code, URLs, quoted text, pasted material, rules (sentences with *must*, *never*, *always*, *do not*...) and numbered steps, and rejects any rewrite that drops or changes one, without paying for a Validator call. The exact reasons (e.g. `constraint dropped: "Always use parameterized queries..."`) go back to the Optimizer for its next attempt. A rule may be shortened (the explanation after "to prevent" or "because" can go), but negative rules must stay negative.
+
+Pasted material is what the prompt asks to be worked on: the text after "Pull the action items out of this transcript:", or after a first paragraph like "Rewrite this FAQ so each answer is under 40 words." and a blank line. It has to stay word for word, filler included, since editing it does the task instead of leaving it to the model ("Make this sentence more concise: ..." with the sentence already shortened). Only material the prompt points at ("this", "these", "the following", "below") counts, so an instruction list after "Rules:" stays editable, and a last line that only thanks the model may still go.
 
 The same check covers what the answer should be like (`agents/style.py`): its tone, wording, length, format and audience. "Keep the tone professional. Make sure it sounds polished and businesslike." is one requirement asked twice, so the Optimizer is told `tone: professional / polished / businesslike (asked 2 times, once is enough)`, and a rewrite may merge the repeats into "professional" but may not drop the tone or flip "not casual" to "casual".
 
 ### The Local Rewrite
 
-Two free shortcuts in `agents/local_rewrite.py` cut the pipeline's own API calls:
+The extension's default response. Two free shortcuts in `agents/local_rewrite.py` cut tokens without any API call, and the
+AI pass runs only when the person clicks "Make it clearer" (the API's `optimizeFurther`):
 
 - **Rule-based rewrite.** When the Auditor flags politeness and filler, the greeting, the request wrapper and the closing thanks are deleted locally ("Please, could you kindly write a story? Thanks!" becomes "Write a story."). Only the edges of a prompt or sentence are cut, and a wrapper only goes before a verb that clearly asks for something, so "Can you freeze cooked rice?" and "How do I say thank you in Japanese?" stay as they are. If the rewrite passes the lock check and the rule checks find nothing else, it's returned without calling the Optimizer or the Validator.
 - **Filler-only edits skip the Validator.** If an Optimizer rewrite only deleted politeness and filler (same words, same order, nothing reworded), it can't have changed the request, so no Validator call is made.
@@ -107,7 +123,7 @@ TokenWatching/
 │   ├── auditor.py              # Agent 1: token count, cost estimate, waste issues (rules, textstat, spaCy, Haiku review), severity
 │   ├── optimizer.py            # Agent 2: rewrites the prompt to cut tokens, reports tokens/percent saved
 │   ├── validator.py            # Agent 3: structured check that the rewrite preserves intent (what was lost, score 1-10)
-│   ├── locks.py                # Local lock check: rejects rewrites that drop code, URLs, rules or steps
+│   ├── locks.py                # Local lock check: rejects rewrites that drop code, URLs, quoted or pasted text, rules or steps
 │   ├── style.py                # Tone, wording, length, format and audience a rewrite must keep (repeats may merge)
 │   ├── local_rewrite.py        # Free rewrite that deletes politeness/filler, and the filler-only check that skips the Validator
 │   ├── orchestrator.py         # runPipeline(): Auditor → Optimizer → lock check → Validator, with retries
@@ -143,7 +159,7 @@ TokenWatching/
 ├── scripts/
 │   ├── package_extension.py    # Validates manifest.json and zips the extension files
 │   ├── build_eval_set.py       # Builds evals/prompts.jsonl (1,000 labeled cases) from evals/sources/
-│   └── eval_baseline.py        # Runs the eval set through the pipeline and summarizes quality, calls and cost
+│   └── eval_baseline.py        # Runs the eval set through the pipeline and summarizes quality, calls and cost (--answers: what a rewrite does to the answer)
 │
 ├── config/
 │   └── prices.yaml             # Per-model pricing and modifiers (to be wired into cost estimates)

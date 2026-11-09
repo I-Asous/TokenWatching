@@ -258,6 +258,7 @@ Remove:
 
 Never change, and copy exactly:
 - Code, URLs, file paths, quoted text, numbers and units, and names.
+- Text the person pasted in for the model to work on (a sentence to shorten, a transcript, an FAQ, an email), even its filler. Editing it does the task yourself instead of leaving it to the model.
 - Negations and prohibitions ("do NOT", "no", "never", "avoid"). Losing one reverses the request.
 - Examples the person gave, and the order of any steps.
 - The language the prompt is written in.
