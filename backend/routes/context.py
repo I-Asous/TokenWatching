@@ -16,6 +16,11 @@ router = APIRouter()
 # 10 for 10mb, 1 kb is 2^10 bytes, and 1 mb is 2^10 kb, so 1024 * 1024
 MAX_CONTEXT_BYTES = 10 * 1024 * 1024
 
+ALLOWED_EXTENSIONS = {
+    ".pdf", ".docx", ".csv", ".txt", ".html", ".htm", ".odt", ".rtf", ".epub", ".json", ".xlsx",
+    ".jpeg", ".jpg", ".png", ".gif", ".webp",
+}
+
 # return all of a specific users context, or only the context attached to one prompt
 @router.get("", response_model=list[Context])
 def read_user_contexts(db: UserDB, prompt_id: int | None = None):
@@ -53,6 +58,10 @@ def create_upload_urls(body: UploadUrlsRequest, user_id: Annotated[str, Depends(
 
         # the filename the user inserts should be in a filename format, so we can just split it!
         root, ext = os.path.splitext(file.filename) 
+
+        if ext.lower() not in ALLOWED_EXTENSIONS:
+            files_looked_at.append(UploadUrlResponse(filename=file.filename, error="this file type is not supported!"))
+            continue
 
         # we create the path that the frontend can upload to!
         # users folder, with a random generated id and the extension at the end

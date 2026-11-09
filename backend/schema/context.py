@@ -31,7 +31,7 @@ class UploadUrlRequest(BaseModel):
     size: int = Field(gt=0)
 
 class UploadUrlsRequest(BaseModel):
-    files: list[UploadUrlRequest] = Field(min_length=1, max_length=10)
+    files: list[UploadUrlRequest] = Field(min_length=1, max_length=5)
 
 class UploadUrlResponse(BaseModel):
     filename: str
