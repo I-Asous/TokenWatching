@@ -139,13 +139,13 @@ def test_runPipeline_defaults_to_chatgpt(fakeAgents):
 def test_runPipeline_retries_with_validator_feedback(fakeAgents):
     fake = fakeAgents(
         issues=["filler"],
-        rewrites=[("Write a story.", 15), (REWRITE, 12)],
+        rewrites=[("Write a short story.", 15), (REWRITE, 12)],
         verdicts=[(False, "Dropped the dragon."), (True, "Only filler removed.")],
     )
     result = orchestrator.runPipeline(PROMPT)
 
     assert fake.optimizerCalls == [["filler"], ["filler"]]
-    assert fake.rejectedCalls == [[], [RejectedAttempt("Write a story.", "Dropped the dragon.")]]
+    assert fake.rejectedCalls == [[], [RejectedAttempt("Write a short story.", "Dropped the dragon.")]]
     assert result.finalPrompt == REWRITE
     assert result.wasOptimized is True
     assert [attempt.passed for attempt in result.attempts] == [False, True]
@@ -156,15 +156,25 @@ def test_runPipeline_passes_all_rejected_attempts(fakeAgents, monkeypatch):
     monkeypatch.setattr(orchestrator, "MAX_OPTIMIZATION_ATTEMPTS", 3)
     fake = fakeAgents(
         issues=["filler"],
-        rewrites=[("Write a story.", 15), ("Write a short story.", 14), (REWRITE, 12)],
-        verdicts=[(False, "Dropped the dragon and 'short'."), (False, "Dropped the dragon."), (True, "Fine.")],
+        rewrites=[("Write a short story.", 15), ("Write a short story about a lizard.", 14), (REWRITE, 12)],
+        verdicts=[(False, "Dropped the dragon."), (False, "Swapped the dragon for a lizard."), (True, "Fine.")],
     )
     orchestrator.runPipeline(PROMPT)
 
     assert fake.rejectedCalls[2] == [
-        RejectedAttempt("Write a story.", "Dropped the dragon and 'short'."),
         RejectedAttempt("Write a short story.", "Dropped the dragon."),
+        RejectedAttempt("Write a short story about a lizard.", "Swapped the dragon for a lizard."),
     ]
+
+#A rewrite that drops the length ("short") is rejected locally, without a Validator call
+def test_runPipeline_dropped_style_skips_validator(fakeAgents):
+    fake = fakeAgents(issues=["filler"], rewrites=[("Write a story about a dragon.", 15), (REWRITE, 12)],
+                      verdicts=[(True, "Only filler removed.")])
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert len(fake.rejectedCalls[1]) == 1 and 'length dropped: "short"' in fake.rejectedCalls[1][0].reason
+    assert result.finalPrompt == REWRITE
+    assert [attempt.passed for attempt in result.attempts] == [False, True]
 
 #Retry feedback never leaks into the audit's own issue list
 def test_runPipeline_does_not_mutate_audit_issues(fakeAgents):
@@ -349,6 +359,13 @@ def test_buildMustPreserve():
     assert "number: 2" in items
     assert not any("example.com" in item or "def add" in item for item in items)
 
+#Tone, length, format and audience come last, a repeated one as a single line the Optimizer can say once
+def test_buildMustPreserve_lists_style():
+    prompt = "Explain TCP to a beginner. Keep it short. It shouldn't be long."
+    items = orchestrator.buildMustPreserve(prompt)
+    assert items[0] == 'task: explain "TCP"'
+    assert items[-2:] == ["length: short / not long (asked 2 times, once is enough)", "audience: beginner"]
+
 #The vagueness report is attached even when optimization is skipped, so the extension can ask its questions
 def test_runPipeline_attaches_vagueness(fakeAgents):
     fakeAgents(issues=[])
@@ -434,17 +451,49 @@ def test_runPipeline_short_prompt_still_gets_local_rewrite(fakeAgents, monkeypat
     assert fake.optimizerCalls == []
     assert result.wasOptimized is True
 
+#A prompt too short for MIN_TOKENS_SAVED still gets the free fix when the filler is a big share of it
+#(4 of 10 tokens here), the same bar the Auditor flags it at
+def test_runPipeline_short_prompt_fixed_by_share_of_filler(fakeAgents, monkeypatch):
+    prompt = "Please could you kindly write me a poem about cats"
+    assert realLocalRewrite(prompt).tokensSaved < orchestrator.MIN_TOKENS_SAVED
+    fake = fakeAgents(issues=["filler"])
+    monkeypatch.setattr(orchestrator, "localRewrite", realLocalRewrite)
+    result = orchestrator.runPipeline(prompt)
+
+    assert fake.optimizerCalls == []
+    assert result.wasOptimized is True
+    assert result.finalPrompt == "Write me a poem about cats"
+
+#Politeness too little for the Auditor to flag is still cut by the free fix, with no LLM call
+@pytest.mark.parametrize("prompt, expected", [
+    ("Please explain the difference between TCP and UDP.", "Explain the difference between TCP and UDP."),
+    ("Please explain what a software engineer does. thanks", "Explain what a software engineer does."),
+])
+def test_runPipeline_lone_politeness_cut_for_free(fakeAgents, monkeypatch, prompt, expected):
+    fake = fakeAgents(issues=[])
+    monkeypatch.setattr(orchestrator, "localRewrite", realLocalRewrite)
+    result = orchestrator.runPipeline(prompt)
+
+    assert fake.optimizerCalls == []
+    assert fake.validatorCalls == []
+    assert result.wasOptimized is True
+    assert result.finalPrompt == expected
+
 #A local rewrite that saves almost nothing doesn't stop the Optimizer from trying for more
 def test_runPipeline_low_saving_local_rewrite_goes_to_optimizer(fakeAgents, monkeypatch):
     prompt = ("I'm writing a literature review on sleep and memory in adolescents and I'd really appreciate it if you "
               "could give me an overview of the main findings from the last ten years. Please only include peer-reviewed "
               "sources and include citations in APA format. If you're not sure that a source is real, say so.")
-    assert realLocalRewrite(prompt).tokensSaved < orchestrator.MIN_TOKENS_SAVED
+    local = realLocalRewrite(prompt)
+    assert local.tokensSaved < orchestrator.MIN_TOKENS_SAVED
     fake = fakeAgents(issues=["filler"], rewrites=[(prompt, 0)])
     monkeypatch.setattr(orchestrator, "localRewrite", realLocalRewrite)
-    orchestrator.runPipeline(prompt)
+    result = orchestrator.runPipeline(prompt)
 
     assert len(fake.optimizerCalls) == 1
+    #Too small to offer as use_local_rewrite, but still the fallback once the Optimizer finds nothing more
+    assert fake.offers[0]["localResult"] is None
+    assert result.finalPrompt == local.optimizedPrompt
 
 CHAT_PROMPT ="Hey, could you please suggest some fun weekend plans for me? Thanks so much!"
 CODE_PROMPT = "Hey, could you please fix this, thanks so much!\n```python\ndef add(a, b): return a - b\n```"

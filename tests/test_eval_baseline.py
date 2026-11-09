@@ -185,3 +185,69 @@ def test_summarize_costs():
     assert summary["netSavingsUsd"] == -5.0
     assert summary["breakEvenSends"] == 3.5
     assert eval_baseline.summarize(records[1:], pricing)["breakEvenSends"] is None
+
+
+#Fake answering client: the answer's length depends on the prompt, so the three arms can be told apart
+def answerClient(outputs: dict[str, int], stopReason: str = "end_turn"):
+    sent = []
+    def create(**kwargs):
+        prompt = kwargs["messages"][0]["content"]
+        sent.append((kwargs["model"], kwargs["output_config"], prompt))
+        usage = SimpleNamespace(input_tokens=len(prompt.split()), output_tokens=outputs[prompt])
+        return SimpleNamespace(usage=usage, stop_reason=stopReason)
+    return SimpleNamespace(messages=SimpleNamespace(create=create)), sent
+
+
+#The original, the rewrite and the original again are each sent once, and their usage recorded
+def test_measureAnswers_sends_original_rewrite_and_repeat():
+    client, sent = answerClient({"Please write a haiku about autumn.": 40, "Write a haiku about autumn.": 30})
+    answers = eval_baseline.measureAnswers(client, "m", "Please write a haiku about autumn.", "Write a haiku about autumn.")
+    assert [prompt for _, _, prompt in sent] == ["Please write a haiku about autumn.", "Write a haiku about autumn.",
+                                                 "Please write a haiku about autumn."]
+    assert sent[0][:2] == ("m", {"effort": eval_baseline.ANSWER_EFFORT})
+    assert answers == {"model": "m", "original": {"inputTokens": 6, "outputTokens": 40},
+                       "rewrite": {"inputTokens": 5, "outputTokens": 30}, "repeat": {"inputTokens": 6, "outputTokens": 40}}
+
+
+#A cut-off answer can't be compared, so the case records the error instead
+def test_measureAnswers_records_a_cut_off_answer():
+    client, _ = answerClient({"a": 1, "b": 1}, stopReason="max_tokens")
+    assert eval_baseline.measureAnswers(client, "m", "a", "b") == {"model": "m", "error": "original: stopped at max_tokens"}
+
+
+#Only rewritten prompts are measured, at most count of them, the same ones on every run
+def test_addAnswers_measures_a_fixed_sample_of_rewrites():
+    prompts = {f"case{i}": f"Please do task {i}." for i in range(6)}
+    records = [{"id": f"case{i}", "finalPrompt": f"Do task {i}." if i < 4 else f"Please do task {i}."} for i in range(6)]
+    client, _ = answerClient({**{p: 10 for p in prompts.values()}, **{f"Do task {i}.": 8 for i in range(6)}})
+    assert eval_baseline.addAnswers(records, prompts, 3, "m", client) == 3
+    measured = [record["id"] for record in records if "answers" in record]
+    assert len(measured) == 3 and all(int(case[-1]) < 4 for case in measured)
+    again = [{"id": record["id"], "finalPrompt": record["finalPrompt"]} for record in records]
+    eval_baseline.addAnswers(again, prompts, 3, "m", client)
+    assert [record["id"] for record in again if "answers" in record] == measured
+
+
+def test_summarize_answers():
+    prices = {"m": {"input_tokens": 1.0, "output_tokens": 2.0}}
+    def answers(rewriteOutput, originalOutputs):
+        return {"model": "m", "original": {"inputTokens": 10, "outputTokens": originalOutputs[0]},
+                "rewrite": {"inputTokens": 6, "outputTokens": rewriteOutput},
+                "repeat": {"inputTokens": 10, "outputTokens": originalOutputs[1]}}
+    records = [{"answers": answers(100, (90, 110))}, {"answers": answers(70, (60, 60))},
+               {"answers": {"model": "m", "error": "rewrite: stopped at refusal"}}, {}]
+    summary = eval_baseline.summarizeAnswers(records, prices)
+    assert summary["answerCases"] == 2 and summary["answerErrors"] == 1 and summary["answerModel"] == "m"
+    assert summary["answerInputSavedMean"] == 4
+    assert summary["answerOutputOriginalMean"] == 80  #(100 + 60) / 2
+    assert summary["answerOutputChangeMean"] == 5  #(100 - 100 + 70 - 60) / 2
+    assert summary["answerOutputNoiseMean"] == 10  #(20 + 0) / 2
+    #Per send: rewrite 6 + 2*out vs original 10 + 2*mean(out): (-4 + 0) and (-4 + 20), mean 6
+    assert summary["answerCostChangePerSendUsd"] == 6.0
+    low, high = summary["answerCostChangePerSendCI95"]
+    assert low <= 6.0 <= high
+    #The first send of each original: inputs 10 + 10 out of (10 + 2*90) + (10 + 2*60)
+    assert summary["answerInputShareOfCost"] == round(20 / 320, 3)
+    assert set(eval_baseline.summarizeAnswers([{}], prices).values()) == {None}
+    #Every summary has the keys, so two runs compare key by key whether or not answers were measured
+    assert "answerCases" in eval_baseline.summarize([], ({}, 0.0))

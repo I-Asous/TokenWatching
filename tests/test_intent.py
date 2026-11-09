@@ -136,6 +136,19 @@ def test_non_latin_script_prompt_is_skipped():
     intent = detectIntent("すみませんが、再帰関数について簡単に説明していただけますか?よろしくお願いします。")
     assert intent.isEnglish is False and intent.actions == []
 
+#Every non-Latin script counts, not just a listed few: Greek and Thai used to pass as English and reach the Optimizer
+@pytest.mark.parametrize("prompt", [
+    "Γεια σου! Μπορείς σε παρακαλώ να μου εξηγήσεις τι είναι η δημοκρατία; Ευχαριστώ πολύ!",
+    "สวัสดีครับ ช่วยอธิบายเรื่องภาวะโลกร้อนให้หน่อยได้ไหมครับ ขอบคุณมากครับ",
+    "Բարև, կարող եք բացատրել, թե ինչ է ռեկուրսիան:",
+])
+def test_any_non_latin_script_prompt_is_skipped(prompt):
+    assert detectIntent(prompt).isEnglish is False
+
+#A Greek letter or a unit sign in an English prompt is a symbol, not a language
+def test_english_prompt_with_greek_symbols_is_english():
+    assert detectIntent("Explain what the α and β parameters do in this 5µs timing model.").isEnglish is True
+
 #A couple of foreign words or names inside an otherwise-English prompt don't trip the non-Latin-script check
 def test_mostly_english_prompt_with_a_foreign_word_is_english():
     intent = detectIntent("Explain what a 日本 (Japan) themed variable name would look like in Python.")

@@ -1,11 +1,11 @@
 import re
 from dataclasses import dataclass
 from spacy.lang.en.stop_words import STOP_WORDS
-from agents.auditor import (MAX_SPANS_SHOWN, CODE_BLOCK_RE, maskProtected, findRemovableFiller, findWordyPhraseMatches,
-                            shortFormOf, runRuleCheck)
+from agents.auditor import (MAX_SPANS_SHOWN, CODE_BLOCK_RE, maskProtected, findWordyPhraseMatches, shortFormOf,
+                            runRuleCheck)
 from agents.optimizer import OptimizationResult, findRewriteProblems
 from agents.tokens import countTokens, DEFAULT_TARGET
-from agents.vagueness import PASTED_AFTER_COLON_RE
+from agents.vagueness import findMaterialStart
 
 #Only the edges of a prompt or sentence are deleted, never a word inside one: "How do I say thank you in Japanese?",
 #"the just war theory" and "a band like Thank You Scientist" all use these words as what they're asking about.
@@ -36,6 +36,9 @@ THANKS = (r"(?:(?:many )?thanks?(?: you)?(?: so much| very much| a lot| a ton| i
           r"|i(?:'d| would)? (?:really |greatly |truly )?appreciate (?:it|this|any help|your help)(?: (?:so|very) much)?"
           r"|(?:any|your) help (?:is|would be) (?:greatly |much |really )?appreciated)")
 CLOSING_SENTENCE_RE = re.compile(rf"{THANKS}(?:[,;]?\s*(?:and\s+)?{THANKS})*[!.]*", re.IGNORECASE)
+#Thanks after a comma at the very end of the prompt ("Explain DNS, thanks!"). Not after "no": in "Write a reply
+#saying no, thanks" those are the words asked for
+TRAILING_THANKS_RE = re.compile(rf"(?<!\bno),\s*{THANKS}(?:[,;]?\s*(?:and\s+)?{THANKS})*[!.]*$", re.IGNORECASE)
 
 #A sentence ends after .!? followed by whitespace, or at a newline. Only sentences with a deletion are tidied,
 #every other one is kept byte for byte
@@ -65,16 +68,17 @@ class Deletion:
 * 1. A greeting and "I hope you're well" are deleted only at the very start of the prompt.
 * 2. At the start of any sentence, "Please" and a request wrapper directly before a REQUEST_VERBS verb are
 *    deleted ("Could you please write..."). A wrapper before any other verb is kept ("Can you freeze rice?").
-* 3. ", please" at the end of a sentence is deleted, and so are whole closing sentences of thanks at the end of the prompt.
+* 3. ", please" at the end of a sentence is deleted, and so are whole closing sentences of thanks at the end of
+*    the prompt and ", thanks" ending the sentence before them.
 * 4. Words inside a sentence are never deleted, so a filler word or a phrase the prompt is about stays.
 * 5. Code blocks, quoted text and optional sentences are skipped (maskProtected), and so is everything from
-*    pasted material after a colon on ("Summarize this: I would really appreciate it if you could stop.").
+*    pasted material on (vagueness.findMaterialStart: "Summarize this: I would really appreciate it if you could stop.").
 * 6. Returns the deletions in order, as offsets into text.
 """
 def findDeletions(text: str) -> list[Deletion]:
-    masked = maskProtected(text.replace("’", "'"))
-    pasted = PASTED_AFTER_COLON_RE.search(masked)
-    materialStart = pasted.start() if pasted else len(masked)
+    text = text.replace("’", "'")
+    masked = maskProtected(text)
+    materialStart = findMaterialStart(text, masked)
     sentences = [strippedRange(masked, start, end) for start, end in sentenceRanges(masked) if masked[start:end].strip()]
     ranges = []
 
@@ -96,10 +100,14 @@ def findDeletions(text: str) -> list[Deletion]:
         if trailing and end <= materialStart:
             ranges.append((trailing.start(), trailing.end()))
 
-    for start, end in reversed(sentences):
-        if end > materialStart or not CLOSING_SENTENCE_RE.fullmatch(masked, start, end):
-            break
-        ranges.append((start, end))
+    #Nothing at the end is cut when the prompt ends in pasted material
+    remaining = list(sentences) if sentences and sentences[-1][1] <= materialStart else []
+    while remaining and CLOSING_SENTENCE_RE.fullmatch(masked, *remaining[-1]):
+        ranges.append(remaining.pop())
+    if remaining:
+        thanks = TRAILING_THANKS_RE.search(masked, *remaining[-1])
+        if thanks:
+            ranges.append(thanks.span())
     return [Deletion(start, end) for start, end in sorted(set(ranges))]
 
 #Adds a match at this position to ranges, and returns where the text after it starts
@@ -203,14 +211,13 @@ def tidyWhitespace(text: str) -> tuple[str, bool]:
 *    only an exact repeat is sure to add nothing.
 * 2. Only finished prose sentences are compared: a sentence must end in . ! or ?, have at least MIN_REPEAT_WORDS
 *    words, not be a list item, and hold no code, quoted text or optional request (maskProtected).
-*    Everything from pasted material after a colon on is skipped.
+*    Everything from pasted material on (vagueness.findMaterialStart) is skipped.
 * 3. Returns the range of every later copy, including the whitespace before it, as offsets into text.
 """
 def findRepeatedSentences(text: str) -> list[tuple[int, int]]:
     text = text.replace("’", "'")
     masked = maskProtected(text)
-    pasted = PASTED_AFTER_COLON_RE.search(masked)
-    materialStart = pasted.start() if pasted else len(masked)
+    materialStart = findMaterialStart(text, masked)
     seen: set[tuple[str, ...]] = set()
     repeats = []
     for start, end in sentenceRanges(masked):
@@ -261,9 +268,9 @@ def quoteSpans(spans: list[str]) -> str:
 * @post
 * 1. Extra blank lines and repeated "!!" go (tidyWhitespace), then word-for-word repeated sentences
 *    (deleteRepeatedSentences), then wordy phrases are shortened (replaceWordyPhrases).
-* 2. Politeness and filler are deleted last (deleteFiller), and only when the Auditor's filler check flags the
-*    prompt (findRemovableFiller), so a lone "Please" isn't cut. If deleting it would leave a fragment, the
-*    other edits are kept without it.
+* 2. Politeness and filler are deleted last (deleteFiller), however little there is: the edit is free, so even a
+*    lone "Please" is cut. (The Auditor's filler bar only decides whether it's worth an Optimizer call.) If
+*    deleting it would leave a fragment, the other edits are kept without it.
 * 3. Returns the stripped text and one line per kind of edit made.
 """
 def localEdits(prompt: str) -> tuple[str, list[str]]:
@@ -277,18 +284,17 @@ def localEdits(prompt: str) -> tuple[str, list[str]]:
     text, shortened = replaceWordyPhrases(text)
     if shortened:
         changes.append(f"shortened wordy phrases: {', '.join(shortened[:MAX_SPANS_SHOWN])}")
-    if findRemovableFiller(prompt) is not None:
-        withoutFiller, deleted = deleteFiller(text)
-        if withoutFiller and deleted:
-            text = withoutFiller
-            changes.append(f"removed politeness and filler: {quoteSpans(deleted)}")
+    withoutFiller, deleted = deleteFiller(text)
+    if withoutFiller and deleted:
+        text = withoutFiller
+        changes.append(f"removed politeness and filler: {quoteSpans(deleted)}")
     return text.strip(), changes
 
 """
 * @brief Rewrites a prompt without an LLM, when edits that can't change the request are all it needs.
 * @post
 * 1. The edits are made by localEdits: blank lines and repeated punctuation, word-for-word repeated sentences,
-*    wordy phrases, and politeness and filler when the Auditor's filler check flags the prompt.
+*    wordy phrases, and politeness and filler.
 * 2. The rewrite must pass findRewriteProblems, save tokens with the target's tokenizer, and, if requireClean,
 *    leave nothing for the rule checks to flag (minus skipChecks). Otherwise None is returned and the
 *    Optimizer handles the prompt.

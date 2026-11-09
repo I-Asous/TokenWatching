@@ -11,8 +11,10 @@ type ChatTurn = {
   optimizationMessage: string | null;
   // the quick result came back and the LLM pass could still improve it
   canOptimizeFurther: boolean;
-  // the "Optimize further" request is running
+  // the "Make it clearer" (LLM pass) request is running
   optimizingFurther: boolean;
+  // the result came from the LLM pass, not the free cleanup
+  rewrittenByLlm: boolean;
 };
 
 type OrchestrationResponse = {
@@ -42,7 +44,7 @@ function StageProgress({ stage }: { stage: string | null }) {
 // What to show under a result that wasn't optimized
 function optimizationMessage(result: OrchestrationResponse) {
   if (result.error) return `Optimization failed: ${result.error}`;
-  if (result.canOptimizeFurther) return "No quick fixes found.";
+  if (result.canOptimizeFurther) return "No filler to cut for free.";
   if (result.attempts?.length) return "No rewrite passed validation; original returned.";
   return "Original returned unchanged (no changes needed or no token savings).";
 }
@@ -117,7 +119,7 @@ function Chatbox() {
       ...previousTurns,
       {
         id: turnId, prompt: txtPrompt, result: null, status: "processing", stage: null, wasOptimized: null,
-        optimizationMessage: null, canOptimizeFurther: false, optimizingFurther: false,
+        optimizationMessage: null, canOptimizeFurther: false, optimizingFurther: false, rewrittenByLlm: false,
       },
     ]);
 
@@ -152,7 +154,9 @@ function Chatbox() {
   }
 
   // Runs the LLM pass (Optimizer + Validator) on a turn's original prompt and replaces its quick result.
-  // If it fails, the quick result stays and the error is shown
+  // If it fails, the quick result stays and the error is shown. It's offered for a clearer prompt, not a cheaper one:
+  // the free cleanup already cuts the filler, and the LLM calls cost more than the extra tokens it saves are worth
+  // (phase5 eval: the same prompt would have to be sent 17-34 times to pay one pass back)
   async function optimizeFurther(turnId: number, txtPrompt: string) {
     setSendError("");
     setTurns((previousTurns) => previousTurns.map((turn) =>
@@ -178,6 +182,7 @@ function Chatbox() {
                 optimizationMessage: optimizationMessage(result),
                 canOptimizeFurther: false,
                 optimizingFurther: false,
+                rewrittenByLlm: result.wasOptimized,
               },
       ));
     } catch (error) {
@@ -209,7 +214,7 @@ function Chatbox() {
                     <p>{turn.result}</p>
                     <small>
                       {turn.wasOptimized
-                        ? "Optimized prompt"
+                        ? turn.rewrittenByLlm ? "Rewritten for clarity" : "Filler cut for free"
                         : turn.optimizationMessage}
                     </small>
                     {turn.optimizingFurther && <StageProgress stage={turn.stage} />}
@@ -218,8 +223,9 @@ function Chatbox() {
                         type="button"
                         className="optimize-further-button"
                         onClick={() => optimizeFurther(turn.id, turn.prompt)}
+                        title="An AI rewrite that makes the prompt clearer. It won't make it noticeably cheaper to send."
                       >
-                        Optimize further
+                        Make it clearer
                       </button>
                     )}
                   </>
