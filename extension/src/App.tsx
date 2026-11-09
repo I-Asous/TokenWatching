@@ -4,6 +4,7 @@ import Chatbox from './pages/Chatbox';
 import History from './pages/History';
 import Stats from './pages/Stats';
 import Navbar, { type Tab } from './components/Navbar';
+import PasswordStrength from './components/PasswordStrength';
 import extensionLogo from '../../Logo.png';
 
 // Done with google login
@@ -55,7 +56,11 @@ function App() {
 
       <Show when="signed-out">
         <div className="Board1">
-          {mode === 'sign-in' ? <SignIn routing="hash" /> : <SignUp routing="hash" />}
+          {mode === 'sign-in' ? <SignIn routing="hash" /> : (
+            <PasswordStrength>
+              <SignUp routing="hash" />
+            </PasswordStrength>
+          )}
 
           <div className="buttons">
             {mode === 'sign-in' ? (

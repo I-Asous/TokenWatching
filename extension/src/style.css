@@ -665,3 +665,30 @@ input:not(:placeholder-shown) + .lableLine {
 .char-counter.over-limit {
   color: #D93025;
 }
+
+.password-strength {
+  width: 100%;
+}
+
+.password-strength-track {
+  height: 6px;
+  background: #E2E2E2;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.password-strength-fill {
+  height: 100%;
+  transition: width 0.2s;
+}
+
+.password-strength-fill.weak { background: #D93025; }
+.password-strength-fill.medium { background: #F29900; }
+.password-strength-fill.strong { background: #1E8E3E; }
+
+.password-strength-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-top: 4px;
+}
