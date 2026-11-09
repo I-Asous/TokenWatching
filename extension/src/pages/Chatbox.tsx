@@ -25,6 +25,9 @@ type OrchestrationResponse = {
   canOptimizeFurther?: boolean;
 };
 
+const MAX_PROMPT_LENGTH = 20000;
+const SHOW_COUNTER_WITHIN = 10000;
+
 const STAGE_MESSAGES: Record<string, string> = {
   auditing: "Calculating cost",
   optimizing: "Optimizing prompt",
@@ -103,10 +106,18 @@ function Chatbox() {
     setTurns((previousTurns) => previousTurns.map((turn) => (turn.id === turnId ? { ...turn, stage } : turn)));
   }
 
+  const charactersLeft = MAX_PROMPT_LENGTH - promptValue.length;
+  const isTooLong = charactersLeft < 0;
+
   async function sendPrompt() {
     const txtPrompt = promptValue.trim();
     if (!txtPrompt) {
       setSendError("Enter a prompt first.");
+      setSendMessage("");
+      return;
+    }
+    if (isTooLong) {
+      setSendError(`Prompts can be up to ${MAX_PROMPT_LENGTH.toLocaleString()} characters.`);
       setSendMessage("");
       return;
     }
@@ -254,7 +265,7 @@ function Chatbox() {
             type="button"
             className="prompt-send-button"
             onClick={sendPrompt}
-            disabled={isSending}
+            disabled={isSending || isTooLong}
             aria-label={isSending ? "Sending prompt" : "Send prompt"}
             title={isSending ? "Sending..." : "Send prompt"}
           >
@@ -262,6 +273,14 @@ function Chatbox() {
               <path d="M5 12h14M12 5l7 7-7 7" />
             </svg>
           </button>
+          {charactersLeft <= SHOW_COUNTER_WITHIN && (
+            <span
+              className={isTooLong ? "char-counter over-limit" : "char-counter"}
+              aria-label={`${charactersLeft} characters left`}
+            >
+              {charactersLeft.toLocaleString()}
+            </span>
+          )}
         </div>
         {sendMessage && <p role="status">{sendMessage}</p>}
         {sendError && <p role="alert">{sendError}</p>}
