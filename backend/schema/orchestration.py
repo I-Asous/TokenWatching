@@ -42,4 +42,4 @@ class OrchestrationRequest(BaseModel):
     # false (default): only the free local cleanup runs and the answer comes back at once, with canOptimizeFurther
     # set when the LLM pass could do more. true: the full pass (Optimizer + Validator), e.g. from "Optimize further"
     optimizeFurther: bool = False
-    context: list[ContextCreate] = []
+    context: list[ContextCreate] = Field(default_factory=list, max_length=5)
