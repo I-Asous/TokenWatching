@@ -539,7 +539,7 @@ def test_submission_longer_than_prompt_is_refused():
     context = optimizer.ToolContext(minTokensSaved=0)
     longer = makeRewrite(STORY + " Make it good.").model_dump()
     assert optimizer.runTool(optimizer.SUBMIT_TOOL, longer, STORY + " ", context)[1] is True
-    shorter = makeRewrite("Write a story about a brave dragon.").model_dump()
+    shorter = makeRewrite("Write a short story about a dragon.").model_dump()
     assert optimizer.runTool(optimizer.SUBMIT_TOOL, shorter, STORY, context)[1] is False
 
 #A failed validation is refused with the reviewer's reasoning, and the fixed rewrite is accepted

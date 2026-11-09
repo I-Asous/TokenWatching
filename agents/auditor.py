@@ -192,15 +192,15 @@ def findRemovableFiller(text: str) -> str | None:
 * @brief Finds the wordy phrases (WORDY_PHRASES) a rewrite can shorten without changing the request.
 * @post
 * 1. Code blocks, quoted text and optional sentences are skipped (maskProtected), and so is everything from
-*    pasted material after a colon on, since that's the person's material, not their wording.
+*    pasted material on (vagueness.findMaterialStart), since that's the person's material, not their wording.
 * 2. Returns the matches in order; their offsets are offsets into text.
 * 3. The import is done here, not at the top: vagueness.py imports this module (for loadNlp).
 """
 def findWordyPhraseMatches(text: str) -> list[re.Match]:
-    from agents.vagueness import PASTED_AFTER_COLON_RE  # pylint: disable=import-outside-toplevel
-    masked = maskProtected(text.replace("’", "'"))
-    pasted = PASTED_AFTER_COLON_RE.search(masked)
-    return list(WORDY_PHRASE_RE.finditer(masked, 0, pasted.start() if pasted else len(masked)))
+    from agents.vagueness import findMaterialStart  # pylint: disable=import-outside-toplevel
+    text = text.replace("’", "'")
+    masked = maskProtected(text)
+    return list(WORDY_PHRASE_RE.finditer(masked, 0, findMaterialStart(text, masked)))
 
 #The shorter form of a matched wordy phrase, whatever its capitals and spacing
 def shortFormOf(phrase: str) -> str:

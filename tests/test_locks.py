@@ -117,3 +117,59 @@ def test_findBrokenLocks_added_number():
 ])
 def test_findBrokenLocks_number_spelling_is_free(original, rewrite):
     assert findBrokenLocks(original, rewrite) == []
+
+TRANSCRIPT_PROMPT = ("Pull the action items out of this transcript:\n"
+                     "Maria: Thanks everyone for joining! So, um, basically, Leo, could you please send the deck by Wednesday?\n"
+                     "Leo: Sure, happy to!")
+
+#Text pasted in to be worked on is the request's input: editing it does the task instead of leaving it to the model
+def test_pasted_material_must_stay_word_for_word():
+    edited = ("Pull the action items out of this transcript:\n"
+              "Maria: Leo, could you send the deck by Wednesday?\nLeo: Sure, happy to!")
+    assert findBrokenLocks(TRANSCRIPT_PROMPT, edited)[0].startswith("pasted text changed or dropped")
+    #The wording around it is the person's own, so it can still be cut, and the material re-wrapped
+    shortened = TRANSCRIPT_PROMPT.replace("Pull the action items out of this transcript:", "Action items from:")
+    assert findBrokenLocks(TRANSCRIPT_PROMPT, shortened.replace("\nLeo:", "  Leo:")) == []
+
+#Quoted text is kept word for word, but its quote marks may change
+def test_quoted_text_must_stay_word_for_word():
+    prompt = ('Make this sentence more concise without changing its meaning: "At the end of the day, '
+              'the decision was made by the committee to postpone the vote until a later date."')
+    doneAlready = ('Make this sentence more concise without changing its meaning: '
+                   '"The committee decided to postpone the vote until later."')
+    assert findBrokenLocks(prompt, doneAlready)[0].startswith("quoted text changed or dropped")
+    restyled = ("Make this sentence concise, same meaning: “At the end of the day, the decision was made by "
+                "the committee to postpone the vote until a later date.”")
+    assert findBrokenLocks(prompt, restyled) == []
+
+#Material after a blank line counts too ("Rewrite this FAQ...\n\nQ: ...")
+def test_material_after_a_first_paragraph_is_locked():
+    prompt = ("Please rewrite this FAQ so each answer is under 40 words. Thanks!\n\n"
+              "Q: How long does shipping take?\nA: Most orders arrive within 3 to 5 business days, although holiday "
+              "orders may take up to 10 business days.")
+    edited = prompt.replace("although holiday orders may take", "holiday orders may take")
+    assert any(reason.startswith("pasted text") for reason in findBrokenLocks(prompt, edited))
+    assert findBrokenLocks(prompt, prompt.replace("Please rewrite", "Rewrite").replace(" Thanks!", "")) == []
+
+#A last line that only thanks the model may go; one that adds anything else (a name, news) belongs to the material
+def test_closing_thanks_after_material_may_be_dropped():
+    prompt = ("Scale this recipe from 4 servings to 10:\n2 cups flour, 1 cup sugar, 3 eggs\n"
+              "Thank you so, so much in advance, I really really appreciate your help with this!")
+    assert findBrokenLocks(prompt, "Scale this recipe from 4 servings to 10:\n2 cups flour, 1 cup sugar, 3 eggs") == []
+    signed = "Proofread this email:\nHi Tom, the report is late.\nThanks, Anna"
+    assert findBrokenLocks(signed, "Proofread this email:\nHi Tom, the report is late.")[0].startswith("pasted text")
+
+#Only material the request points at is locked: instruction lists, URLs, times, quotes, code and a "this" that
+#doesn't point at anything stay editable (quotes and code have their own locks)
+@pytest.mark.parametrize("prompt", [
+    "Rules: always be polite, never share account numbers in full, and answer in the customer's language.",
+    "Summarize this https://example.com/report and list three takeaways.",
+    "Write this up as an agenda for the 8:45 meeting.",
+    'Proofread this sentence: "Their going to announce the winners tomorow." Thanks!',
+    "Fix this function:\n```python\ndef add(a, b): return a - b\n```\nThanks!",
+    "```python\n# translate this: hello\nprint(1)\n```\nWhat does this print?",
+    ("Okay so this is going to sound dumb, and I'm honestly kind of embarrassed to ask after three years as a "
+     "developer, but everyone at work just assumes I know: what is the difference between a process and a thread?"),
+])
+def test_findPastedMaterial_skips_what_isnt_pasted(prompt):
+    assert locks.findPastedMaterial(prompt) is None

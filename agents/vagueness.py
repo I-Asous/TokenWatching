@@ -2,7 +2,8 @@ import re
 from dataclasses import dataclass, field
 from agents.auditor import loadNlp
 from agents.intent import detectIntent, QUESTION, UNCLEAR, WRAPPER_VERBS
-from agents.locks import CODE_BLOCK_RE, INLINE_CODE_RE, URL_RE, NUMBER_RE, contentWords, splitSentences, shorten
+from agents.locks import (CODE_BLOCK_RE, INLINE_CODE_RE, URL_RE, NUMBER_RE, QUOTE_RE, contentWords, splitSentences,
+                          shorten, findPastedMaterial)
 from agents.prompt_types import FILE_RE
 
 SLOT_POINTS = 2 #a missing slot is the strongest signal: the model has to guess something the answer depends on
@@ -14,8 +15,8 @@ VAGUE_SCORE = 4
 SOMEWHAT_VAGUE_SCORE = 2
 MAX_QUESTIONS = 3 #more than this and the user stops reading
 
-#Pasted material: quoted text of 3+ words, or after a colon 8+ words or a comma list ("Rank these: A, B, C")
-QUOTE_RE = re.compile(r"[\"“][^\"”]+?[\"”]|(?<!\w)'[^'\n]+?'(?!\w)")
+#Pasted material: quoted text of 3+ words (QUOTE_RE, from locks.py), or after a colon 8+ words or a comma list
+#("Rank these: A, B, C")
 PASTED_AFTER_COLON_RE = re.compile(r":\s*(?:(?:\S+\s+){7,}\S+|[^,\n]+(?:,[^,\n]+)+)")
 
 #What a fix needs to know: what goes wrong. "it's broken" / "doesn't work" aren't symptoms
@@ -152,6 +153,19 @@ def hasAttachedInput(prompt: str) -> bool:
     if any(len(quote.split()) >= 3 for quote in QUOTE_RE.findall(prompt)):
         return True
     return PASTED_AFTER_COLON_RE.search(prompt) is not None
+
+"""
+* @brief Where the person's own wording ends and their material begins, for the local edits.
+* @post
+* 1. The earlier of PASTED_AFTER_COLON_RE in masked (maskProtected's output, the same length as text) and
+*    locks.findPastedMaterial in text, which also finds material after a blank line ("Rewrite this FAQ...\n\nQ: ...").
+* 2. len(masked) when there's neither, so the whole prompt is the person's wording.
+* 3. The local edits stop here, since the lock check rejects any rewrite that changes the material.
+"""
+def findMaterialStart(text: str, masked: str) -> int:
+    pasted = PASTED_AFTER_COLON_RE.search(masked)
+    starts = [pasted.start() if pasted else len(masked), findPastedMaterial(text)]
+    return min(start for start in starts if start is not None)
 
 #Prose to look for vague words in: no code, URLs, quoted or pasted text, which are the user's material, not their wording
 def proseOf(prompt: str) -> str:

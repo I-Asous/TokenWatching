@@ -5,28 +5,40 @@ Validator results, Optimizer turns, LLM calls, API tokens and latency. Makes rea
 
 Run it before changing the agents to get a baseline, then again after, and compare the two summaries.
 LLM output varies between runs, so use --repeat to average over a few runs before trusting a difference.
+The default eval set, evals/prompts.jsonl, is built by scripts/build_eval_set.py from evals/sources/: edit the
+sources and rebuild instead of editing the file, and use --only with a category to run a slice of it.
 
 Usage:
 python3 scripts/eval_baseline.py [--label baseline] [--repeat 1] [--only id-or-category ...] [--target chatgpt|claude]
 python3 scripts/eval_baseline.py --compare evals/results/baseline.summary.json evals/results/phase1.summary.json
 python3 scripts/eval_baseline.py --summarize phase1 [--saved-price-model claude-opus-5-5]
+python3 scripts/eval_baseline.py --label phase5 --answers 50
 
 Costs come from config/prices.yaml: what the pipeline's own API calls cost, what the tokens it saved are worth
 on one send, the net of the two, and how many sends each saved prompt needs to pay the pipeline back.
 --summarize recomputes a run's summary from its saved records, with no API calls.
+
+savedValueUsd assumes the answer costs the same whichever prompt is sent. --answers N checks that on N rewritten
+prompts: each rewrite, its original, and the original again are sent to the answering model (the saved-token
+model), and the summary reports how the answer's length and the cost of a send changed, next to how much two
+answers to the same original differ. These are extra API calls, made after the pipeline runs and not counted as
+pipeline cost. With --summarize, they're added to a saved run instead.
 
 Each run writes evals/results/<label>.jsonl (one record per prompt per repeat) and <label>.summary.json.
 """
 import argparse
 import json
 import math
+import random
 import statistics
 import sys
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
+from anthropic import Anthropic, APIError
 from dotenv import load_dotenv
 
 REPO = Path(__file__).resolve().parent.parent
@@ -51,6 +63,17 @@ USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache
 #orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK), so it's no longer one of these
 LLM_AGENTS = {"optimizer": optimizer, "validator": validator}
 OUTCOMES = ("optimized", "fillerOnly", "unchanged", "ask", "error", "crash")
+#--answers: each measured case is sent three times, so the rewrite's effect on the answer can be told apart from how
+#much one prompt's answer varies from run to run
+ANSWER_ARMS = ("original", "rewrite", "repeat")
+#Chat-level effort: the extension's prompts go to chat apps, and "low" keeps the eval's own spend down
+ANSWER_EFFORT = "low"
+ANSWER_MAX_TOKENS = 16000
+#The answer calls are independent of each other and of the pipeline's timing, so they run in parallel
+ANSWER_WORKERS = 8
+#Fixed, so a rerun of the same eval set measures the same cases, and its confidence intervals come out the same
+ANSWER_SAMPLE_SEED = 7
+BOOTSTRAP_RESAMPLES = 10_000
 #What each "expect" in the eval set accepts as a match
 EXPECTED_OUTCOMES = {
     "optimize": {"optimized", "fillerOnly"},
@@ -85,6 +108,11 @@ def loadPricing(savedModel: str | None = None, path: Path = PRICES_FILE) -> tupl
     if savedModel not in prices:
         raise KeyError(f"No price for {savedModel} in {path.name}")
     return prices, prices[savedModel]["input_tokens"]
+
+
+#The model a saved token is priced at, which is also the model --answers sends prompts to
+def savedTokenModel(savedModel: str | None = None, path: Path = PRICES_FILE) -> str:
+    return savedModel or yaml.safe_load(path.read_text(encoding="utf-8"))["saved_token_model"]
 
 
 def loadCases(path: Path) -> list[dict]:
@@ -242,6 +270,106 @@ def summarizeCalls(calls: list[dict]) -> dict:
     }
 
 
+"""
+* @brief Sends a rewritten prompt and its original to the answering model, to see what the rewrite does to the answer.
+* @post
+* 1. The original, the rewrite and the original again (ANSWER_ARMS) are each sent once as a single user message,
+*    with no system prompt, at ANSWER_EFFORT.
+* 2. Returns {"model": model, arm: {"inputTokens", "outputTokens"}} for every arm. Output tokens include thinking,
+*    since it's billed.
+* 3. A failed call, or an answer cut off or refused, returns {"model": model, "error": reason} instead, and the
+*    case is left out of the answer numbers (summarizeAnswers).
+"""
+def measureAnswers(client, model: str, original: str, rewrite: str) -> dict:
+    result = {"model": model}
+    for arm, prompt in zip(ANSWER_ARMS, (original, rewrite, original)):
+        try:
+            response = client.messages.create(model=model, max_tokens=ANSWER_MAX_TOKENS,
+                                              output_config={"effort": ANSWER_EFFORT},
+                                              messages=[{"role": "user", "content": prompt}])
+        except APIError as error:
+            return {"model": model, "error": f"{arm}: {type(error).__name__}: {error}"}
+        if response.stop_reason in ("max_tokens", "refusal"):
+            return {"model": model, "error": f"{arm}: stopped at {response.stop_reason}"}
+        result[arm] = {"inputTokens": response.usage.input_tokens, "outputTokens": response.usage.output_tokens}
+    return result
+
+
+"""
+* @brief Measures the answers (measureAnswers) for a sample of a run's rewritten prompts, and adds them to their records.
+* @post
+* 1. Up to count records whose final prompt differs from the case's prompt are picked at random with
+*    ANSWER_SAMPLE_SEED, so a rerun of the same eval set measures the same cases.
+* 2. Each picked record gets an "answers" entry. The calls run ANSWER_WORKERS at a time on their own client, so the
+*    CallRecorder never counts them as pipeline cost.
+* 3. Returns how many records were measured.
+"""
+def addAnswers(records: list[dict], prompts: dict[str, str], count: int, model: str, client=None) -> int:
+    rewritten = [record for record in records if record.get("finalPrompt")
+                 and record["finalPrompt"].strip() != prompts[record["id"]].strip()]
+    picked = random.Random(ANSWER_SAMPLE_SEED).sample(rewritten, min(count, len(rewritten)))
+    client = client or Anthropic()
+    def measure(record: dict) -> dict:
+        return measureAnswers(client, model, prompts[record["id"]], record["finalPrompt"])
+    with ThreadPoolExecutor(ANSWER_WORKERS) as pool:
+        for record, answers in zip(picked, pool.map(measure, picked)):
+            record["answers"] = answers
+    return len(picked)
+
+
+#95% interval of the mean, by resampling with a fixed seed so the same records always give the same interval
+def bootstrapInterval(values: list[float], digits: int = 2) -> list[float]:
+    rng = random.Random(ANSWER_SAMPLE_SEED)
+    means = sorted(statistics.fmean(rng.choices(values, k=len(values))) for _ in range(BOOTSTRAP_RESAMPLES))
+    return [round(means[int(0.025 * BOOTSTRAP_RESAMPLES)], digits), round(means[int(0.975 * BOOTSTRAP_RESAMPLES)], digits)]
+
+
+"""
+* @brief Summarizes the answers measured with --answers, the change a rewrite makes to what a send costs.
+* @post
+* 1. Every key is always present (None without measured answers), so two summaries compare key by key.
+* 2. Changes are the rewrite's answer minus the mean of the two answers to the original. answerOutputNoiseMean is
+*    how far apart those two were on average: a change inside the noise isn't a change.
+* 3. Costs use the answering model's input and output prices; None if the model has no price.
+*    answerInputShareOfCost is the share of an original send's cost that is the prompt itself.
+"""
+def summarizeAnswers(records: list[dict], prices: dict[str, dict[str, float]]) -> dict:
+    withAnswers = [record["answers"] for record in records if "answers" in record]
+    measured = [answers for answers in withAnswers if "error" not in answers]
+    summary = dict.fromkeys(("answerCases", "answerErrors", "answerModel", "answerInputSavedMean",
+                             "answerOutputOriginalMean", "answerOutputChangeMean", "answerOutputChangeCI95",
+                             "answerOutputNoiseMean", "answerCostChangePerSendUsd", "answerCostChangePerSendCI95",
+                             "answerInputShareOfCost"))
+    if not measured:
+        return summary
+    def tokens(answers: dict, arm: str, kind: str) -> int:
+        return answers[arm][f"{kind}Tokens"]
+    originalOutput = [(tokens(a, "original", "output") + tokens(a, "repeat", "output")) / 2 for a in measured]
+    outputChange = [tokens(a, "rewrite", "output") - original for a, original in zip(measured, originalOutput)]
+    summary.update({
+        "answerCases": len(measured),
+        "answerErrors": len(withAnswers) - len(measured),
+        "answerModel": measured[0]["model"],
+        "answerInputSavedMean": mean([tokens(a, "original", "input") - tokens(a, "rewrite", "input") for a in measured]),
+        "answerOutputOriginalMean": mean(originalOutput),
+        "answerOutputChangeMean": mean(outputChange),
+        "answerOutputChangeCI95": bootstrapInterval(outputChange),
+        "answerOutputNoiseMean": mean([abs(tokens(a, "repeat", "output") - tokens(a, "original", "output"))
+                                       for a in measured]),
+    })
+    price = prices.get(summary["answerModel"])
+    if price:
+        def sendCost(answers: dict, arm: str) -> float:
+            return (tokens(answers, arm, "input") * price["input_tokens"]
+                    + tokens(answers, arm, "output") * price["output_tokens"])
+        costChange = [sendCost(a, "rewrite") - (sendCost(a, "original") + sendCost(a, "repeat")) / 2 for a in measured]
+        summary["answerCostChangePerSendUsd"] = usd(statistics.fmean(costChange))
+        summary["answerCostChangePerSendCI95"] = bootstrapInterval(costChange, digits=6)
+        summary["answerInputShareOfCost"] = rate(sum(tokens(a, "original", "input") * price["input_tokens"] for a in measured),
+                                                 sum(sendCost(a, "original") for a in measured))
+    return summary
+
+
 #Nearest-rank percentile, so p95 of 40 runs is a real run's latency
 def percentile(values: list[float], pct: float) -> float | None:
     if not values:
@@ -274,6 +402,7 @@ def usd(amount: float) -> float:
 * 2. savedValueUsd is totalTokensSaved at the saved-token price, for one send of each prompt.
 * 3. netSavingsUsd is savedValueUsd minus pipelineCostUsd, and breakEvenSends how many times each
 *    optimized prompt would have to be sent for the savings to cover the pipeline (None if nothing was saved).
+* 4. The answer keys (summarizeAnswers) check savedValueUsd's assumption that the answer costs the same either way.
 """
 def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], float] | None = None) -> dict:
     prices, savedTokenPrice = pricing or loadPricing()
@@ -343,6 +472,7 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
         "savedValueUsd": usd(savedValue),
         "netSavingsUsd": usd(savedValue - pipelineCost),
         "breakEvenSends": round(pipelineCost / savedValue, 1) if savedValue else None,
+        **summarizeAnswers(records, prices),
     }
 
 
@@ -380,8 +510,11 @@ def main():
                         help="rewrite LABEL's summary from its saved records instead of running (no API calls), "
                              "e.g. to add costs to an older run or reprice it")
     parser.add_argument("--saved-price-model", metavar="MODEL",
-                        help="model in config/prices.yaml whose input price values a saved token "
-                             "(default: the file's saved_token_model)")
+                        help="model in config/prices.yaml whose input price values a saved token, and that "
+                             "--answers sends prompts to (default: the file's saved_token_model)")
+    parser.add_argument("--answers", type=int, default=0, metavar="N",
+                        help="send N rewritten prompts, their originals and the originals again to that model, to "
+                             "measure what a rewrite does to the answer's length and cost (3 API calls each)")
     args = parser.parse_args()
 
     if args.compare:
@@ -392,6 +525,8 @@ def main():
     if args.summarize:
         recordsPath = RESULTS_DIR / f"{args.summarize}.jsonl"
         records = [json.loads(line) for line in recordsPath.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if args.answers:
+            measureAndSave(records, recordsPath, loadCases(args.cases), args)
         writeSummary(records, RESULTS_DIR / f"{args.summarize}.summary.json", pricing)
         return
 
@@ -422,12 +557,23 @@ def main():
                     sys.exit("\nStopped: the Anthropic API rejected the key (401). If ANTHROPIC_API_KEY is "
                              "exported in your shell, it's used instead of the one in .env.")
 
+    if args.answers:
+        measureAndSave(records, recordsPath, cases, args)
     summary = writeSummary(records, summaryPath, pricing)
     print(f"\nRecords: {recordsPath.relative_to(REPO)}")
     #A failed call falls back to the original or local rewrite, so the run still finishes and looks plausible
     if summary["apiErrors"]:
         print(f"\nWARNING: {summary['apiErrors']} API calls failed; these numbers don't measure the agents. "
               "See callErrors in the records.")
+
+
+#Adds --answers measurements to the records and writes them all back, since the picked records are already on disk
+def measureAndSave(records: list[dict], recordsPath: Path, cases: list[dict], args):
+    model = savedTokenModel(args.saved_price_model)
+    print(f"\nMeasuring answers from {model} for up to {args.answers} rewritten prompts...")
+    measured = addAnswers(records, {case["id"]: case["prompt"] for case in cases}, args.answers, model)
+    recordsPath.write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
+    print(f"Measured {measured}.")
 
 
 #Summarizes the records, writes the summary file and prints it, warning about any model it couldn't price
