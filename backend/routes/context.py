@@ -16,6 +16,7 @@ router = APIRouter()
 # 10 for 10mb, 1 kb is 2^10 bytes, and 1 mb is 2^10 kb, so 1024 * 1024
 MAX_CONTEXT_BYTES = 10 * 1024 * 1024
 
+# MIME types that are allowed for context files
 ALLOWED_EXTENSIONS = {
     ".pdf", ".docx", ".csv", ".txt", ".html", ".htm", ".odt", ".rtf", ".epub", ".json", ".xlsx",
     ".jpeg", ".jpg", ".png", ".gif", ".webp",
@@ -59,6 +60,7 @@ def create_upload_urls(body: UploadUrlsRequest, user_id: Annotated[str, Depends(
         # the filename the user inserts should be in a filename format, so we can just split it!
         root, ext = os.path.splitext(file.filename) 
 
+        # check to make sure that the file is an allowed type
         if ext.lower() not in ALLOWED_EXTENSIONS:
             files_looked_at.append(UploadUrlResponse(filename=file.filename, error="this file type is not supported!"))
             continue
