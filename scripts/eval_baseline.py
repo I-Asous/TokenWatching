@@ -43,11 +43,10 @@ from dotenv import load_dotenv
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-#agents/hooks imports schema from the backend, same as tests/conftest.py
-sys.path.insert(0, str(REPO / "backend"))
 load_dotenv(REPO / ".env")
 
 from agents import optimizer, tokens, validator  # noqa: E402
+from agents.llm_calls import tokenPrices  # noqa: E402
 from agents.hooks.orchestrator import OrchestrationHooks  # noqa: E402
 from agents.optimizer import findRewriteProblems  # noqa: E402
 from agents.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
@@ -94,16 +93,8 @@ EXPECTED_OUTCOMES = {
 """
 def loadPricing(savedModel: str | None = None, path: Path = PRICES_FILE) -> tuple[dict[str, dict[str, float]], float]:
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
-    modifiers = config["modifiers"]
-    prices = {}
-    for model, price in config["models"].items():
-        inputPrice = price["input"] / 1_000_000
-        prices[model] = {
-            "input_tokens": inputPrice,
-            "output_tokens": price["output"] / 1_000_000,
-            "cache_read_input_tokens": inputPrice * (1 - modifiers["cache_read_discount"]),
-            "cache_creation_input_tokens": inputPrice * modifiers["cache_write_multiplier"],
-        }
+    #The same per-token prices the backend records each LLM call's cost with (agents/llm_calls.py)
+    prices = tokenPrices(config)
     savedModel = savedModel or config["saved_token_model"]
     if savedModel not in prices:
         raise KeyError(f"No price for {savedModel} in {path.name}")

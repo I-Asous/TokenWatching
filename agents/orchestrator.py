@@ -232,7 +232,8 @@ class SubmissionValidator:
         else:
             try:
                 validation = validatePrompt(self.clarified, draft.optimizedPrompt,
-                                            passScore=self.passScore, typeRules=self.typeRules)
+                                            passScore=self.passScore, typeRules=self.typeRules,
+                                            onCall=self.hook.saveLLMCall)
             except (APIError, ValidatorReplyError):
                 self.apiFailed = True
                 raise
@@ -475,7 +476,8 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
                                                 #Same bar as savesEnough below; with answers only a longer rewrite is refused
                                                 minTokensSaved=0 if answers else MIN_TOKENS_SAVED,
                                                 minPercentSaved=0.0 if answers else MIN_PERCENT_SAVED,
-                                                validate=submissionValidator)
+                                                validate=submissionValidator,
+                                                onCall=hook.saveLLMCall)
         except (APIError, ValidatorReplyError) as apiError:
             agent = "Validator" if submissionValidator.apiFailed else "Optimizer"
             error = f"{agent} call failed: {apiError}"
@@ -542,7 +544,8 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
             try:
                 validationResult = validatePrompt(clarified, optimizationResult.optimizedPrompt,
                                                   passScore=profile.passScore,
-                                                  typeRules=profile.optimizerRules)
+                                                  typeRules=profile.optimizerRules,
+                                                  onCall=hook.saveLLMCall)
             except (APIError, ValidatorReplyError) as apiError:
                 error = f"Validator call failed: {apiError}"
                 logger.warning("%s, returning the original prompt", error)

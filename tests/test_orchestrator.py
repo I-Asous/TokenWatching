@@ -36,6 +36,7 @@ class FakeAgents:
         self.typeRules = []
         self.passScores = []
         self.validatorRules = []
+        self.validatorOnCalls = []
         self.prompts = []
         self.offers = []
 
@@ -68,9 +69,10 @@ class FakeAgents:
             changes=["removed filler"],
         )
 
-    def validatePrompt(self, originalPrompt, optimizedPrompt, passScore=6, typeRules=""):
+    def validatePrompt(self, originalPrompt, optimizedPrompt, passScore=6, typeRules="", onCall=None):
         self.passScores.append(passScore)
         self.validatorRules.append(typeRules)
+        self.validatorOnCalls.append(onCall)
         passed, reason = self.verdicts[len(self.validatorCalls)]
         self.validatorCalls.append(optimizedPrompt)
         return ValidationResult(
@@ -207,7 +209,7 @@ def test_runPipeline_all_attempts_fail_returns_original(fakeAgents):
 #A failed Validator call returns the original prompt and isn't fed back to the Optimizer as a rejection
 def test_runPipeline_validator_api_error_returns_original(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)] * 2)
-    def fail(originalPrompt, optimizedPrompt, passScore=6, typeRules=""):
+    def fail(originalPrompt, optimizedPrompt, passScore=6, typeRules="", onCall=None):
         raise APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
     monkeypatch.setattr(orchestrator, "validatePrompt", fail)
     result = orchestrator.runPipeline(PROMPT)
@@ -222,7 +224,7 @@ def test_runPipeline_validator_api_error_returns_original(fakeAgents, monkeypatc
 #An unusable Validator reply (cut off, no text) is handled like a failed call, not as a crash or a rejection
 def test_runPipeline_validator_reply_error_returns_original(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)] * 2)
-    def fail(originalPrompt, optimizedPrompt, passScore=6, typeRules=""):
+    def fail(originalPrompt, optimizedPrompt, passScore=6, typeRules="", onCall=None):
         raise ValidatorReplyError("Validator reply unusable (stop reason: max_tokens)")
     monkeypatch.setattr(orchestrator, "validatePrompt", fail)
     result = orchestrator.runPipeline(PROMPT)
@@ -765,6 +767,28 @@ def test_runPipeline_uses_validation_from_optimizer_loop(fakeAgents, monkeypatch
     assert saves == [("optimization", "Write a story."), ("validation", False),
                      ("optimization", REWRITE), ("validation", True), ("finish", REWRITE)]
     assert len(calls) == 1
+
+#The hook's saveLLMCall is handed to the Optimizer and to the Validator it runs in its loop, so every
+#API request in a run is reported
+def test_runPipeline_reports_llm_calls_from_optimizer_loop(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"], verdicts=[(True, "Kept everything.")])
+    calls = []
+    monkeypatch.setattr(orchestrator, "optimizePrompt", validatingOptimizer([REWRITE], calls))
+    hooks = RecordingHooks()
+    orchestrator.runPipeline(PROMPT, hook=hooks)
+
+    assert calls[0]["onCall"] == hooks.saveLLMCall
+    assert fake.validatorOnCalls == [hooks.saveLLMCall]
+
+#The safety-net Validator call outside the Optimizer's loop reports its request too
+def test_runPipeline_reports_llm_calls_outside_optimizer_loop(fakeAgents):
+    fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 8)], verdicts=[(True, "Kept everything.")])
+    hooks = RecordingHooks()
+    result = orchestrator.runPipeline(PROMPT, hook=hooks)
+
+    assert result.wasOptimized is True
+    assert fake.offers[0]["onCall"] == hooks.saveLLMCall
+    assert fake.validatorOnCalls == [hooks.saveLLMCall]
 
 #A failed validation in the loop is kept as a rejected attempt with the Validator's reason
 def test_submission_validator_records_rejections(fakeAgents):

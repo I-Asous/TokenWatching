@@ -27,3 +27,6 @@ class LlmCallCreate(BaseModel):
     latency_ms: int | None = Field(default=None, ge=0)
     succeeded: bool
     error_message: str | None = None
+
+class LlmCallInsert(LlmCallCreate):
+    user_id: str

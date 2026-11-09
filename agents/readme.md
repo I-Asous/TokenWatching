@@ -622,6 +622,28 @@ Missing slots depend on the task (`intent.py`): fix needs the input and what goe
 
 ---
 
+## LLM call records (`llm_calls.py`)
+
+### Status: Wired into the backend (11/8/2026). Every Optimizer turn and Validator call is saved to the `llm_call` table. Checked with one live `scripts/run_pipeline.py` run
+
+### What it does
+
+- `createMessage(client, agent, onCall, **request)` sends the request with `client.messages.create` and passes an `LLMCall` to `onCall`: the agent, model, tokens, cost, latency, and whether it succeeded
+- `optimizePrompt` and `validatePrompt` take `onCall`, and the orchestrator passes `hook.saveLLMCall`. The backend's `RunOrchestrator.saveLLMCall` inserts the row under the run and the user
+- Each validation's `llm_call_id` points to the Validator call that made it. A filler-only or lock-check validation has no Validator call, so its `llm_call_id` stays empty
+- `scripts/run_pipeline.py` prints each call and the run's total LLM cost
+
+### Design decisions
+
+- **Cost from `config/prices.yaml`:** cache reads and writes are priced at their own rates (`tokenPrices`, which the eval uses too). `input_tokens` in the table counts cache reads and writes as well, so add up `cost`, not `input_tokens` times a price. A model the file has no price for is saved with no cost
+- **Failed calls are saved too:** an `APIError` (timeouts included) is saved with `succeeded = false`, no tokens and the error. It's then raised as before. A refused or cut-off reply was still billed, so it keeps its tokens but is saved as failed
+- **A callback, not the hooks object:** the Optimizer and the Validator only get `onCall`, the same way the Optimizer gets `validate`. They don't depend on the backend, and `agents/` no longer imports anything from `backend/`
+- **`count_tokens` isn't recorded:** it's free, and the eval's `CallRecorder` still tracks it
+
+### Tests (`tests/test_llm_calls.py`, `tests/test_service_orchestrator.py`, offline)
+
+---
+
 ## Next steps (with examples)
 
 Updated 10/4/2026. Done since the last version of this list:

@@ -20,7 +20,6 @@ from repository.optimized_prompts import create_optimized_prompt
 from repository.storage import context_file_exists
 from repository.validation import create_validation
 from schema.context import ContextCreate, ContextInsert
-from schema.llm_call import LlmCall
 from schema.optimized_prompts import OptimizedPromptInsert
 from schema.orchestration import OrchestrationInsert, OrchestrationUpdate
 from schema.prompts import PromptInsert
@@ -28,6 +27,7 @@ from service.audit import save_audit
 from service.structure_response import structure_response
 
 from agents.auditor import AuditResult
+from agents.llm_calls import LLMCall
 from agents.optimizer import OptimizationResult
 from schema.validation import ValidationInsert
 
@@ -47,6 +47,8 @@ class RunOrchestrator(OrchestrationHooks):
     last_optimized_prompt_id: int | None = field(default=None, init=False)
     last_rejected_validation_id: int | None = field(default=None, init=False)
     final_optimized_prompt_id: int | None = field(default=None, init=False)
+    # the validator call made since the last saved optimization, so the validation saved next links to it
+    last_validator_call_id: int | None = field(default=None, init=False)
 
     # before we can run the pipeline, we save anything necessary beforehand and then we can continue (and actually run it!)
     def execute(self) -> OrchestrationResult:
@@ -111,20 +113,29 @@ class RunOrchestrator(OrchestrationHooks):
         optimizationFormatted : OptimizedPromptInsert = structure_response(optimization, self.user_id, run_id=self.run_id, feedback_validation_id=self.last_rejected_validation_id)
         savedOptimization = create_optimized_prompt(self.db, optimizationFormatted)
         self.last_optimized_prompt_id = savedOptimization[0]["optimized_prompt_id"]
+        # every validation comes after its optimization is saved, so a validator call from before this one
+        # (a reply that couldn't be parsed, say) never gets linked to a validation it didn't make
+        self.last_validator_call_id = None
 
     # calls repository to save a validation
     def saveValidation(self, validation: ValidationResult):
-        validationFormated : ValidationInsert = structure_response(validation, self.user_id, optimized_prompt_id=self.last_optimized_prompt_id)
+        # a filler-only or lock-check validation has no validator call, so this stays None for those
+        validationFormated : ValidationInsert = structure_response(validation, self.user_id, optimized_prompt_id=self.last_optimized_prompt_id,
+                                                                   llm_call_id=self.last_validator_call_id)
         savedValidation = create_validation(self.db, validationFormated)
+        self.last_validator_call_id = None
 
         if validation.passed:
             self.final_optimized_prompt_id = self.last_optimized_prompt_id
         else:
             self.last_rejected_validation_id = savedValidation[0]["validation_id"]
 
-    # save an llm call (unsure how it will be set up so needs fine tuning)
-    def saveLLMCall(self, result: LlmCall):
-        create_llm_call(result)
+    # saves one api request an agent made (optimizer turns and validator calls, failed ones too)
+    def saveLLMCall(self, call: LLMCall):
+        savedCall = create_llm_call(self.db, structure_response(call, self.user_id, run_id=self.run_id))
+        # the validation saved next is this call's verdict. a failed call raises before any validation is saved
+        if call.agent == "validator" and call.succeeded and savedCall:
+            self.last_validator_call_id = savedCall[0]["call_id"]
 
     # orchestrator is done with it's job and we can update it with any necessary information
     def finishJob(self, result: OrchestrationResult):
