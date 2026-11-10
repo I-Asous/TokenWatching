@@ -128,6 +128,7 @@ TokenWatching/
 │   ├── local_rewrite.py        # Free rewrite that deletes politeness/filler, and the filler-only check that skips the Validator
 │   ├── orchestrator.py         # runPipeline(): Auditor → Optimizer → lock check → Validator, with retries
 │   ├── tokens.py               # Shared token counting per target LLM (tiktoken / Claude count_tokens)
+│   ├── tracing.py              # Optional LangSmith tracing for dev and eval runs (no-op without the dev dependency)
 │   ├── testing_agent.py        # Scratch script for testing the Anthropic API connection
 │   └── readme.md               # Agents progress log (decisions, bugs, fixes)
 │

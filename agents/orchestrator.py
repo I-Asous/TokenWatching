@@ -19,6 +19,7 @@ from agents.prompt_types import detectPromptTypes, combineProfiles, DEFAULT_TYPE
 from agents.tokens import countTokens, DEFAULT_TARGET
 
 from agents.hooks.orchestrator import OrchestrationHooks
+from agents.tracing import traceable, withoutInputs, addMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +224,7 @@ class SubmissionValidator:
         self.accepted: dict[str, ValidationResult] = {}
         self.apiFailed = False
 
+    @traceable(name="validateSubmission")
     def __call__(self, rewrite: Rewrite) -> ValidationResult:
         draft = rewriteResult(self.clarified, rewrite, self.target)
         self.hook.saveOptimization(draft)
@@ -367,11 +369,15 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    the final token/cost savings (if any), and the Optimizer's list of
 *    changes for the accepted rewrite is returned.
 """
+@traceable(name="runPipeline", process_inputs=withoutInputs("hook"))
 def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHooks | None = None,
                 answers: list[Answer] | None = None, llm: bool = True) -> OrchestrationResult:
 
     # we do this so if we want to run it without hooks, we can!
     hook = hook or OrchestrationHooks()
+    #With LangSmith tracing on (dev and evals only, see agents/tracing.py), the backend's run_id links the trace to
+    #its orchestration row in the DB
+    addMetadata(target=target, llm=llm, dbRunId=getattr(hook, "run_id", None))
 
     answers = [answer for answer in answers or [] if answer.answer.strip()]
     clarified = clarifyPrompt(prompt, answers)
@@ -379,6 +385,7 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
 
     promptTypes = detectPromptTypes(clarified)
     profile = combineProfiles(promptTypes)
+    addMetadata(promptTypes=promptTypes)
 
     hook.updateStage("auditing")
     auditResult = auditPrompt(clarified, target, skipChecks=profile.skipChecks)

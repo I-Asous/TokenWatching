@@ -51,6 +51,7 @@ from agents.hooks.orchestrator import OrchestrationHooks  # noqa: E402
 from agents.optimizer import findRewriteProblems  # noqa: E402
 from agents.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
 from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
+from agents.tracing import traceContext  # noqa: E402
 
 DEFAULT_CASES = REPO / "evals" / "prompts.jsonl"
 RESULTS_DIR = REPO / "evals" / "results"
@@ -198,7 +199,7 @@ def expectMet(expect: str | None, outcome: str, result) -> bool | None:
 *    optimized prompt, every attempt's score and verdict (Validator, lock check or filler-only check),
 *    LLM calls per agent and API tokens per model, and latency.
 """
-def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0) -> dict:
+def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, label: str | None = None) -> dict:
     tokens.countTokens.cache_clear()
     tokens.estimateTokens.cache_clear()
     recorder.calls = []
@@ -206,8 +207,13 @@ def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0) ->
     record = {"id": case["id"], "category": case["category"], "expect": case["expect"], "repeat": repeat}
 
     start = time.perf_counter()
+    #With LangSmith tracing on (agents/tracing.py), each case's trace is tagged so one eval run can be filtered
+    traceTags = ["eval", label] if label else ["eval"]
+    traceMetadata = {"evalLabel": label, "caseId": case["id"], "category": case["category"],
+                     "expect": case["expect"], "repeat": repeat}
     try:
-        result = runPipeline(case["prompt"], target, hook=hooks)
+        with traceContext(tags=traceTags, metadata=traceMetadata):
+            result = runPipeline(case["prompt"], target, hook=hooks)
     except Exception as error:  # pylint: disable=broad-except
         result = None
         record["crash"] = f"{type(error).__name__}: {error}"
@@ -535,7 +541,7 @@ def main():
     with recordsPath.open("w", encoding="utf-8") as out:
         for repeat in range(args.repeat):
             for index, case in enumerate(cases, start=1):
-                record = runCase(case, args.target, recorder, repeat)
+                record = runCase(case, args.target, recorder, repeat, args.label)
                 records.append(record)
                 out.write(json.dumps(record, ensure_ascii=False) + "\n")
                 out.flush()

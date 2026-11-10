@@ -481,6 +481,58 @@ Current result: `63 passed, 2 deselected` across all five offline test files (au
 
 ---
 
+## Tracing with LangSmith (`tracing.py`)
+
+### Status: Wired up for dev and eval runs (11/10/2026). Not used in production
+
+### What it does
+
+Each `runPipeline` call becomes one trace in LangSmith, showing every step and the full content of each Claude call:
+
+```
+runPipeline                     metadata: target, llm, promptTypes, dbRunId (the backend's run_id)
+├─ Auditor
+├─ localRewrite
+└─ Optimizer
+   ├─ ChatAnthropic             one per turn: system prompt, messages, tools, reply, token usage
+   ├─ runTool                   submit_rewrite / use_local_rewrite / ask_user, and what it returned
+   │  └─ validateSubmission
+   │     └─ Validator
+   │        └─ ChatAnthropic
+   └─ ChatAnthropic             the next turn, after a refusal or a Validator rejection
+```
+
+The database already keeps each call's tokens, cost and latency (`saveLLMCall`). A trace adds what the DB doesn't store:
+the exact request and reply, so you can see why the Validator rejected a rewrite or what the Optimizer saw on its retry.
+
+### To use
+
+`langsmith` is in `requirements-dev.txt` only. Add to `.env`:
+
+```
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=<your key>
+LANGSMITH_PROJECT=tokenwatching-dev
+```
+
+Then run `scripts/run_pipeline.py` (traces tagged `run_pipeline`) or `scripts/eval_baseline.py` (traces tagged
+`eval` and the `--label`, with `caseId`, `category`, `expect` and `repeat` as metadata). In LangSmith, filter on
+the label tag to see one eval run, or on `caseId` to compare one case across runs.
+
+### Design decisions
+
+- **Dev and evals only.** The prompts are what people type into ChatGPT and Claude.ai, so traces would send them to a
+  third party. The production image installs `requirements.txt` alone, so it doesn't have `langsmith` and every
+  helper in `tracing.py` does nothing. Before adding it to `requirements.txt`, hide traces' inputs and outputs first.
+- **Off unless asked.** With the package installed, nothing is sent unless `LANGSMITH_TRACING=true`.
+- **The clients are wrapped (`wrap_anthropic`), not `createMessage`.** The wrapper records the request and reply in
+  the form LangSmith shows as a chat, with token usage. The eval's `CallRecorder` still wraps the same `create`, on
+  top of that wrapper.
+- **Arguments that aren't data are left out** of span inputs (`withoutInputs`): the hook (it holds the Supabase
+  client), `validate`, `onCall` and the Optimizer's `ToolContext`.
+
+---
+
 ## Intent detection (`intent.py`)
 
 ### Status: Working and tested offline, used by the orchestrator for must-preserve lists and the local task check (10/22/2026)

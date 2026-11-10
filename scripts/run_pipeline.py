@@ -20,13 +20,18 @@ import json
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
+#Before the agents are imported: their clients read ANTHROPIC_API_KEY at import, and LANGSMITH_* turns on tracing
+load_dotenv(REPO / ".env")
 
 from agents.hooks.orchestrator import OrchestrationHooks  # noqa: E402
 from agents.llm_calls import LLMCall  # noqa: E402
 from agents.orchestrator import runPipeline  # noqa: E402
 from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
+from agents.tracing import traceContext  # noqa: E402
 
 
 #Keeps every API request the agents make, so the run's token use and cost can be printed
@@ -62,7 +67,9 @@ def main():
 
     print("\nRunning pipeline...\n")
     collector = CallCollector()
-    result = runPipeline(prompt, args.target, hook=collector)
+    #With LangSmith tracing on (agents/tracing.py), runs from this script are tagged so they're easy to find
+    with traceContext(tags=["run_pipeline"]):
+        result = runPipeline(prompt, args.target, hook=collector)
 
     print("Original:", result.originalPrompt)
     print()

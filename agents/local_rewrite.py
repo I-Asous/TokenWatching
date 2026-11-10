@@ -6,6 +6,7 @@ from agents.auditor import (MAX_SPANS_SHOWN, CODE_BLOCK_RE, maskProtected, findW
 from agents.optimizer import OptimizationResult, findRewriteProblems
 from agents.tokens import countTokens, DEFAULT_TARGET
 from agents.vagueness import findMaterialStart
+from agents.tracing import traceable
 
 #Only the edges of a prompt or sentence are deleted, never a word inside one: "How do I say thank you in Japanese?",
 #"the just war theory" and "a band like Thank You Scientist" all use these words as what they're asking about.
@@ -302,6 +303,7 @@ def localEdits(prompt: str) -> tuple[str, list[str]]:
 *    safe, so the orchestrator offers it to the Optimizer and falls back to it when no LLM rewrite passes.
 * 4. Returns an OptimizationResult like the Optimizer's, with one change line per kind of edit.
 """
+@traceable(name="localRewrite")
 def localRewrite(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozenset[str] = frozenset(),
                  requireClean: bool = True) -> OptimizationResult | None:
     rewrite, changes = localEdits(prompt)

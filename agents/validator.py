@@ -3,9 +3,11 @@ from dataclasses import dataclass
 from anthropic import Anthropic
 from pydantic import BaseModel, Field, ValidationError
 from agents.llm_calls import createMessage, OnCall
+from agents.tracing import traceable, traceClient, withoutInputs
 
-#A hung call raises APITimeoutError, which the orchestrator catches
-client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=10.0)
+#A hung call raises APITimeoutError, which the orchestrator catches. traceClient records the full request and
+#reply when LangSmith tracing is on (agents/tracing.py)
+client = traceClient(Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=10.0))
 
 #Lowest score that passes when no prompt type asks for more (same as the system prompt says)
 DEFAULT_PASS_SCORE = 6
@@ -151,6 +153,7 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
 *    pass/fail verdict, reasoning, and reasoning trace.
 * 5. With onCall, the Validator's API request (if one is made) is reported to it.
 """
+@traceable(name="Validator", process_inputs=withoutInputs("onCall"))
 def validatePrompt(originalPrompt: str, optimizedPrompt: str, passScore: int = DEFAULT_PASS_SCORE,
                    typeRules: str = "", onCall: OnCall | None = None) -> ValidationResult:
     if originalPrompt.strip() == optimizedPrompt.strip():

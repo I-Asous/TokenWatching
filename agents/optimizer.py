@@ -14,9 +14,11 @@ from agents.vagueness import findDroppedOptions
 from agents.style import findDroppedStyle
 from agents.validator import ValidationResult
 from agents.llm_calls import createMessage, OnCall
+from agents.tracing import traceable, traceClient, withoutInputs
 
-#A rewrite is short, so a minute is plenty; a hung call raises APITimeoutError, which the orchestrator catches
-client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=20.0)
+#A rewrite is short, so a minute is plenty; a hung call raises APITimeoutError, which the orchestrator catches.
+#traceClient records each turn's full request and reply when LangSmith tracing is on (agents/tracing.py)
+client = traceClient(Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=20.0))
 logger = logging.getLogger(__name__)
 
 #Haiku 5.5 is 20x cheaper than Sonnet 5.5 ($0.10/$0.50 vs $2/$10 per million tokens) and faster. Rewriting a
@@ -455,6 +457,7 @@ def findSubmissionProblems(rewrite: Rewrite, prompt: str, context: ToolContext) 
 * 4. A (content, isError, result) tuple is returned; isError marks a refused
 *    call or an unknown tool, so the model knows to try again.
 """
+@traceable(run_type="tool", process_inputs=withoutInputs("context"))
 def runTool(name: str, toolInput: dict, prompt: str,
             context: ToolContext = None) -> tuple[str, bool, Rewrite | Choice | None]:
     context = context or ToolContext()
@@ -588,6 +591,7 @@ def callOptimizerLLM(prompt: str, issues: list[str],
 * 9. A populated OptimizationResult is returned, including the LLM's list
 *    of changes and preserved constraints.
 """
+@traceable(name="Optimizer", process_inputs=withoutInputs("validate", "onCall"))
 def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_TARGET,
                    rejectedAttempts: list[RejectedAttempt] = None,
                    mustPreserve: list[str] = None, typeRules: str = "",
