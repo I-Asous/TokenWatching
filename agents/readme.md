@@ -481,6 +481,58 @@ Current result: `63 passed, 2 deselected` across all five offline test files (au
 
 ---
 
+## Tracing with LangSmith (`tracing.py`)
+
+### Status: Wired up for dev and eval runs (11/10/2026). Not used in production
+
+### What it does
+
+Each `runPipeline` call becomes one trace in LangSmith, showing every step and the full content of each Claude call:
+
+```
+runPipeline                     metadata: target, llm, promptTypes, dbRunId (the backend's run_id)
+├─ Auditor
+├─ localRewrite
+└─ Optimizer
+   ├─ ChatAnthropic             one per turn: system prompt, messages, tools, reply, token usage
+   ├─ runTool                   submit_rewrite / use_local_rewrite / ask_user, and what it returned
+   │  └─ validateSubmission
+   │     └─ Validator
+   │        └─ ChatAnthropic
+   └─ ChatAnthropic             the next turn, after a refusal or a Validator rejection
+```
+
+The database already keeps each call's tokens, cost and latency (`saveLLMCall`). A trace adds what the DB doesn't store:
+the exact request and reply, so you can see why the Validator rejected a rewrite or what the Optimizer saw on its retry.
+
+### To use
+
+`langsmith` is in `requirements-dev.txt` only. Add to `.env`:
+
+```
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=<your key>
+LANGSMITH_PROJECT=tokenwatching-dev
+```
+
+Then run `scripts/run_pipeline.py` (traces tagged `run_pipeline`) or `scripts/eval_baseline.py` (traces tagged
+`eval` and the `--label`, with `caseId`, `category`, `expect` and `repeat` as metadata). In LangSmith, filter on
+the label tag to see one eval run, or on `caseId` to compare one case across runs.
+
+### Design decisions
+
+- **Dev and evals only.** The prompts are what people type into ChatGPT and Claude.ai, so traces would send them to a
+  third party. The production image installs `requirements.txt` alone, so it doesn't have `langsmith` and every
+  helper in `tracing.py` does nothing. Before adding it to `requirements.txt`, hide traces' inputs and outputs first.
+- **Off unless asked.** With the package installed, nothing is sent unless `LANGSMITH_TRACING=true`.
+- **The clients are wrapped (`wrap_anthropic`), not `createMessage`.** The wrapper records the request and reply in
+  the form LangSmith shows as a chat, with token usage. The eval's `CallRecorder` still wraps the same `create`, on
+  top of that wrapper.
+- **Arguments that aren't data are left out** of span inputs (`withoutInputs`): the hook (it holds the Supabase
+  client), `validate`, `onCall` and the Optimizer's `ToolContext`.
+
+---
+
 ## Intent detection (`intent.py`)
 
 ### Status: Working and tested offline, used by the orchestrator for must-preserve lists and the local task check (10/22/2026)
@@ -619,6 +671,28 @@ Missing slots depend on the task (`intent.py`): fix needs the input and what goe
 - Earlier conversation isn't visible: "Fix the login bug" asks for the code even if the user pasted it a message ago
 - The extension doesn't show the questions yet, and no "tokens saved by avoiding a retry" estimate is shown
 - "List assumptions next to the rewrite" (a field on `Rewrite`) and "fill the gap with the type's safe defaults" aren't done: the Optimizer is only told not to guess
+
+---
+
+## LLM call records (`llm_calls.py`)
+
+### Status: Wired into the backend (11/8/2026). Every Optimizer turn and Validator call is saved to the `llm_call` table. Checked with one live `scripts/run_pipeline.py` run
+
+### What it does
+
+- `createMessage(client, agent, onCall, **request)` sends the request with `client.messages.create` and passes an `LLMCall` to `onCall`: the agent, model, tokens, cost, latency, and whether it succeeded
+- `optimizePrompt` and `validatePrompt` take `onCall`, and the orchestrator passes `hook.saveLLMCall`. The backend's `RunOrchestrator.saveLLMCall` inserts the row under the run and the user
+- Each validation's `llm_call_id` points to the Validator call that made it. A filler-only or lock-check validation has no Validator call, so its `llm_call_id` stays empty
+- `scripts/run_pipeline.py` prints each call and the run's total LLM cost
+
+### Design decisions
+
+- **Cost from `config/prices.yaml`:** cache reads and writes are priced at their own rates (`tokenPrices`, which the eval uses too). `input_tokens` in the table counts cache reads and writes as well, so add up `cost`, not `input_tokens` times a price. A model the file has no price for is saved with no cost
+- **Failed calls are saved too:** an `APIError` (timeouts included) is saved with `succeeded = false`, no tokens and the error. It's then raised as before. A refused or cut-off reply was still billed, so it keeps its tokens but is saved as failed
+- **A callback, not the hooks object:** the Optimizer and the Validator only get `onCall`, the same way the Optimizer gets `validate`. They don't depend on the backend, and `agents/` no longer imports anything from `backend/`
+- **`count_tokens` isn't recorded:** it's free, and the eval's `CallRecorder` still tracks it
+
+### Tests (`tests/test_llm_calls.py`, `tests/test_service_orchestrator.py`, offline)
 
 ---
 

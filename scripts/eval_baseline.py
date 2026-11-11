@@ -43,15 +43,15 @@ from dotenv import load_dotenv
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-#agents/hooks imports schema from the backend, same as tests/conftest.py
-sys.path.insert(0, str(REPO / "backend"))
 load_dotenv(REPO / ".env")
 
 from agents import optimizer, tokens, validator  # noqa: E402
+from agents.llm_calls import tokenPrices  # noqa: E402
 from agents.hooks.orchestrator import OrchestrationHooks  # noqa: E402
 from agents.optimizer import findRewriteProblems  # noqa: E402
 from agents.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
 from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
+from agents.tracing import traceContext  # noqa: E402
 
 DEFAULT_CASES = REPO / "evals" / "prompts.jsonl"
 RESULTS_DIR = REPO / "evals" / "results"
@@ -94,16 +94,8 @@ EXPECTED_OUTCOMES = {
 """
 def loadPricing(savedModel: str | None = None, path: Path = PRICES_FILE) -> tuple[dict[str, dict[str, float]], float]:
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
-    modifiers = config["modifiers"]
-    prices = {}
-    for model, price in config["models"].items():
-        inputPrice = price["input"] / 1_000_000
-        prices[model] = {
-            "input_tokens": inputPrice,
-            "output_tokens": price["output"] / 1_000_000,
-            "cache_read_input_tokens": inputPrice * (1 - modifiers["cache_read_discount"]),
-            "cache_creation_input_tokens": inputPrice * modifiers["cache_write_multiplier"],
-        }
+    #The same per-token prices the backend records each LLM call's cost with (agents/llm_calls.py)
+    prices = tokenPrices(config)
     savedModel = savedModel or config["saved_token_model"]
     if savedModel not in prices:
         raise KeyError(f"No price for {savedModel} in {path.name}")
@@ -207,7 +199,7 @@ def expectMet(expect: str | None, outcome: str, result) -> bool | None:
 *    optimized prompt, every attempt's score and verdict (Validator, lock check or filler-only check),
 *    LLM calls per agent and API tokens per model, and latency.
 """
-def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0) -> dict:
+def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, label: str | None = None) -> dict:
     tokens.countTokens.cache_clear()
     tokens.estimateTokens.cache_clear()
     recorder.calls = []
@@ -215,8 +207,13 @@ def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0) ->
     record = {"id": case["id"], "category": case["category"], "expect": case["expect"], "repeat": repeat}
 
     start = time.perf_counter()
+    #With LangSmith tracing on (agents/tracing.py), each case's trace is tagged so one eval run can be filtered
+    traceTags = ["eval", label] if label else ["eval"]
+    traceMetadata = {"evalLabel": label, "caseId": case["id"], "category": case["category"],
+                     "expect": case["expect"], "repeat": repeat}
     try:
-        result = runPipeline(case["prompt"], target, hook=hooks)
+        with traceContext(tags=traceTags, metadata=traceMetadata):
+            result = runPipeline(case["prompt"], target, hook=hooks)
     except Exception as error:  # pylint: disable=broad-except
         result = None
         record["crash"] = f"{type(error).__name__}: {error}"
@@ -544,7 +541,7 @@ def main():
     with recordsPath.open("w", encoding="utf-8") as out:
         for repeat in range(args.repeat):
             for index, case in enumerate(cases, start=1):
-                record = runCase(case, args.target, recorder, repeat)
+                record = runCase(case, args.target, recorder, repeat, args.label)
                 records.append(record)
                 out.write(json.dumps(record, ensure_ascii=False) + "\n")
                 out.flush()

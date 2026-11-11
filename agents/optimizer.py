@@ -13,9 +13,12 @@ from agents.intent import findIntentChanges
 from agents.vagueness import findDroppedOptions
 from agents.style import findDroppedStyle
 from agents.validator import ValidationResult
- 
-#A rewrite is short, so a minute is plenty; a hung call raises APITimeoutError, which the orchestrator catches
-client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=20.0)
+from agents.llm_calls import createMessage, OnCall
+from agents.tracing import traceable, traceClient, withoutInputs
+
+#A rewrite is short, so a minute is plenty; a hung call raises APITimeoutError, which the orchestrator catches.
+#traceClient records each turn's full request and reply when LangSmith tracing is on (agents/tracing.py)
+client = traceClient(Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=20.0))
 logger = logging.getLogger(__name__)
 
 #Haiku 5.5 is 20x cheaper than Sonnet 5.5 ($0.10/$0.50 vs $2/$10 per million tokens) and faster. Rewriting a
@@ -454,6 +457,7 @@ def findSubmissionProblems(rewrite: Rewrite, prompt: str, context: ToolContext) 
 * 4. A (content, isError, result) tuple is returned; isError marks a refused
 *    call or an unknown tool, so the model knows to try again.
 """
+@traceable(run_type="tool", process_inputs=withoutInputs("context"))
 def runTool(name: str, toolInput: dict, prompt: str,
             context: ToolContext = None) -> tuple[str, bool, Rewrite | Choice | None]:
     context = context or ToolContext()
@@ -502,12 +506,14 @@ def runTool(name: str, toolInput: dict, prompt: str,
 * 5. If the model refused, was cut off, or used MAX_TOOL_TURNS turns without an
 *    accepted submission, None is returned so the caller keeps the original prompt.
 *    API errors are raised, so the orchestrator can record them.
+* 6. With onCall, every API request (each turn, failed ones too) is reported to it (llm_calls.py).
 """
 def callOptimizerLLM(prompt: str, issues: list[str],
                      rejectedAttempts: list[RejectedAttempt] = None,
                      mustPreserve: list[str] = None,
                      typeRules: str = "", answers: list[Answer] = None, questions: list[str] = None,
-                     context: ToolContext = None, localSaved: int = 0) -> Rewrite | Choice | None:
+                     context: ToolContext = None, localSaved: int = 0,
+                     onCall: OnCall | None = None) -> Rewrite | Choice | None:
     #One context for the whole run, so the validation count carries across turns
     context = context or ToolContext()
     messages = [{
@@ -516,7 +522,8 @@ def callOptimizerLLM(prompt: str, issues: list[str],
                                     answers, questions, context, localSaved)
     }]
     for turn in range(1, MAX_TOOL_TURNS + 1):
-        response = client.messages.create(
+        response = createMessage(
+            client, "optimizer", onCall,
             model=OPTIMIZER_MODEL,
             max_tokens=16000,
             #The system prompt is identical on every call, so cache it; per-prompt text stays in messages
@@ -573,6 +580,7 @@ def callOptimizerLLM(prompt: str, issues: list[str],
 *    maxQuestions above 0. answers and checkAgainst are passed on for a prompt the person clarified.
 * 3b. With minTokensSaved, a submission that saves less is refused inside the loop, and with validate, a
 *    submission is accepted only once validate passes it (see findSubmissionProblems).
+* 3c. With onCall, each Optimizer API request is reported to it (validate reports the Validator's own).
 * 4. If the LLM chose use_local_rewrite, localResult is returned with action "local".
 * 5. If the LLM chose ask_user, the original prompt is kept (zero savings) with action "ask_user"
 *    and the questions it asked.
@@ -583,6 +591,7 @@ def callOptimizerLLM(prompt: str, issues: list[str],
 * 9. A populated OptimizationResult is returned, including the LLM's list
 *    of changes and preserved constraints.
 """
+@traceable(name="Optimizer", process_inputs=withoutInputs("validate", "onCall"))
 def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_TARGET,
                    rejectedAttempts: list[RejectedAttempt] = None,
                    mustPreserve: list[str] = None, typeRules: str = "",
@@ -590,7 +599,8 @@ def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_
                    maxQuestions: int = 0, answers: list[Answer] = None,
                    checkAgainst: str | None = None, minTokensSaved: int | None = None,
                    minPercentSaved: float = 0.0,
-                   validate: Callable[[Rewrite], ValidationResult] | None = None) -> OptimizationResult:
+                   validate: Callable[[Rewrite], ValidationResult] | None = None,
+                   onCall: OnCall | None = None) -> OptimizationResult:
     issues = issues or []
     originalTokens = countTokens(prompt, target)
     answers = answers or []
@@ -602,7 +612,7 @@ def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_
                           validate=validate)
 
     rewrite = callOptimizerLLM(prompt, issues, rejectedAttempts, mustPreserve, typeRules, answers, questions,
-                               context, localResult.tokensSaved if localResult else 0)
+                               context, localResult.tokensSaved if localResult else 0, onCall)
     if isinstance(rewrite, Choice) and rewrite.action == "local":
         logger.info("Optimizer chose the local rewrite: %s", rewrite.reason)
         return replace(localResult, action="local")

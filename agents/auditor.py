@@ -7,6 +7,7 @@ import textstat
 import tiktoken
 from agents.tokens import countTokens, DEFAULT_TARGET
 from agents.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
+from agents.tracing import traceable
 
 logger = logging.getLogger(__name__)
 
@@ -424,6 +425,7 @@ def determineSeverity(token_count: int, issue_count: int) -> str:
 * 3. A severity rating is computed from the issue count and token count.
 * 4. A populated AuditResult object is returned, containing all of the above.
 """
+@traceable(name="Auditor")
 def auditPrompt(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozenset[str] = frozenset()) -> AuditResult:
     token_count = countTokens(prompt, target)
     cost = estimateCost(token_count)

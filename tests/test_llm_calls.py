@@ -1,0 +1,126 @@
+"""
+Offline tests for the LLM call records the agents report (agents/llm_calls.py)
+"""
+from types import SimpleNamespace
+import pytest
+#anthropic 1.x is built on httpx2 and 0.x on httpx; build the fake request with whichever the SDK uses
+try:
+    import httpx2 as httpx
+except ImportError:
+    import httpx
+from anthropic import APIConnectionError
+from agents import optimizer, validator
+from agents.llm_calls import createMessage, loadPrices, tokenPrices
+
+MODEL = "claude-haiku-5-5"
+
+
+def usage(inputTokens=0, outputTokens=0, cacheRead=0, cacheWrite=0):
+    return SimpleNamespace(input_tokens=inputTokens, output_tokens=outputTokens,
+                           cache_read_input_tokens=cacheRead, cache_creation_input_tokens=cacheWrite)
+
+#A client whose messages.create records each request and returns response, or raises error
+def fakeClient(response=None, error=None):
+    requests = []
+    def create(**kwargs):
+        requests.append(kwargs)
+        if error:
+            raise error
+        return response
+    return SimpleNamespace(messages=SimpleNamespace(create=create)), requests
+
+#Cache reads cost the input price less the discount, cache writes the input price times the multiplier
+def test_tokenPrices_applies_cache_modifiers():
+    config = {"models": {"m": {"input": 2.0, "output": 10.0}},
+              "modifiers": {"cache_read_discount": 0.9, "cache_write_multiplier": 1.25}}
+    prices = tokenPrices(config)["m"]
+    assert prices["input_tokens"] == pytest.approx(2 / 1_000_000)
+    assert prices["output_tokens"] == pytest.approx(10 / 1_000_000)
+    assert prices["cache_read_input_tokens"] == pytest.approx(0.2 / 1_000_000)
+    assert prices["cache_creation_input_tokens"] == pytest.approx(2.5 / 1_000_000)
+
+#Both agents' models have a price, so their calls get a cost
+def test_loadPrices_prices_the_agents_models():
+    prices = loadPrices()
+    assert optimizer.OPTIMIZER_MODEL in prices and validator.VALIDATOR_MODEL in prices
+
+#A missing price file leaves costs unset instead of failing the run
+def test_loadPrices_missing_file(tmp_path):
+    assert loadPrices(tmp_path / "missing.yaml") == {}
+
+#A call that returns is reported with its tokens (cache reads and writes in the input total), cost and latency,
+#and the response comes back unchanged
+def test_createMessage_reports_usage_and_cost():
+    response = SimpleNamespace(stop_reason="end_turn", usage=usage(100, 20, cacheRead=1000, cacheWrite=50))
+    client, requests = fakeClient(response)
+    calls = []
+    assert createMessage(client, "validator", calls.append, model=MODEL, max_tokens=10) is response
+
+    assert requests == [{"model": MODEL, "max_tokens": 10}]
+    [call] = calls
+    assert (call.agent, call.model, call.succeeded, call.error) == ("validator", MODEL, True, None)
+    assert (call.inputTokens, call.outputTokens) == (1150, 20)
+    assert (call.cacheReadTokens, call.cacheWriteTokens) == (1000, 50)
+    price = loadPrices()[MODEL]
+    assert call.cost == pytest.approx(100 * price["input_tokens"] + 20 * price["output_tokens"]
+                                      + 1000 * price["cache_read_input_tokens"]
+                                      + 50 * price["cache_creation_input_tokens"])
+    assert call.latencyMs >= 0
+
+#A refused or cut-off reply was still billed, so its tokens are kept, but it's marked failed
+@pytest.mark.parametrize("stopReason", ["refusal", "max_tokens"])
+def test_createMessage_unusable_reply_is_failed(stopReason):
+    client, _ = fakeClient(SimpleNamespace(stop_reason=stopReason, usage=usage(10, 5)))
+    calls = []
+    createMessage(client, "optimizer", calls.append, model=MODEL)
+    assert calls[0].succeeded is False and calls[0].error == f"stop reason: {stopReason}"
+    assert calls[0].inputTokens == 10 and calls[0].cost is not None
+
+#A model with no price in the file is recorded without a cost
+def test_createMessage_unknown_model_has_no_cost():
+    client, _ = fakeClient(SimpleNamespace(stop_reason="end_turn", usage=usage(10, 5)))
+    calls = []
+    createMessage(client, "optimizer", calls.append, model="no-such-model")
+    assert calls[0].cost is None and calls[0].inputTokens == 10
+
+#A request that raises is reported as failed with no tokens, and the error still reaches the caller
+def test_createMessage_api_error_is_reported_and_raised():
+    error = APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+    client, _ = fakeClient(error=error)
+    calls = []
+    with pytest.raises(APIConnectionError):
+        createMessage(client, "validator", calls.append, model=MODEL)
+    [call] = calls
+    assert call.succeeded is False and call.error == str(error)
+    assert call.inputTokens is None and call.cost is None
+
+#Without onCall nothing is measured, so a response without usage is fine
+def test_createMessage_without_onCall():
+    response = SimpleNamespace(stop_reason="end_turn")
+    client, _ = fakeClient(response)
+    assert createMessage(client, "optimizer", None, model=MODEL) is response
+
+#The Validator reports its request through validatePrompt's onCall
+def test_validatePrompt_reports_its_call(monkeypatch):
+    reply = SimpleNamespace(type="text", text='{"lost": [], "score": 9, "reason": "Same request."}')
+    response = SimpleNamespace(stop_reason="end_turn", content=[reply], usage=usage(200, 30))
+    client, _ = fakeClient(response)
+    monkeypatch.setattr(validator, "client", client)
+    calls = []
+    result = validator.validatePrompt("Please write a poem.", "Write a poem.", onCall=calls.append)
+
+    assert result.passed is True
+    assert [(call.agent, call.model, call.inputTokens) for call in calls] == [
+        ("validator", validator.VALIDATOR_MODEL, 200)]
+
+#The Optimizer reports every turn of its tool loop, not just the last
+def test_optimizePrompt_reports_each_turn(monkeypatch):
+    text = SimpleNamespace(type="text", text="Here is my rewrite.")
+    response = SimpleNamespace(stop_reason="end_turn", content=[text], usage=usage(50, 10))
+    client, requests = fakeClient(response)
+    monkeypatch.setattr(optimizer, "client", client)
+    calls = []
+    optimizer.optimizePrompt("Please write a poem about the sea.", [], onCall=calls.append)
+
+    assert len(calls) == len(requests) == optimizer.MAX_TOOL_TURNS
+    assert {call.agent for call in calls} == {"optimizer"}

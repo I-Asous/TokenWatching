@@ -20,13 +20,27 @@ import json
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-#agents/hooks imports schema from the backend, same as tests/conftest.py
-sys.path.insert(0, str(REPO / "backend"))
+#Before the agents are imported: their clients read ANTHROPIC_API_KEY at import, and LANGSMITH_* turns on tracing
+load_dotenv(REPO / ".env")
 
+from agents.hooks.orchestrator import OrchestrationHooks  # noqa: E402
+from agents.llm_calls import LLMCall  # noqa: E402
 from agents.orchestrator import runPipeline  # noqa: E402
 from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
+from agents.tracing import traceContext  # noqa: E402
+
+
+#Keeps every API request the agents make, so the run's token use and cost can be printed
+class CallCollector(OrchestrationHooks):
+    def __init__(self):
+        self.calls: list[LLMCall] = []
+
+    def saveLLMCall(self, call: LLMCall):
+        self.calls.append(call)
 
 
 def readPrompt(args) -> str:
@@ -52,7 +66,10 @@ def main():
         sys.exit("No prompt given.")
 
     print("\nRunning pipeline...\n")
-    result = runPipeline(prompt, args.target)
+    collector = CallCollector()
+    #With LangSmith tracing on (agents/tracing.py), runs from this script are tagged so they're easy to find
+    with traceContext(tags=["run_pipeline"]):
+        result = runPipeline(prompt, args.target, hook=collector)
 
     print("Original:", result.originalPrompt)
     print()
@@ -80,6 +97,19 @@ def main():
         summary["changes"] = result.changes
         summary["tokensSaved"] = result.tokensSaved
         summary["percentSaved"] = result.percentSaved
+    summary["llmCalls"] = [
+        {
+            "agent": call.agent,
+            "inputTokens": call.inputTokens,
+            "cacheReadTokens": call.cacheReadTokens,
+            "outputTokens": call.outputTokens,
+            "cost": call.cost,
+            "latencyMs": call.latencyMs,
+            **({"error": call.error} if not call.succeeded else {}),
+        }
+        for call in collector.calls
+    ]
+    summary["llmCost"] = sum(call.cost or 0 for call in collector.calls)
     print(json.dumps(summary, indent=2))
 
 

@@ -2,9 +2,12 @@ import os
 from dataclasses import dataclass
 from anthropic import Anthropic
 from pydantic import BaseModel, Field, ValidationError
- 
-#A hung call raises APITimeoutError, which the orchestrator catches
-client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=10.0)
+from agents.llm_calls import createMessage, OnCall
+from agents.tracing import traceable, traceClient, withoutInputs
+
+#A hung call raises APITimeoutError, which the orchestrator catches. traceClient records the full request and
+#reply when LangSmith tracing is on (agents/tracing.py)
+client = traceClient(Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=10.0))
 
 #Lowest score that passes when no prompt type asks for more (same as the system prompt says)
 DEFAULT_PASS_SCORE = 6
@@ -114,9 +117,12 @@ def parseVerdict(reply: str) -> tuple[int, bool, str, str]:
 *    can start with one, so it's read by block type, not position.
 * 3. A reply cut off at max_tokens, refused, with no text or not a valid verdict raises ValidatorReplyError.
 * 4. The parsed values are returned.
+* 5. With onCall, the API request is reported to it (llm_calls.py), failed or not.
 """
-def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str = "") -> tuple[int, bool, str, str]:
-    response = client.messages.create(
+def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str = "",
+                     onCall: OnCall | None = None) -> tuple[int, bool, str, str]:
+    response = createMessage(
+        client, "validator", onCall,
         model=VALIDATOR_MODEL,
         max_tokens=VALIDATOR_MAX_TOKENS,
         output_config={"effort": VALIDATOR_EFFORT, "format": VERDICT_FORMAT},
@@ -145,9 +151,11 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
 *    so the Optimizer's retry knows what fell short.
 * 4. A populated ValidationResult is returned, containing the score,
 *    pass/fail verdict, reasoning, and reasoning trace.
+* 5. With onCall, the Validator's API request (if one is made) is reported to it.
 """
+@traceable(name="Validator", process_inputs=withoutInputs("onCall"))
 def validatePrompt(originalPrompt: str, optimizedPrompt: str, passScore: int = DEFAULT_PASS_SCORE,
-                   typeRules: str = "") -> ValidationResult:
+                   typeRules: str = "", onCall: OnCall | None = None) -> ValidationResult:
     if originalPrompt.strip() == optimizedPrompt.strip():
         return ValidationResult(
             originalPrompt=originalPrompt,
@@ -158,7 +166,7 @@ def validatePrompt(originalPrompt: str, optimizedPrompt: str, passScore: int = D
             reactTrace="Skipped -- prompts are identical, no comparison needed.",
         )
  
-    score, passed, reason, reactTrace = callValidatorLLM(originalPrompt, optimizedPrompt, typeRules)
+    score, passed, reason, reactTrace = callValidatorLLM(originalPrompt, optimizedPrompt, typeRules, onCall)
     if passed and score < passScore:
         passed = False
         reason = f"{reason} (Score {score:g} is below the {passScore} this kind of prompt needs, so keep more of the original.)"

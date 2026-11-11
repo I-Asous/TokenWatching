@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING
 from agents.auditor import AuditResult
 from agents.optimizer import OptimizationResult
 from agents.validator import ValidationResult
-from schema.llm_call import LlmCall
+from agents.llm_calls import LLMCall
 
 # this is because we import hooks in orchestrator, but also import orchestration result here...
 # and since one is unfinished, it crashes everything
@@ -21,8 +21,9 @@ class OrchestrationHooks:
     def saveOptimization(self, result: OptimizationResult): pass
     def saveValidation(self, result: ValidationResult): pass
 
-    # LLM CALLS (for the future teehee)
-    def saveLLMCall(self, result: LlmCall): pass
+    # USE WHEN AN AGENT MAKES AN API REQUEST (one per request, failed ones too). a validator call is
+    # saved right before the validation it produced, so the backend can link the two
+    def saveLLMCall(self, call: LLMCall): pass
 
     # USE WHEN THE ORCHESTRATOR IS DONE AND REACHED A CONCLUSION
     # this is in quotes bc of type checking t_t
