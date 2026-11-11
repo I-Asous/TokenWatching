@@ -51,6 +51,10 @@ MIN_PERCENT_SAVED = 2.0
 #Most clarifying questions answered across every round for one prompt. ask_user is offered only below it,
 #so the Optimizer can ask again when answers leave a gap but can't keep the person in a loop. Tune on real runs
 MAX_ANSWERED_QUESTIONS = 4
+#A submission that only deleted words the rewrite still says (edits.deletionsAreCovered: no negation, number,
+#question or qualifier among them) passes without a Validator call, like a filler-only edit. Set False to send
+#those to the Validator too, if an eval finds one it should have caught
+SKIP_REVIEW_FOR_COVERED_DELETIONS = True
 
 @dataclass
 class OrchestrationResult:
@@ -136,6 +140,17 @@ def fillerOnlyValidation(prompt: str, rewrite: str) -> ValidationResult:
         reactTrace="Deletion-only edit checked locally, Validator not called.",
     )
 
+#The pass recorded for a submission that only deleted words the rewrite still says (edits.deletionsAreCovered)
+def coveredDeletionValidation(prompt: str, rewrite: str) -> ValidationResult:
+    return ValidationResult(
+        originalPrompt=prompt,
+        optimizedPrompt=rewrite,
+        qualityScore=10,
+        passed=True,
+        reasoning="Only deleted words the rewrite still says elsewhere, with no negation, number or qualifier among them.",
+        reactTrace="Covered deletions checked locally, Validator not called.",
+    )
+
 """
 * @brief Adds the person's answers to clarifying questions to their prompt.
 * @post
@@ -204,8 +219,9 @@ def localSavesEnough(localResult: OptimizationResult) -> bool:
 * @post
 * 1. Each draft is saved through the hooks as an optimization, then its validation, in that order, so the
 *    backend links every verdict to the rewrite it judged, the same as a validated attempt outside the loop.
-* 2. A filler-only edit passes without a Validator call (fillerOnlyValidation). Anything else goes to the
-*    Validator with the prompt type's pass score and rules.
+* 2. A filler-only edit passes without a Validator call (fillerOnlyValidation), and so does one whose edits only
+*    deleted words the rewrite still says (rewrite.coveredDeletions, while SKIP_REVIEW_FOR_COVERED_DELETIONS).
+*    Anything else goes to the Validator with the prompt type's pass score and rules.
 * 3. Every validation is added to attempts; a failed one also to rejectedAttempts, a passed one to accepted
 *    (by rewrite text), so the orchestrator uses that verdict instead of validating the rewrite again.
 * 4. A failed Validator call (or an unusable reply, ValidatorReplyError) sets apiFailed and is raised, so the
@@ -231,6 +247,8 @@ class SubmissionValidator:
         self.hook.updateStage("validating")
         if isFillerOnlyEdit(self.clarified, draft.optimizedPrompt):
             validation = fillerOnlyValidation(self.clarified, draft.optimizedPrompt)
+        elif rewrite.coveredDeletions and SKIP_REVIEW_FOR_COVERED_DELETIONS:
+            validation = coveredDeletionValidation(self.clarified, draft.optimizedPrompt)
         else:
             try:
                 validation = validatePrompt(self.clarified, draft.optimizedPrompt,

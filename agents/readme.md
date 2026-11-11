@@ -101,13 +101,13 @@ Replaced the old pylint-only workflow (which was failing on every PR at a 5.61/1
 
 ## Agent 2 — Optimizer (`optimizer.py`)
 
-### Status: Thinking off, and the minimum saving stated in the message up front (11/4/2026, not yet confirmed with an eval run). Moved to `claude-haiku-5-5` (11/4/2026). The Validator and the minimum saving now run inside the tool loop, so the model revises after a Validator rejection in the same conversation (11/3/2026). Tool-using agent since 10/30/2026. Earlier: structured outputs, worked examples, edge-case hardening (10/4/2026)
+### Status: Submits edits to numbered sentences instead of a full rewrite (11/10/2026, eval `phase7-edits`). Thinking off, and the minimum saving stated in the message up front (11/4/2026, not yet confirmed with an eval run). Moved to `claude-haiku-5-5` (11/4/2026). The Validator and the minimum saving now run inside the tool loop, so the model revises after a Validator rejection in the same conversation (11/3/2026). Tool-using agent since 10/30/2026. Earlier: structured outputs, worked examples, edge-case hardening (10/4/2026)
 
 ### Tool loop (10/27/2026, reduced 10/30/2026, Validator moved in 11/3/2026)
 
 The Optimizer used to make one structured-output call. Its rewrite was only checked afterwards, in the orchestrator, and a failure cost a whole retry. Now `callOptimizerLLM()` runs a manual tool-use loop with one tool:
 
-- `submit_rewrite(...)` takes the `Rewrite` fields and ends the loop once accepted. `findSubmissionProblems()` checks a changed rewrite, cheapest first, and a failing one is refused (`is_error`) with the reasons, so the model fixes it and submits again:
+- `submit_rewrite(...)` takes edits to the prompt's numbered sentences (since 11/10/2026, see "Edits instead of a full rewrite" below) and ends the loop once accepted. `findSubmissionProblems()` checks a changed rewrite, cheapest first, and a failing one is refused (`is_error`) with the reasons, so the model fixes it and submits again:
   1. `findRewriteProblems()` (`findBrokenLocks` + `findIntentChanges` + `findDroppedOptions` + `findDroppedStyle`)
   2. The saving, with the target's tokenizer, against `minTokensSaved` / `minPercentSaved` (the orchestrator passes `MIN_TOKENS_SAVED` / `MIN_PERCENT_SAVED`, or 0 with answers, which refuses only a longer rewrite). The refusal gives the measured saving, so the model can cut more or submit unchanged. Since 11/4 the message also states the bar before the first submission: the prompt's token count and the fewest tokens a changed rewrite must cut (`tokensToSave()`, the larger of the two minimums). The model can't count tokens, so before this it learned the bar only from refusals, one turn each: in the phase3 eval `multi-translate` spent 3 turns on them and saved nothing, and 16 Optimizer runs took 25 turns
   3. `validate`, when the caller passes one: the orchestrator's `SubmissionValidator`, which runs the Validator (or passes a filler-only edit without it). A failed verdict is refused with the Validator's reasoning and how many reviews are left. At most `MAX_VALIDATIONS = 2` per run; once they're all used and the last failed, the loop stops
@@ -120,11 +120,48 @@ Design decisions:
 - **The orchestrator owns validation:** it passes `validate` (a `SubmissionValidator`), so the pass score, type rules, the filler-only skip, the hooks and the stage updates stay in `orchestrator.py`, and the Optimizer doesn't import `local_rewrite` (which imports it). Each draft is saved as an optimization before its validation, as before, so the backend links every verdict to the rewrite it judged
 - **Manual loop, not the SDK's tool runner:** the loop has to end on a submit call rather than on `end_turn`, and it needs a hard cap. A manual loop does both and is easy to fake in tests.
 - **`MAX_TOOL_TURNS = 4` API calls per run** (3 before 11/3): a submission plus fixes after local, saving or Validator refusals. If no submission is accepted in time, the original prompt is kept. The orchestrator's outer retry no longer runs for a real Optimizer (it validates its own submissions), so one prompt costs at most 4 Optimizer calls and 2 Validator calls, down from 6 and 2. The Optimizer runs at `OPTIMIZER_EFFORT = "low"` (Sonnet 5.5 defaults to `high`) to keep each turn short; `submit_rewrite` still refuses anything the local checks reject, at any effort.
-- **Thinking off (`OPTIMIZER_THINKING`, 11/4/2026):** at effort `low` the Optimizer still wrote ~537 output tokens a turn in the phase3 eval, mostly thinking, for a rewrite of ~20 tokens. Output tokens were 60% of the pipeline's spend there, nearly all of them the Optimizer's (the Validator writes ~52 a call). The `Rewrite` schema puts `preservedConstraints` first, so the model still lists what it must keep before it writes. Haiku 5.5 accepts disabled thinking only at effort `high` or below (a test guards this). Go back to `{"type": "adaptive"}` if the eval shows worse rewrites.
+- **Thinking off (`OPTIMIZER_THINKING`, 11/4/2026):** at effort `low` the Optimizer still wrote ~537 output tokens a turn in the phase3 eval, mostly thinking, for a rewrite of ~20 tokens. Output tokens were 60% of the pipeline's spend there, nearly all of them the Optimizer's (the Validator writes ~52 a call). Until 11/10 the `Rewrite` schema put `preservedConstraints` first so the model listed what to keep before writing; the edit format dropped that field, and what to keep comes from the message's must-keep list instead. Haiku 5.5 accepts disabled thinking only at effort `high` or below (a test guards this). Go back to `{"type": "adaptive"}` if the eval shows worse rewrites.
 - **No forced `tool_choice`:** Sonnet 5.5 returns a 400 for it. The system prompt says to always finish with `submit_rewrite`, and a turn with no tool call gets one reminder.
-- **Every tool is `strict: true`**, so tool inputs always match their schema. `submit_rewrite`'s schema is generated from `Rewrite`, so the two can't drift apart.
+- **Every tool is `strict: true`**, so tool inputs always match their schema. `submit_rewrite`'s schema (`edits.EDIT_SUBMISSION_SCHEMA`) is written out by hand, since strict tools need every nested object closed and pydantic would put `Edit` behind a `$ref`; `test_tools_are_strict` checks it against the fields.
 - **Caching:** the system prompt keeps its breakpoint, and top-level `cache_control` caches the growing conversation, so each turn pays full price only for what's new.
 - **The orchestrator still runs `findRewriteProblems()`** as a safety net, and still validates and retries a rewrite the Optimizer returns without having validated it (only possible for an Optimizer called without `validate`).
+
+### Edits instead of a full rewrite (11/10/2026)
+
+`submit_rewrite` used to take the whole rewritten prompt plus `preservedConstraints`, `unchanged` and `changes`, all written by the model. Now the message shows the prompt as numbered sentences (`edits.numberSentences`) and the model submits only what changes:
+
+```json
+{"edits": [
+  {"sentence": 1, "op": "delete", "find": "", "replaceWith": ""},
+  {"sentence": 2, "op": "replace", "find": "Could you please write", "replaceWith": "Write"}
+]}
+```
+
+- `op: "delete"` with an empty `find` deletes the whole sentence; with `find` it deletes those words. `op: "replace"` swaps `find` for `replaceWith`. No edits means unchanged. Every sentence no edit names is copied byte for byte
+- `edits.applyEdits()` applies them: `find` must be in that sentence (exact, then ignoring case and curly quotes), code blocks can't be edited, and an edit that leaves a stop-word fragment is refused. Any problem refuses the whole submission with every problem listed, like a local-check refusal
+- Spacing, the capital at the start, and a `?` that belonged to a cut question opening ("Could you write a poem?" -> "Write a poem.") are repaired locally (`sentences.repairSentence`, shared with `local_rewrite.py`). The `?` stays when the cut opening wasn't the question ("Sorry if this is dumb, but what is DNS?")
+- `changes` is generated from the edits (`removed "Thanks!"`, `"Could you write me" -> "Write"`), and `preservedConstraints` is the orchestrator's must-keep list (`buildMustPreserve`), which `findRewriteProblems()` checks. The model writes neither, and the extension shows both as before
+- Sentence splitting joins pieces after abbreviations ("St. Mary's", "e.g.") and lowercase continuations, so a request and its `?` stay in one numbered sentence
+- **Covered deletions skip the Validator** (`edits.deletionsAreCovered`, `orchestrator.SKIP_REVIEW_FOR_COVERED_DELETIONS`): a submission that only deleted text whose every content word is still in the rewrite, with no number, question, negation or qualifier ("only", "all", "too") in it, passes without a Validator call. Deleting a whole sentence isn't safe by itself ("Do not mention their age."), so this is deliberately narrow. **It didn't fire once in the 1,000-case eval:** the prompts it targets (repeated instructions) rarely reach the Optimizer (see the Orchestrator's gates)
+- The worked examples were rewritten as edits, rendered as `<input>` (numbered) / `<output>` (edits) / `<result>` (the prompt they produce). Two old examples (cover letter, recursion) were rewrites the local constraint check refuses; the new ones all pass it (`test_examples_are_consistent`)
+
+Measured (`phase7-edits` vs `phase6`, 1,000 cases each, same eval set):
+
+| | phase6 (full rewrite) | phase7-edits |
+| --- | --- | --- |
+| Output tokens, all LLM calls | 120,753 | 68,582 (-43%) |
+| Output tokens per Optimizer turn (least-squares estimate) | ~372 | ~197 |
+| Pipeline cost / per LLM run | $0.102 / $0.000472 | $0.084 / $0.000388 (-18%) |
+| Validator calls | 122 | 103 |
+| Tokens saved for users | 3,690 | 3,421 (-7%) |
+| Prompts rewritten by the LLM / by the local rewrite | 120 / 275 | 100 / 292 |
+| Must-keep violations | 2 | 1 |
+| Break-even sends | 13.8 | 12.3 |
+
+- The 12 API errors in that run were connection errors and timeouts (an earlier attempt had 81 during an outage), so its latency figures aren't comparable. A clean run of the version just before the final fix had p50 2.7s / p95 6.5s with the LLM, vs 3.9s / 8.3s for phase6
+- **Fewer LLM rewrites:** the Optimizer chose `use_local_rewrite` 26 times vs 12, mostly on long, padded prompts where it would have to write many edits. That's 243 of the 269 fewer tokens saved. If this matters more than the cost, tune step 3 of the system prompt
+- **Backstory deletions:** whole-sentence deletes are now cheap for the model, and it sometimes deletes backstory that names the subject (`ho-running-maybe-backstory`: "So I've been meaning to get into running" deleted, leaving "a 6-week beginner plan"). The Validator passed it. The system prompt warns about this; it happened in 1 of 3 runs
+- Bugs found by the eval and fixed before the final run: no edits being refused for collapsing the prompt's own blank lines, "St." splitting a sentence from its `?`, and a `?` being dropped when the cut opening wasn't the question
 
 ### What it does
 
@@ -176,8 +213,8 @@ Output:
 
 - **Agent 1's issues are passed into the rewrite:** `buildUserMessage()` lists them above the prompt ("Known issues found in prompt: ..."), so the LLM targets the actual problems instead of guessing. If there are no issues, the message is just the delimited prompt.
 - **Structured output instead of free text:** the reply is constrained to the `Rewrite` schema (Pydantic, sent with `client.messages.parse(..., output_format=Rewrite)`). The rewrite arrives in its own field, so a preamble like "Here's your optimized prompt:" can't end up in the prompt the user sees.
-- **Field order is generation order:** `Rewrite` is `preservedConstraints` → `unchanged` → `optimizedPrompt` → `changes`. The model has to list what it must keep and decide whether to rewrite at all before it writes anything.
-- **An explicit `unchanged` flag:** already-direct prompts are marked unchanged and the original is kept, even if the model also wrote a rewrite. This replaced relying on the model to copy the prompt back exactly.
+- **(Before 11/10/2026, replaced by edits)** **Field order is generation order:** `Rewrite` was `preservedConstraints` → `unchanged` → `optimizedPrompt` → `changes`. The model has to list what it must keep and decide whether to rewrite at all before it writes anything.
+- **(Before 11/10/2026: no edits now means unchanged)** **An explicit `unchanged` flag:** already-direct prompts are marked unchanged and the original is kept, even if the model also wrote a rewrite. This replaced relying on the model to copy the prompt back exactly.
 - **System prompt explains the stakes, then gives rules:** it says the rewrite is a one-click replacement in a browser extension and that a changed meaning costs more trust than any tokens saved. Then four lists: what to remove (greetings, hedging, repeated instructions, wordy phrasing), what to copy exactly (code, URLs, paths, quotes, numbers, names, negations, examples, step order, the prompt's language, context that changes the answer), what isn't worth an edit (synonym swaps, dropping only "please"), and how to answer.
 - **7 worked examples, one rule each** (`OPTIMIZER_EXAMPLES`): filler removal, hard constraints, code copied exactly, negations and answer-changing context, already direct, "please"-only, and merged duplicate instructions. The Spanish example was removed on 11/4/2026: non-English prompts no longer reach the Optimizer (see the Orchestrator section). Two of the seven are `unchanged`, so the model doesn't learn to always rewrite. They are rendered as `<example><input>…</input><output>…JSON…</output></example>` so the model sees every field filled in.
 - **Examples don't overlap the test prompts:** none of them reuse a prompt from the `__main__` cases, and a test enforces it, so passing those cases still means something.
@@ -208,7 +245,7 @@ Output:
 ### Known limitations / things to revisit
 
 - Model is a constant in the file (`OPTIMIZER_MODEL = "claude-haiku-5-5"`), should move to config along with pricing. All three agents now use `claude-haiku-5-5`
-- `optimizePrompt()` on its own doesn't check that the rewrite kept every item in `preservedConstraints`. The list is the model's own, and nothing compares it to the rewrite. Inside the pipeline, Agent 3 checks the rewrite and the orchestrator falls back to the original if it fails
+- ~~`preservedConstraints` is the model's own list~~ Fixed 11/10/2026: it's now the orchestrator's must-keep list (`buildMustPreserve`), which `findRewriteProblems()` checks locally on every submission
 - If the rewrite is longer, `optimizePrompt()` reports 0% saved but still returns the longer prompt. The orchestrator discards a rewrite that saves nothing (see the Orchestrator section)
 - The 10 edge cases in `__main__` (filler, concise, constraints, code, URL + quote, negation, injection, "please"-only, duplicates, Spanish) call the real API and print PASS/FAIL, but they aren't a pytest suite and don't run in CI
 - `max_tokens` is 16000 for a reply that is usually a few hundred tokens
