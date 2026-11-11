@@ -8,6 +8,7 @@ from auth import UserDB, current_user
 from repository import context as context_repository
 from repository.client import get_supabase
 from repository.storage import create_context_upload_url
+from service.context import delete_context_file
 from schema.context import Context, ContextCreate, UploadUrlRequest, UploadUrlResponse, UploadUrlsRequest
 
 router = APIRouter()
@@ -18,7 +19,8 @@ MAX_CONTEXT_BYTES = 10 * 1024 * 1024
 
 # MIME types that are allowed for context files
 ALLOWED_EXTENSIONS = {
-    ".pdf", ".docx", ".csv", ".txt", ".html", ".htm", ".odt", ".rtf", ".epub", ".json", ".xlsx",
+    ".pdf", ".docx", ".csv", ".txt", ".html", 
+    ".htm", ".odt", ".rtf", ".epub", ".json", ".xlsx",
     ".jpeg", ".jpg", ".png", ".gif", ".webp",
 }
 
@@ -31,7 +33,6 @@ def read_user_contexts(db: UserDB, prompt_id: int | None = None):
         return context_repository.get_user_prompt_contexts(db, prompt_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=f"read_user_contexts: {exc}") from exc
-
 
 # save context
 @router.post("", response_model=list[Context], status_code=201)
@@ -77,3 +78,11 @@ def create_upload_urls(body: UploadUrlsRequest, user_id: Annotated[str, Depends(
             files_looked_at.append(UploadUrlResponse(filename=file.filename, error="something went wrong with trying to upload your file, try again."))
 
     return files_looked_at
+
+# deletes the context file from the storage bucket
+@router.delete("/", status_code=204)
+def delete_context(db: UserDB, path: str):
+    try:
+        return delete_context_file(db, path)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=f"delete_context: {exc}") from exc
