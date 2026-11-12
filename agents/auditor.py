@@ -5,7 +5,7 @@ from functools import lru_cache
 import spacy
 import textstat
 import tiktoken
-from agents.tokens import countTokens, DEFAULT_TARGET
+from agents.tokens import countTokens, localTokenCount, DEFAULT_TARGET
 from agents.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
 from agents.tracing import traceable
 
@@ -115,7 +115,13 @@ LENGTH_FAMILY_RE = re.compile(r"\b(?:" + "|".join(map(re.escape, BREVITY_WORDS |
 
 @dataclass
 class AuditResult:
+    #As the target LLM tokenizes the prompt: what the person is billed for, so it's what they're shown
     token_count: int
+    #The local o200k_base count, the same for every target. Every threshold the pipeline decides on (the rule checks,
+    #severity, the orchestrator's length gates) was tuned on this count, so decisions use it, never token_count:
+    #Claude counts run ~1.48x higher (tokens.CLAUDE_TOKEN_RATIO), which made the token ratio check flag almost every
+    #Claude prompt and sent ~2.4x as many of them to the Optimizer
+    localTokenCount: int
     estimatedCost: float
     issues: list[str] = field(default_factory = list)
     severity: str = "Low"
@@ -257,7 +263,9 @@ def findWordyPhrases(text: str) -> str | None:
 """
 * @brief Runs fast, rule-based checks for common token-waste patterns.
 * @post
-* 1. The text's token-to-word ratio is checked for signs of verbiage meaning redundancy, or too wordy.
+* 1. The text's token-to-word ratio is checked for signs of verbiage meaning redundancy, or too wordy. Tokens are
+*    counted here, locally (o200k_base), whatever the target: the 1.6 bar was set on that count, and a Claude count
+*    (~1.48x higher) puts ordinary English above it. Counting here means no caller can pass the wrong count.
 * 2. Politeness, hedging and filler are flagged when enough tokens could be cut (findRemovableFiller).
 *    Words that make a request optional ("Maybe add tests") aren't counted, since cutting them changes the request.
 *    So are wordy phrases with a shorter form, when enough tokens could be saved (findWordyPhrases), and a
@@ -268,11 +276,11 @@ def findWordyPhrases(text: str) -> str | None:
 *    prompt (the token ratio on code, readability on code and research).
 * 6. A list of human-readable issue descriptions is returned (empty if none found).
 """
-def runRuleCheck(text: str, token_count: int, skipChecks: frozenset[str] = frozenset()) -> list[str]:
+def runRuleCheck(text: str, skipChecks: frozenset[str] = frozenset()) -> list[str]:
     issues = []
     word_count = len(text.split())
 
-    if CHECK_TOKEN_RATIO not in skipChecks and word_count > 0 and (token_count / word_count) > 1.6: #chose 1.6 becayse its abit above the token to word ration(1.3). !!! <-- gather data on it
+    if CHECK_TOKEN_RATIO not in skipChecks and word_count > 0 and (localTokenCount(text) / word_count) > 1.6: #chose 1.6 becayse its abit above the token to word ration(1.3). !!! <-- gather data on it
         issues.append("High token to word ratio. Perhaps too verbose?")
     
     filler = findRemovableFiller(text)
@@ -402,7 +410,7 @@ def countRepeatedSentences(doc) -> int:
 """
 * @brief Determines overall severity rating for the audit result.
 * @post
-* 1. Token count and issue count are compared against the fixed thresholds.
+* 1. Token count (the local count, AuditResult.localTokenCount) and issue count are compared against the fixed thresholds.
 * 2. A severity level of "High", "Medium", or "Low" is returned accordingly to count
 """
 def determineSeverity(token_count: int, issue_count: int) -> str:
@@ -415,7 +423,8 @@ def determineSeverity(token_count: int, issue_count: int) -> str:
 """
 * @brief Executes the full audit process on a single user-submitted prompt.
 * @post
-* 1. The prompt's token count (as the target LLM tokenizes it) and estimated cost are calculated.
+* 1. The prompt's token count (as the target LLM tokenizes it) and estimated cost are calculated, and its local
+*    count, which the rule checks, severity and the orchestrator's gates use whatever the target.
 * 2. Fast, free, rule-based checks are run against the prompt, minus the ones in skipChecks (the prompt
 *    type's profile, see prompt_types.py). This makes no API call: a long prompt these checks pass as clean
 *    used to also get a dedicated LLM review here (removed 11/4/2026). That review read the whole prompt to
@@ -428,12 +437,14 @@ def determineSeverity(token_count: int, issue_count: int) -> str:
 @traceable(name="Auditor")
 def auditPrompt(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozenset[str] = frozenset()) -> AuditResult:
     token_count = countTokens(prompt, target)
+    localTokens = localTokenCount(prompt)
     cost = estimateCost(token_count)
-    issues = runRuleCheck(prompt, token_count, skipChecks)
-    severity = determineSeverity(token_count, len(issues))
+    issues = runRuleCheck(prompt, skipChecks)
+    severity = determineSeverity(localTokens, len(issues))
 
     return AuditResult(
                         token_count=token_count,
+                        localTokenCount=localTokens,
                         estimatedCost=cost,
                         issues=issues,
                         severity=severity,

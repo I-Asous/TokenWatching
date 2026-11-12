@@ -12,7 +12,7 @@ from agents.validator import ValidationResult
 
 def makeResult(**overrides) -> OrchestrationResult:
     fields = dict(originalPrompt="Please write a haiku about autumn.", finalPrompt="Write a haiku about autumn.",
-                  wasOptimized=True, auditResult=AuditResult(token_count=8, estimatedCost=0.0, issues=["filler"]),
+                  wasOptimized=True, auditResult=AuditResult(token_count=8, localTokenCount=8, estimatedCost=0.0, issues=["filler"]),
                   tokensSaved=1, percentSaved=12.5)
     fields.update(overrides)
     return OrchestrationResult(**fields)

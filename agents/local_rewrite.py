@@ -272,7 +272,7 @@ def localRewrite(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozense
 
     originalTokens = countTokens(prompt, target)
     optimizedTokens = countTokens(rewrite, target)
-    if optimizedTokens >= originalTokens or (requireClean and runRuleCheck(rewrite, optimizedTokens, skipChecks)):
+    if optimizedTokens >= originalTokens or (requireClean and runRuleCheck(rewrite, skipChecks)):
         return None
 
     tokensSaved = originalTokens - optimizedTokens

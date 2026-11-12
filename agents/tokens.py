@@ -28,7 +28,8 @@ def checkTarget(target: str):
     if target not in TARGETS:
         raise ValueError(f"Unknown target '{target}', expected one of {TARGETS}")
 
-#o200k_base count, no API call
+#o200k_base count, no API call. The pipeline's thresholds are all set on this count, whatever the target (auditor.AuditResult)
+@lru_cache(maxsize=1024)
 def localTokenCount(text: str) -> int:
     return len(tiktoken.get_encoding(CHATGPT_ENCODING).encode(text))
 

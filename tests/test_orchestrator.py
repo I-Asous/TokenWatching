@@ -43,7 +43,7 @@ class FakeAgents:
     def auditPrompt(self, prompt, target, skipChecks=frozenset()):
         self.targets.append(target)
         self.skipChecks.append(skipChecks)
-        return AuditResult(token_count=20, estimatedCost=0.0, issues=self.issues, severity="Medium")
+        return AuditResult(token_count=20, localTokenCount=20, estimatedCost=0.0, issues=self.issues, severity="Medium")
 
     #offers: what the run offered beyond a rewrite (localResult, questions, maxQuestions, answers, checkAgainst).
     #A scripted reply is (rewrite, tokensSaved), or an OptimizationResult returned as is (the local rewrite or ask_user)
@@ -433,7 +433,8 @@ def test_runPipeline_minimum_saving(fakeAgents, monkeypatch, tokensSaved, percen
 def test_runPipeline_short_prompt_skips_optimizer(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["High token to word ratio"])
     monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(): AuditResult(
-        token_count=orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1, estimatedCost=0.0, issues=fake.issues, severity="Medium"))
+        token_count=orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1, localTokenCount=orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1,
+        estimatedCost=0.0, issues=fake.issues, severity="Medium"))
     monkeypatch.setattr(orchestrator, "auditPrompt", fake.auditPrompt)
     result = orchestrator.runPipeline("Make it better.")
 
@@ -442,6 +443,19 @@ def test_runPipeline_short_prompt_skips_optimizer(fakeAgents, monkeypatch):
     assert result.wasOptimized is False
     assert result.auditResult.issues == fake.issues
     assert result.vagueness.level == "vague"
+
+#The length gates use the local count they were tuned on: a prompt the target counts above MIN_TOKENS_FOR_OPTIMIZER
+#(as a Claude count, ~1.48x the local one, can) but the local count puts below it is still too short for the Optimizer
+def test_runPipeline_length_gates_use_the_local_count(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"])
+    monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(): AuditResult(
+        token_count=orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK, localTokenCount=orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1,
+        estimatedCost=0.0, issues=fake.issues, severity="Medium"))
+    monkeypatch.setattr(orchestrator, "auditPrompt", fake.auditPrompt)
+    result = orchestrator.runPipeline("Make it better.")
+
+    assert fake.optimizerCalls == []
+    assert result.wasOptimized is False
 
 #A short prompt that deleting filler can fix still gets the free local rewrite
 def test_runPipeline_short_prompt_still_gets_local_rewrite(fakeAgents, monkeypatch):

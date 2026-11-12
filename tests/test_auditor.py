@@ -4,7 +4,8 @@ Offline unit tests for first agent
 import re
 import pytest
 from agents import auditor
-from agents.auditor import runRuleCheck, countTokens, AuditResult
+from agents import tokens
+from agents.auditor import runRuleCheck, AuditResult
 from agents.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
 
 #Token counting returns a positive count for text and zero for empty input
@@ -20,7 +21,7 @@ def test_estimateCost_scales_with_tokens():
 #Filler words and runs of blank lines are reported as issues
 def test_runRuleCheck_flags_filler_words_and_blank_lines():
     text = "please just really help me\n\n\nthanks"
-    issues = auditor.runRuleCheck(text, auditor.countTokens(text))
+    issues = auditor.runRuleCheck(text)
     assert any("filler" in issue.lower() for issue in issues)
     assert any("blank lines" in issue.lower() for issue in issues)
 
@@ -42,8 +43,8 @@ def test_flags_excessive_blank_lines():
     assert re.search(r"\n{2}", twoBlankLines)
     assert re.search(r"\n{3,}", threeBlankLines)
 
-    issuesTwo = runRuleCheck(twoBlankLines, token_count=10)
-    issuesThree = runRuleCheck(threeBlankLines, token_count=10)
+    issuesTwo = runRuleCheck(twoBlankLines)
+    issuesThree = runRuleCheck(threeBlankLines)
 
     assert not any("blank lines" in issue.lower() for issue in issuesTwo)
     assert any("blank lines" in issue.lower() for issue in issuesThree)
@@ -51,7 +52,7 @@ def test_flags_excessive_blank_lines():
 #safe prompt no filler/excess should pass????"""
 def test_runRuleCheck_clean_prompt_has_no_issues():
     clean = "Write a short story about a dragon."
-    issues = auditor.runRuleCheck(clean, auditor.countTokens(clean))
+    issues = auditor.runRuleCheck(clean)
     assert issues == []
 
 needsSpacyModel = pytest.mark.skipif(auditor.loadNlp() is None, reason="spaCy model en_core_web_sm is not installed")
@@ -90,14 +91,14 @@ def test_runSpacyCheck_without_model_returns_no_issues(monkeypatch):
     monkeypatch.setattr(auditor, "loadNlp", lambda: None)
     assert auditor.runSpacyCheck("Write a poem. Write a poem. Write a poem.") == []
     text = "please just really help me\n\n\nthanks"
-    assert any("filler" in issue.lower() for issue in auditor.runRuleCheck(text, auditor.countTokens(text)))
+    assert any("filler" in issue.lower() for issue in auditor.runRuleCheck(text))
 #"maybe" / "possibly" that make a request optional aren't filler, the same words as hedging still are
 @needsSpacyModel
 def test_runRuleCheck_option_words_are_not_filler():
     options = "Write the parser. Maybe add tests. Maybe add docs. Possibly add a README."
-    assert not any("filler" in issue.lower() for issue in auditor.runRuleCheck(options, auditor.countTokens(options)))
+    assert not any("filler" in issue.lower() for issue in auditor.runRuleCheck(options))
     hedging = "I was just wondering if you could maybe possibly help me write the parser, please."
-    assert any("filler" in issue.lower() for issue in auditor.runRuleCheck(hedging, auditor.countTokens(hedging)))
+    assert any("filler" in issue.lower() for issue in auditor.runRuleCheck(hedging))
 
 #Checks a prompt type skips aren't run (code skips the token ratio, readability and adverbs)
 def test_runRuleCheck_skips_checks(monkeypatch):
@@ -112,12 +113,13 @@ def test_runRuleCheck_skips_checks(monkeypatch):
     monkeypatch.setattr(auditor, "runSpacyCheck", fakeSpacy)
 
     #"x" at 5 tokens per word trips the ratio check
-    everything = runRuleCheck("x", token_count=5)
+    monkeypatch.setattr(auditor, "localTokenCount", lambda text: 5)
+    everything = runRuleCheck("x")
     assert any("token to word" in issue for issue in everything)
     assert "readability issue" in everything and calls["adverbs"] is True
 
     calls.clear()
-    skipped = runRuleCheck("x", 5, frozenset({CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS}))
+    skipped = runRuleCheck("x", frozenset({CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS}))
     assert skipped == []
     assert "readability" not in calls and calls["adverbs"] is False
 
@@ -131,7 +133,7 @@ def test_findRemovableFiller_flags_politeness_phrases():
     issue = auditor.findRemovableFiller(DRAGON)
     assert issue.startswith(f"About {removable} of {total} tokens")
     assert "'could you kindly help me'" in issue
-    assert any(issue == found for found in runRuleCheck(DRAGON, countTokens(DRAGON)))
+    assert any(issue == found for found in runRuleCheck(DRAGON))
 
 #A cut of a token or two isn't worth a rewrite, however short the prompt
 @pytest.mark.parametrize("prompt", ["Please explain the difference between TCP and UDP.",
@@ -166,7 +168,7 @@ def test_estimateRemovableTokens_keeps_options():
 #auditPrompt makes no LLM call of its own (removed 11/4/2026: folded into the Optimizer's own first look,
 #see orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK) -- its issues are exactly runRuleCheck's, nothing added
 def test_auditPrompt_has_no_llm_call(monkeypatch):
-    monkeypatch.setattr(auditor, "runRuleCheck", lambda text, token_count, skipChecks: ["an issue"])
+    monkeypatch.setattr(auditor, "runRuleCheck", lambda text, skipChecks: ["an issue"])
     assert auditor.auditPrompt("Write a long report." * 50).issues == ["an issue"]
 
 #Two or more sentences asking for the same length in different words are flagged as one repeated instruction
@@ -199,3 +201,15 @@ def test_findWordyPhrases_flags_enough_savings():
 #A phrase inside quoted text is the person's material, not their wording
 def test_findWordyPhrases_skips_quoted_text():
     assert auditor.findWordyPhraseMatches('Translate "due to the fact that" and "in the event that" into French.') == []
+
+#Claude counts run ~1.48x higher than the local o200k_base count every threshold was set on. A Claude prompt is shown
+#its own count but audited like the same prompt for ChatGPT: on the Claude count, this ordinary sentence (1.13 local
+#tokens per word, 1.68 counted as Claude) tripped the 1.6 token ratio check
+def test_auditPrompt_decides_on_the_local_count_whatever_the_target(monkeypatch):
+    monkeypatch.setattr(tokens, "countClaudeTokens", lambda text: round(tokens.localTokenCount(text) * 1.48))
+    prompt = "Write a short guide to watering tomato plants in hot weather for a first-time gardener."
+    chatgpt, claude = auditor.auditPrompt(prompt, "chatgpt"), auditor.auditPrompt(prompt, "claude")
+    assert claude.token_count > chatgpt.token_count
+    assert claude.localTokenCount == chatgpt.localTokenCount == chatgpt.token_count
+    assert not any("token to word" in issue for issue in claude.issues)
+    assert (claude.issues, claude.severity) == (chatgpt.issues, chatgpt.severity)

@@ -429,16 +429,18 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
     #talk it out of looking for more
     offeredLocal = localResult if localResult and (answers or localSavesEnough(localResult)) else None
 
-    #A long prompt gets the Optimizer's own look even with no rule-flagged issues (see MIN_TOKENS_TO_LET_OPTIMIZER_LOOK)
-    givesOptimizerAChance = auditResult.issues or auditResult.token_count >= MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
-    optimizerRuns = ((answers or givesOptimizerAChance and auditResult.token_count >= MIN_TOKENS_FOR_OPTIMIZER)
+    #A long prompt gets the Optimizer's own look even with no rule-flagged issues (see MIN_TOKENS_TO_LET_OPTIMIZER_LOOK).
+    #Both length gates use the local count they were tuned on, so a Claude prompt (counted ~1.48x higher) isn't sent
+    #to the Optimizer at a shorter length than the same ChatGPT prompt
+    givesOptimizerAChance = auditResult.issues or auditResult.localTokenCount >= MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
+    optimizerRuns = ((answers or givesOptimizerAChance and auditResult.localTokenCount >= MIN_TOKENS_FOR_OPTIMIZER)
                      and isEnglish(prompt))
 
     #The local rewrite is the whole rewrite, with no Optimizer or Validator call, when the Optimizer won't run, or when
     #it saves enough and leaves nothing for the rule checks to flag. One that leaves other issues is offered to the
     #Optimizer, and is the fallback if no LLM rewrite passes
     if localResult and not answers and (not optimizerRuns or offeredLocal and not runRuleCheck(
-            localResult.optimizedPrompt, localResult.optimizedTokens, profile.skipChecks)):
+            localResult.optimizedPrompt, profile.skipChecks)):
         hook.updateStage("optimizing")
         hook.saveOptimization(localResult)
         orchestrationResult = acceptLocal(prompt, clarified, localResult, auditResult, [], vagueness, promptTypes, hook)
