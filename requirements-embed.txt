@@ -1,0 +1,3 @@
+#Eval-only: the local embedding judge (scripts/embed_judge.py). Kept out of requirements-dev.txt because it pulls in
+#torch (several GB with CUDA on Linux), which CI doesn't need: the tests use a fake model
+sentence-transformers>=5

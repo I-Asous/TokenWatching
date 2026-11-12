@@ -23,6 +23,8 @@ Each pair (original prompt, rewrite) is checked by:
   the pipeline; that depends on the Optimizer's edit operations, so it isn't reproduced here
 - judge: the independent judge (scripts/judge.py)
 - jev: DeepEval's JevEval, fixed yes/no questions answered by TypeSafe's Jev model (scripts/jev_judge.py)
+- embed: the local embedding judge, cosine similarity of sentence embeddings (scripts/embed_judge.py); the summary
+  also reports embedBestThresholds, the thresholds that would have separated good from bad best on these pairs
 
 For each, the summary reports its catch rate (share of known-bad rewrites it rejects) and false-alarm rate (share
 of known-good ones it rejects), with 95% intervals, the catch rate per mutation, and the ids it got wrong. Every
@@ -30,7 +32,9 @@ key is top level, so two runs compare with scripts/eval_baseline.py --compare.
 
 Usage:
 python3 scripts/calibrate_judges.py [--per-kind 10] [--good 60] [--label calibration] [--skip-judge] [--skip-jev]
+                                    [--skip-embed] [--embed-model NAME]
 python3 scripts/calibrate_judges.py --add-jev calibration   # run only Jev on a saved run's pairs, then re-summarize
+python3 scripts/calibrate_judges.py --add-embed calibration # same for the embedding judge (local, no API calls)
 python3 scripts/calibrate_judges.py --dry-run       # print the pairs it would check, no API calls
 python3 scripts/calibrate_judges.py --summarize calibration
 """
@@ -58,15 +62,19 @@ from agents.optimizer import findRewriteProblems  # noqa: E402
 from agents.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
 from agents.validator import VALIDATOR_MODEL, ValidatorReplyError, validatePrompt  # noqa: E402
 from scripts import build_eval_set  # noqa: E402
+from scripts.embed_judge import EMBED_DEFAULT_MODEL, EmbedError, embedRewrite  # noqa: E402
+from scripts.embed_judge import makeModel as makeEmbedModel  # noqa: E402
 from scripts.eval_baseline import RESULTS_DIR, printSummary, rate, usd, wilsonInterval  # noqa: E402
 from scripts.jev_judge import JEV_DEFAULT_MODEL, JevError, jevRewrite, makeModel as makeJevModel  # noqa: E402
 from scripts.judge import JUDGE_MODEL, JudgeReplyError, judgeRewrite, makeClient as makeJudgeClient  # noqa: E402
 
 DEFAULT_SEED = 7
 WORKERS = 8
-EVALUATORS = ("lockCheck", "validator", "gate", "judge", "jev")
+EVALUATORS = ("lockCheck", "validator", "gate", "judge", "jev", "embed")
 #Evaluators a run can skip: a pair without their entry was never sent to them, which isn't an error
-SKIPPABLE = ("judge", "jev")
+SKIPPABLE = ("judge", "jev", "embed")
+#Thresholds tried for embedBestThresholds: 0.50 to 0.98 in steps of 0.02, and 0 (that score ignored)
+EMBED_GRID = [0.0] + [round(0.5 + step * 0.02, 2) for step in range(25)]
 
 #Negations and what each becomes with the negation taken out. Bare "not" and "no" are left alone: "whether or not"
 #and "no more than" don't flip cleanly
@@ -309,6 +317,43 @@ def addJevCheck(pair: dict, jevModel):
         pair["jev"] = {"model": getattr(jevModel, "name", JEV_DEFAULT_MODEL), "error": str(error)}
 
 
+#pair["embed"] is the embedding judge's verdict on the pair, or {"error"} when encoding failed
+def addEmbedCheck(pair: dict, embedModel):
+    try:
+        pair["embed"] = embedRewrite(pair["prompt"], pair["rewrite"], embedModel).asRecord()
+    except EmbedError as error:
+        pair["embed"] = {"model": getattr(embedModel, "name", EMBED_DEFAULT_MODEL), "error": str(error)}
+
+
+"""
+* @brief The embedding thresholds that would have best separated the known-good pairs from the known-bad ones.
+* @post
+* 1. Tries every (similarity, coverage) pair from EMBED_GRID, rejecting a pair when either score is below its
+*    threshold, and keeps the one with the highest catch rate minus false-alarm rate; a tie goes to fewer false
+*    alarms, then to the lower thresholds.
+* 2. Returns {similarity, coverage, catchRate, falseAlarmRate}, or None without embedding verdicts on both
+*    good and bad pairs. Fitted on the pairs it's scored on, so it's optimistic; a second run checks it.
+"""
+def bestEmbedThresholds(pairs: list[dict]) -> dict | None:
+    scored = [pair for pair in pairs if pair.get("embed") and "error" not in pair["embed"]]
+    bad = [pair["embed"] for pair in scored if pair["label"] == "bad"]
+    good = [pair["embed"] for pair in scored if pair["label"] == "good"]
+    if not bad or not good:
+        return None
+    def rejects(verdict: dict, similarity: float, coverage: float) -> bool:
+        return verdict["similarity"] < similarity or verdict["coverage"] < coverage
+    best = None
+    for similarity in EMBED_GRID:
+        for coverage in EMBED_GRID:
+            catch = sum(rejects(verdict, similarity, coverage) for verdict in bad) / len(bad)
+            alarm = sum(rejects(verdict, similarity, coverage) for verdict in good) / len(good)
+            key = (catch - alarm, -alarm, -similarity, -coverage)
+            if best is None or key > best[0]:
+                best = (key, {"similarity": similarity, "coverage": coverage, "catchRate": round(catch, 3),
+                              "falseAlarmRate": round(alarm, 3)})
+    return best[1]
+
+
 """
 * @brief Whether an evaluator rejected a pair: True, False, or None when it couldn't say (a failed call, or the
 * judge skipped).
@@ -350,6 +395,7 @@ def summarize(pairs: list[dict]) -> dict:
         "validatorModel": VALIDATOR_MODEL,
         "judgeModel": next((pair["judge"]["model"] for pair in pairs if pair.get("judge")), None),
         "jevModel": next((pair["jev"]["model"] for pair in pairs if pair.get("jev")), None),
+        "embedModel": next((pair["embed"]["model"] for pair in pairs if pair.get("embed")), None),
     }
     for evaluator in EVALUATORS:
         verdicts = {pair["id"]: rejected(pair, evaluator) for pair in pairs}
@@ -367,7 +413,7 @@ def summarize(pairs: list[dict]) -> dict:
             f"{evaluator}FalseAlarmCI95": wilsonInterval(alarms, len(judgedGood)),
             f"{evaluator}CatchByMutation": {kind: rate(sum(values), len(values))
                                             for kind, values in sorted(byMutation.items())},
-            #A skipped judge or Jev isn't an error: without its entry the pair was never sent to it
+            #A skipped judge, Jev or embedding judge isn't an error: without its entry the pair was never sent to it
             f"{evaluator}Errors": sum(verdicts[pair["id"]] is None and (evaluator not in SKIPPABLE or evaluator in pair)
                                       for pair in pairs),
             f"{evaluator}Missed": sorted(pair["id"] for pair in judgedBad if not verdicts[pair["id"]]),
@@ -376,6 +422,7 @@ def summarize(pairs: list[dict]) -> dict:
     summary["validatorCostUsd"] = usd(sum((pair.get("validator") or {}).get("costUsd") or 0 for pair in pairs))
     summary["judgeCostUsd"] = usd(sum((pair.get("judge") or {}).get("costUsd") or 0 for pair in pairs))
     summary["jevCostUsd"] = usd(sum((pair.get("jev") or {}).get("costUsd") or 0 for pair in pairs))
+    summary["embedBestThresholds"] = bestEmbedThresholds(pairs)
     return summary
 
 
@@ -405,6 +452,20 @@ def jevModelOrExit():
         sys.exit(f"{error}\nSet TYPESAFE_API_KEY in .env, or pass --skip-jev.")
 
 
+def embedModelOrExit(name: str):
+    try:
+        return makeEmbedModel(name)
+    except EmbedError as error:
+        sys.exit(f"{error}\nOr pass --skip-embed.")
+
+
+#One model instance, in this thread: encoding batches on its own, so worker threads would only contend for it
+def addEmbedChecks(pairs: list[dict], embedModel):
+    print(f"Checking {len(pairs)} pairs with the embedding judge ({embedModel.name})...")
+    for pair in pairs:
+        addEmbedCheck(pair, embedModel)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Measure the pipeline's checks and the judge on known-good and "
                                                  "known-bad rewrites.")
@@ -416,11 +477,18 @@ def main():
     parser.add_argument("--skip-judge", action="store_true",
                         help="check with the lock check and Validator only (no judge calls)")
     parser.add_argument("--skip-jev", action="store_true", help="don't check with Jev (needs TYPESAFE_API_KEY)")
+    parser.add_argument("--skip-embed", action="store_true",
+                        help="don't check with the embedding judge (needs pip install -r requirements-embed.txt)")
+    parser.add_argument("--embed-model", default=EMBED_DEFAULT_MODEL,
+                        help=f"sentence-transformers model for the embedding judge (default: {EMBED_DEFAULT_MODEL})")
     parser.add_argument("--dry-run", action="store_true", help="print the pairs and local checks, no API calls")
     parser.add_argument("--summarize", metavar="LABEL", help="rewrite LABEL's summary from its saved records")
     parser.add_argument("--add-jev", metavar="LABEL",
                         help="run Jev on LABEL's saved pairs (replacing any Jev verdicts), then rewrite its records "
                              "and summary; no Validator or judge calls")
+    parser.add_argument("--add-embed", metavar="LABEL",
+                        help="run the embedding judge on LABEL's saved pairs (replacing any embedding verdicts), "
+                             "then rewrite its records and summary; no API calls")
     args = parser.parse_args()
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -438,6 +506,13 @@ def main():
         writeRecords(pairs, recordsPath)
         writeSummary(pairs, RESULTS_DIR / f"{args.add_jev}.summary.json")
         return
+    if args.add_embed:
+        recordsPath = RESULTS_DIR / f"{args.add_embed}.jsonl"
+        pairs = loadRecords(recordsPath)
+        addEmbedChecks(pairs, embedModelOrExit(args.embed_model))
+        writeRecords(pairs, recordsPath)
+        writeSummary(pairs, RESULTS_DIR / f"{args.add_embed}.summary.json")
+        return
 
     pairs = buildPairs(loadBases(), args.per_kind, args.good, args.seed)
     #spaCy runs here, on one thread, before the API calls go out in parallel
@@ -454,12 +529,15 @@ def main():
 
     #Built before any call goes out, so a missing key or SDK stops the run instead of failing every pair
     jevModel = None if args.skip_jev else jevModelOrExit()
+    embedModel = None if args.skip_embed else embedModelOrExit(args.embed_model)
     print(f"Checking {len(pairs)} pairs with the Validator ({VALIDATOR_MODEL})"
           + ("" if args.skip_judge else f", the judge ({JUDGE_MODEL})")
           + ("" if jevModel is None else f", Jev ({jevModel.get_model_name()})") + "...")
     judgeClient = None if args.skip_judge else makeJudgeClient()
     with ThreadPoolExecutor(WORKERS) as pool:
         list(pool.map(lambda pair: addLLMChecks(pair, args.skip_judge, judgeClient, jevModel), pairs))
+    if embedModel is not None:
+        addEmbedChecks(pairs, embedModel)
 
     writeRecords(pairs, RESULTS_DIR / f"{args.label}.jsonl")
     writeSummary(pairs, RESULTS_DIR / f"{args.label}.summary.json")
