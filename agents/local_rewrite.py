@@ -1,12 +1,12 @@
 import re
 from dataclasses import dataclass
-from spacy.lang.en.stop_words import STOP_WORDS
 from agents.auditor import (MAX_SPANS_SHOWN, CODE_BLOCK_RE, maskProtected, findWordyPhraseMatches, shortFormOf,
                             runRuleCheck)
 from agents.optimizer import OptimizationResult, findRewriteProblems
 from agents.tokens import countTokens, DEFAULT_TARGET
 from agents.vagueness import findMaterialStart
 from agents.tracing import traceable
+from agents.sentences import WORD_RE, sentenceRanges, strippedRange, repairSentence
 
 #Only the edges of a prompt or sentence are deleted, never a word inside one: "How do I say thank you in Japanese?",
 #"the just war theory" and "a band like Thank You Scientist" all use these words as what they're asking about.
@@ -41,15 +41,6 @@ CLOSING_SENTENCE_RE = re.compile(rf"{THANKS}(?:[,;]?\s*(?:and\s+)?{THANKS})*[!.]
 #saying no, thanks" those are the words asked for
 TRAILING_THANKS_RE = re.compile(rf"(?<!\bno),\s*{THANKS}(?:[,;]?\s*(?:and\s+)?{THANKS})*[!.]*$", re.IGNORECASE)
 
-#A sentence ends after .!? followed by whitespace, or at a newline. Only sentences with a deletion are tidied,
-#every other one is kept byte for byte
-SENTENCE_END_RE = re.compile(r"[.!?]+(?=\s)|\n")
-WORD_RE = re.compile(r"[\w'-]+")
-#A sentence starting with one of these is still a question once its wrapper is gone ("Can you tell me
-#what DNS is?" -> "Tell me what DNS is." but "Could you check... Is it safe?" stays a question)
-QUESTION_STARTS = frozenset({"what", "which", "who", "whom", "whose", "when", "where", "why", "how", "is", "are",
-                             "am", "was", "were", "do", "does", "did", "can", "could", "would", "will", "should",
-                             "shall", "may", "might", "have", "has", "had", "must"})
 #Two or more blank lines (whitespace-only lines count), and "!!" or "??": they take tokens and say nothing more
 EXTRA_BLANK_LINES_RE = re.compile(r"\n[ \t]*(?:\n[ \t]*){2,}")
 REPEATED_MARKS_RE = re.compile(r"([!?])\1+")
@@ -119,26 +110,13 @@ def takeMatch(pattern: re.Pattern, text: str, position: int, end: int, ranges: l
     ranges.append((match.start(), match.end()))
     return strippedRange(text, match.end(), end)[0]
 
-def strippedRange(text: str, start: int, end: int) -> tuple[int, int]:
-    part = text[start:end]
-    return end - len(part.lstrip()), start + len(part.rstrip())
-
-def sentenceRanges(text: str) -> list[tuple[int, int]]:
-    starts = [0] + [match.end() for match in SENTENCE_END_RE.finditer(text)]
-    ends = starts[1:] + [len(text)]
-    return [(start, end) for start, end in zip(starts, ends) if start < end]
-
 """
 * @brief Deletes spans from one sentence and repairs the punctuation and capitals they leave behind.
 * @post
-* 1. The spans are cut, then doubled spaces, spaces before punctuation, commas left before the end and
-*    punctuation left at the start are removed.
-* 2. A sentence with no words left ("Thanks!") is dropped along with its leading whitespace.
-* 3. A sentence left with only stop words ("Could you please help me with this?" -> "this?") is a fragment,
-*    not a request, so None is returned and the caller leaves the prompt to the Optimizer.
-* 4. If the cut was at the start, the first letter is capitalized, and a "?" ending becomes "." unless
-*    the sentence still starts like a question ("Could you write a poem?" -> "Write a poem.").
-* 5. Whitespace around the sentence is kept, so the lines and paragraphs around it don't move.
+* 1. The spans are cut and the sentence is repaired by sentences.repairSentence: a sentence with no words left is
+*    dropped, one left with only stop words is a fragment (None), and a cut at the start capitalizes it and
+*    turns a "?" that no longer opens a question into ".".
+* 2. Whitespace around the sentence is kept, so the lines and paragraphs around it don't move.
 """
 def tidySentence(sentence: str, spans: list[tuple[int, int]]) -> str | None:
     leading = sentence[:len(sentence) - len(sentence.lstrip())]
@@ -146,25 +124,7 @@ def tidySentence(sentence: str, spans: list[tuple[int, int]]) -> str | None:
     cutAtStart = spans[0][0] <= len(leading)
     for start, end in reversed(spans):
         sentence = sentence[:start] + sentence[end:]
-
-    core = sentence.strip()
-    core = re.sub(r"[ \t]{2,}", " ", core)
-    core = re.sub(r"[ \t]+(?=[,.!?;:])", "", core)
-    core = re.sub(r"[,;:](?:\s*([,;:]))+", r"\1", core)
-    core = re.sub(r"[,;]+(?=[.!?:]|$)", "", core)
-    core = re.sub(r"^[\s,.!?;:]+", "", core)
-    words = WORD_RE.findall(core)
-    if not words:
-        return trailing if "\n" in trailing else ""
-    if all(word.lower() in STOP_WORDS for word in words):
-        return None
-
-    if cutAtStart:
-        core = core[0].upper() + core[1:]
-        firstWord = WORD_RE.match(core)
-        if core.endswith("?") and "¿" not in core and (firstWord is None or firstWord.group(0).lower() not in QUESTION_STARTS):
-            core = core.rstrip("?") + "."
-    return leading + core + trailing
+    return repairSentence(sentence, leading, trailing, cutAtStart)
 
 """
 * @brief Deletes every span from findDeletions and tidies the sentences they were in.

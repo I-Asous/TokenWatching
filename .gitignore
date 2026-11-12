@@ -17,3 +17,6 @@ dist/
 .DS_Store
 # Packaged extension
 dist/
+
+# deepeval (eval-only) local state
+.deepeval/

@@ -810,6 +810,17 @@ def test_submission_validator_skips_filler_only_edits(fakeAgents, monkeypatch):
     assert validate(rewrite).passed is True
     assert fake.validatorCalls == []
 
+#A draft whose edits only deleted words it still says passes in the loop without a Validator call,
+#unless that skip is turned off
+@pytest.mark.parametrize("skip, validatorCalls", [(True, []), (False, ["Write a story."])])
+def test_submission_validator_skips_covered_deletions(fakeAgents, monkeypatch, skip, validatorCalls):
+    fake = fakeAgents(issues=["filler"], verdicts=[(True, "Fine.")])
+    monkeypatch.setattr(orchestrator, "SKIP_REVIEW_FOR_COVERED_DELETIONS", skip)
+    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", 6, "", RecordingHooks(), [], [])
+    rewrite = orchestrator.Rewrite("Write a story.", coveredDeletions=True)
+    assert validate(rewrite).passed is True
+    assert fake.validatorCalls == validatorCalls
+
 #A Validator call that fails inside the Optimizer's loop is reported as a Validator failure
 def test_runPipeline_validator_error_in_loop(fakeAgents, monkeypatch):
     fakeAgents(issues=["filler"])

@@ -112,9 +112,14 @@ PROFILES: dict[str, TypeProfile] = {
         strictness=2, passScore=6, skipChecks=frozenset(),
         optimizerRules=("Creative prompt: keep every style, voice, tone and brand rule. "
                         "Only remove filler and repeated examples.")),
+    #"Tone" here is the tone asked for in the answer. The old rule ("the tone and the request stay the same") read as the
+    #prompt's own tone, and the Validator is told a weakened type rule is a loss, so it called cut greetings and thanks a
+    #"lost conversational tone" while its system prompt says politeness is never a requirement
     "conversational": TypeProfile(
         strictness=1, passScore=6, skipChecks=frozenset(),
-        optimizerRules="Conversational prompt: rewording is fine as long as the tone and the request stay the same."),
+        optimizerRules=("Conversational prompt: rewording is fine as long as the request stays the same, including any "
+                        "tone asked for in the answer. The person's own greetings, thanks and casual phrasing aren't "
+                        "a tone to keep.")),
 }
 
 """
