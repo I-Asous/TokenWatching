@@ -45,6 +45,7 @@ sys.path.insert(0, str(REPO))
 from scripts import calibrate_judges as calibrate  # noqa: E402
 from scripts.embed_judge import COVERAGE_THRESHOLD, SIMILARITY_THRESHOLD  # noqa: E402
 from scripts.eval_baseline import RESULTS_DIR, wilsonInterval  # noqa: E402
+from scripts.nli_judge import describeFailures  # noqa: E402
 
 #(plain name, what it is), in the order every table and chart lists them
 JUDGES = {
@@ -55,6 +56,8 @@ JUDGES = {
     "judge": ("Opus judge", "An independent AI judge (Claude Opus) that lists every requirement and checks each."),
     "jev": ("Jev", "TypeSafe's Jev model answering fixed yes/no questions about the rewrite."),
     "embed": ("Embedding judge", "Compares sentence embeddings on this machine. No API calls; free."),
+    "nli": ("NLI judge", "A model on this machine checks, sentence by sentence, that each prompt implies the other. "
+                         "No API calls; free."),
 }
 #Each way the calibration breaks a good rewrite, in plain words
 MISTAKES = {
@@ -200,6 +203,9 @@ def explain(pair: dict, judge: str) -> str:
     if judge == "embed":
         text = f"Similarity {verdict.get('similarity')}, coverage {verdict.get('coverage')}."
         return text + (f" Weakest sentence: \"{verdict['weakest']}\"" if verdict.get("weakest") else "")
+    if judge == "nli":
+        described = describeFailures(verdict)
+        return described[:1].upper() + described[1:] if described else "Every sentence kept in both directions."
     return ""
 
 
@@ -269,8 +275,10 @@ def rateChart(statsByJudge: dict, part: str, whole: str, interval: str, title: s
 """
 def mistakeHeatmap(statsByJudge: dict, mutations: list[str]) -> bytes:
     judges = list(statsByJudge)
-    values = [[(lambda hits, total: hits / total if total else float("nan"))(
-        *statsByJudge[judge]["byMutation"].get(kind, (0, 0))) for kind in mutations] for judge in judges]
+    def caughtShare(judge: str, kind: str) -> float:
+        hits, total = statsByJudge[judge]["byMutation"].get(kind, (0, 0))
+        return hits / total if total else float("nan")
+    values = [[caughtShare(judge, kind) for kind in mutations] for judge in judges]
     figure, axes = plt.subplots(figsize=(7.2, 0.45 * len(judges) + 1.6))
     colormap = LinearSegmentedColormap.from_list("blues", BLUE_RAMP)
     colormap.set_bad("#f0efec")
@@ -413,7 +421,7 @@ def footer(label: str):
     return draw
 
 
-def glanceSection(statsByJudge: dict, summary: dict, catchTarget: float, alarmTarget: float, styles: dict) -> list:
+def glanceSection(statsByJudge: dict, catchTarget: float, alarmTarget: float, styles: dict) -> list:
     story = [Paragraph("At a glance", styles["h1"])]
     rows = [[Paragraph(text, styles["cellBold"]) for text in
              ("Check", "Broken rewrites caught", "Good rewrites wrongly rejected", "Cost per 1,000", "Result")]]
@@ -433,10 +441,6 @@ def glanceSection(statsByJudge: dict, summary: dict, catchTarget: float, alarmTa
         name, about = JUDGES[judge]
         story.append(Paragraph(f"<b>{name}.</b> {verdictSentence(stats, catchTarget)} "
                                f"<font color='{INK_2}'>{about}</font>", styles["body"]))
-    models = ", ".join(f"{key[:-5]}: {summary[key]}" for key in ("validatorModel", "judgeModel", "jevModel",
-                                                                  "embedModel") if summary.get(key))
-    if models:
-        story.append(Paragraph(f"Models: {safe(models)}", styles["small"]))
     return story
 
 
@@ -475,7 +479,7 @@ def examplesSection(statsByJudge: dict, count: int, styles: dict) -> list:
     return story
 
 
-def appendixSection(statsByJudge: dict, styles: dict) -> list:
+def appendixSection(statsByJudge: dict, summary: dict, styles: dict) -> list:
     story = [PageBreak(), Paragraph("Appendix: full numbers", styles["h1"])]
     rows = [[Paragraph(text, styles["cellBold"]) for text in
              ("Check", "Caught", "Likely range", "Wrongly rejected", "Likely range", "Couldn't judge")]]
@@ -491,6 +495,10 @@ def appendixSection(statsByJudge: dict, styles: dict) -> list:
                      Paragraph(interval(stats["alarmCI"]), styles["cell"]),
                      Paragraph(str(stats["errors"]), styles["cell"])])
     story.append(table(rows, [1.4 * inch, 1.1 * inch, 1.05 * inch, 1.35 * inch, 1.05 * inch, 1.05 * inch]))
+    models = ", ".join(f"{key[:-5]}: {summary[key]}" for key in ("validatorModel", "judgeModel", "jevModel",
+                                                                  "embedModel", "nliModel") if summary.get(key))
+    if models:
+        story.append(Paragraph(f"Models: {safe(models)}", styles["small"]))
     story.append(Paragraph("What the terms mean", styles["h2"]))
     for term, meaning in (
             ("Good rewrite", "The shortest version of a prompt that still asks for everything. A check should let it through."),
@@ -533,7 +541,7 @@ def buildReport(summary: dict, pairs: list[dict], label: str, outPath: Path, cat
                   f"broken ones and leaves the good ones alone. Our target: catch at least {percent(catchTarget)} "
                   f"and wrongly reject at most {percent(alarmTarget)}.", styles["body"]),
     ]
-    story += glanceSection(statsByJudge, summary, catchTarget, alarmTarget, styles)
+    story += glanceSection(statsByJudge, catchTarget, alarmTarget, styles)
 
     story += [PageBreak(), Paragraph("Catching broken rewrites vs. leaving good ones alone", styles["h1"]),
               Paragraph("Longer bars are better on the first chart and worse on the second. The thin line on each "
@@ -562,7 +570,7 @@ def buildReport(summary: dict, pairs: list[dict], label: str, outPath: Path, cat
                   Paragraph(text, styles["body"]), chartImage(embedChart(pairs, best))]
 
     story += examplesSection(statsByJudge, examples, styles)
-    story += appendixSection(statsByJudge, styles)
+    story += appendixSection(statsByJudge, summary, styles)
 
     outPath.parent.mkdir(parents=True, exist_ok=True)
     document = SimpleDocTemplate(str(outPath), pagesize=letter, leftMargin=0.75 * inch, rightMargin=0.75 * inch,
