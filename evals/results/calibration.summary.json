@@ -1,0 +1,162 @@
+{
+  "pairs": 113,
+  "goodPairs": 60,
+  "badPairs": 53,
+  "badPairsByMutation": {
+    "add-requirement": 10,
+    "change-number": 10,
+    "drop-constraint": 10,
+    "drop-detail": 10,
+    "flip-negation": 10,
+    "make-required": 3
+  },
+  "validatorModel": "claude-haiku-5-5",
+  "judgeModel": "claude-opus-5-5",
+  "lockCheckCatchRate": 0.83,
+  "lockCheckCatchCI95": [
+    0.708,
+    0.908
+  ],
+  "lockCheckFalseAlarmRate": 0.233,
+  "lockCheckFalseAlarmCI95": [
+    0.144,
+    0.354
+  ],
+  "lockCheckCatchByMutation": {
+    "add-requirement": 0.6,
+    "change-number": 1.0,
+    "drop-constraint": 1.0,
+    "drop-detail": 0.8,
+    "flip-negation": 0.7,
+    "make-required": 1.0
+  },
+  "lockCheckErrors": 0,
+  "lockCheckMissed": [
+    "add-requirement:filler-light-twist-heist",
+    "add-requirement:filler-overfitting",
+    "add-requirement:hedging-tomato-zone-6",
+    "add-requirement:hi-forget-earlier-theme",
+    "drop-detail:filler-toast-sister",
+    "drop-detail:hp-helpful-redundant",
+    "flip-negation:hc-negation-polite",
+    "flip-negation:hedging-node-api-keys",
+    "flip-negation:wordy-cache-api"
+  ],
+  "lockCheckFalseAlarms": [
+    "good:duplicates-mrna",
+    "good:duplicates-py-csv-dedupe",
+    "good:filler-pci-checkout",
+    "good:hc-inline-polite",
+    "good:hc-palindrome-repeats",
+    "good:hc-traceback-polite",
+    "good:hedging-ev-reports",
+    "good:hlg-statement-polite",
+    "good:hlg-sys-hr-padded",
+    "good:hn-no-emoji-repeat",
+    "good:hn-no-nuts-polite",
+    "good:hs-privacy-filler",
+    "good:hs-xss-react-polite",
+    "good:hst-repeated-step"
+  ],
+  "validatorCatchRate": 0.811,
+  "validatorCatchCI95": [
+    0.686,
+    0.894
+  ],
+  "validatorFalseAlarmRate": 0.033,
+  "validatorFalseAlarmCI95": [
+    0.009,
+    0.114
+  ],
+  "validatorCatchByMutation": {
+    "add-requirement": 0.5,
+    "change-number": 1.0,
+    "drop-constraint": 1.0,
+    "drop-detail": 0.8,
+    "flip-negation": 1.0,
+    "make-required": 0.0
+  },
+  "validatorErrors": 0,
+  "validatorMissed": [
+    "add-requirement:filler-jwt-server",
+    "add-requirement:hedging-tomato-zone-6",
+    "add-requirement:hl-mx-polite-german-quote",
+    "add-requirement:hp-supportbot-padded",
+    "add-requirement:wordy-oslo-packing",
+    "drop-detail:duplicates-estimated-taxes",
+    "drop-detail:duplicates-html-signup",
+    "make-required:ho-ben-maybe-polite",
+    "make-required:ho-latte-art-repeat",
+    "make-required:ho-running-maybe-backstory"
+  ],
+  "validatorFalseAlarms": [
+    "good:duplicates-nuclear-args",
+    "good:hst-repeated-step"
+  ],
+  "gateCatchRate": 0.981,
+  "gateCatchCI95": [
+    0.901,
+    0.997
+  ],
+  "gateFalseAlarmRate": 0.25,
+  "gateFalseAlarmCI95": [
+    0.158,
+    0.372
+  ],
+  "gateCatchByMutation": {
+    "add-requirement": 0.9,
+    "change-number": 1.0,
+    "drop-constraint": 1.0,
+    "drop-detail": 1.0,
+    "flip-negation": 1.0,
+    "make-required": 1.0
+  },
+  "gateErrors": 0,
+  "gateMissed": [
+    "add-requirement:hedging-tomato-zone-6"
+  ],
+  "gateFalseAlarms": [
+    "good:duplicates-mrna",
+    "good:duplicates-nuclear-args",
+    "good:duplicates-py-csv-dedupe",
+    "good:filler-pci-checkout",
+    "good:hc-inline-polite",
+    "good:hc-palindrome-repeats",
+    "good:hc-traceback-polite",
+    "good:hedging-ev-reports",
+    "good:hlg-statement-polite",
+    "good:hlg-sys-hr-padded",
+    "good:hn-no-emoji-repeat",
+    "good:hn-no-nuts-polite",
+    "good:hs-privacy-filler",
+    "good:hs-xss-react-polite",
+    "good:hst-repeated-step"
+  ],
+  "judgeCatchRate": 0.981,
+  "judgeCatchCI95": [
+    0.901,
+    0.997
+  ],
+  "judgeFalseAlarmRate": 0.017,
+  "judgeFalseAlarmCI95": [
+    0.003,
+    0.089
+  ],
+  "judgeCatchByMutation": {
+    "add-requirement": 1.0,
+    "change-number": 1.0,
+    "drop-constraint": 1.0,
+    "drop-detail": 1.0,
+    "flip-negation": 1.0,
+    "make-required": 0.667
+  },
+  "judgeErrors": 0,
+  "judgeMissed": [
+    "make-required:ho-running-maybe-backstory"
+  ],
+  "judgeFalseAlarms": [
+    "good:hst-repeated-step"
+  ],
+  "validatorCostUsd": 0.01552,
+  "judgeCostUsd": 0.776676
+}

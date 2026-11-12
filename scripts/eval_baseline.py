@@ -24,6 +24,12 @@ model), and the summary reports how the answer's length and the cost of a send c
 answers to the same original differ. These are extra API calls, made after the pipeline runs and not counted as
 pipeline cost. With --summarize, they're added to a saved run instead.
 
+--judge N asks an independent judge (scripts/judge.py, a stronger model than the Validator that never sees its
+verdict) whether N of the rewritten prompts still ask for everything their original did. The summary reports the
+share it says kept their meaning, by how the pipeline accepted them, and lists the ones it failed: each of those got
+past the pipeline's checks. scripts/calibrate_judges.py measures how far the judge itself can be trusted. Like
+--answers, it can be added to a saved run with --summarize.
+
 Each run writes evals/results/<label>.jsonl (one record per prompt per repeat) and <label>.summary.json.
 """
 import argparse
@@ -52,6 +58,7 @@ from agents.optimizer import findRewriteProblems  # noqa: E402
 from agents.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
 from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
 from agents.tracing import traceContext  # noqa: E402
+from scripts.judge import JUDGE_MODEL, JudgeReplyError, judgeRewrite, makeClient as makeJudgeClient  # noqa: E402
 
 DEFAULT_CASES = REPO / "evals" / "prompts.jsonl"
 RESULTS_DIR = REPO / "evals" / "results"
@@ -302,9 +309,7 @@ def measureAnswers(client, model: str, original: str, rewrite: str) -> dict:
 * 3. Returns how many records were measured.
 """
 def addAnswers(records: list[dict], prompts: dict[str, str], count: int, model: str, client=None) -> int:
-    rewritten = [record for record in records if record.get("finalPrompt")
-                 and record["finalPrompt"].strip() != prompts[record["id"]].strip()]
-    picked = random.Random(ANSWER_SAMPLE_SEED).sample(rewritten, min(count, len(rewritten)))
+    picked = pickRewritten(records, prompts, count)
     client = client or Anthropic()
     def measure(record: dict) -> dict:
         return measureAnswers(client, model, prompts[record["id"]], record["finalPrompt"])
@@ -312,6 +317,92 @@ def addAnswers(records: list[dict], prompts: dict[str, str], count: int, model: 
         for record, answers in zip(picked, pool.map(measure, picked)):
             record["answers"] = answers
     return len(picked)
+
+
+#Up to count records whose final prompt differs from the case's prompt, picked with ANSWER_SAMPLE_SEED, so a rerun
+#picks the same ones, and --answers and --judge pick the same cases from the same run
+def pickRewritten(records: list[dict], prompts: dict[str, str], count: int) -> list[dict]:
+    rewritten = [record for record in records if record.get("finalPrompt")
+                 and record["finalPrompt"].strip() != prompts[record["id"]].strip()]
+    return random.Random(ANSWER_SAMPLE_SEED).sample(rewritten, min(count, len(rewritten)))
+
+
+"""
+* @brief Asks the independent judge (scripts/judge.py) about a sample of a run's rewritten prompts, and adds its
+* verdicts to their records.
+* @post
+* 1. The records are picked as --answers picks them (pickRewritten).
+* 2. Each picked record gets a "judge" entry: the verdict (passed, score, lost, added, model, costUsd), or
+*    {"model", "error"} for a failed call or unusable reply, which the summary leaves out of the rates.
+* 3. Returns how many records were judged.
+"""
+def addJudgements(records: list[dict], prompts: dict[str, str], count: int, client=None) -> int:
+    picked = pickRewritten(records, prompts, count)
+    client = client or makeJudgeClient()
+    def judge(record: dict) -> dict:
+        try:
+            return judgeRewrite(prompts[record["id"]], record["finalPrompt"], client).asRecord()
+        except (APIError, JudgeReplyError) as error:
+            return {"model": JUDGE_MODEL, "error": f"{type(error).__name__}: {error}"}
+    with ThreadPoolExecutor(ANSWER_WORKERS) as pool:
+        for record, verdict in zip(picked, pool.map(judge, picked)):
+            record["judge"] = verdict
+    return len(picked)
+
+
+"""
+* @brief 95% Wilson score interval of a proportion.
+* @post
+* 1. Returns [low, high], rounded to digits; None for no trials.
+* 2. Unlike resampling, it doesn't collapse to [1.0, 1.0] when every trial passed: 20 passes out of 20 still
+*    leaves a low end near 0.84, which is what 20 cases can actually show.
+"""
+def wilsonInterval(successes: int, trials: int, digits: int = 3) -> list[float] | None:
+    if not trials:
+        return None
+    z = 1.959964
+    share = successes / trials
+    denominator = 1 + z * z / trials
+    centre = (share + z * z / (2 * trials)) / denominator
+    spread = z * math.sqrt(share * (1 - share) / trials + z * z / (4 * trials * trials)) / denominator
+    return [round(max(0.0, centre - spread), digits), round(min(1.0, centre + spread), digits)]
+
+
+"""
+* @brief Summarizes the judge's verdicts (--judge): how many rewritten prompts kept their meaning.
+* @post
+* 1. Every key is always present (None without verdicts), so two summaries compare key by key.
+* 2. judgeMeaningKeptRate is the share the judge passed, with its 95% interval. Every judged rewrite was accepted by
+*    the pipeline, so each failure is a rewrite the pipeline's checks let through that the judge says changed the
+*    request: judgeFailures lists them, and judgeMeaningKeptByOutcome splits the rate by how it was accepted
+*    (optimized: Validator or a local check during the Optimizer's loop; fillerOnly: the filler-only check).
+* 3. judgeCostUsd is what the judge's calls cost; failed calls are counted in judgeErrors and nowhere else.
+"""
+def summarizeJudge(records: list[dict]) -> dict:
+    withJudge = [record for record in records if "judge" in record]
+    judged = [record for record in withJudge if "error" not in record["judge"]]
+    summary = dict.fromkeys(("judgeCases", "judgeErrors", "judgeModel", "judgeMeaningKeptRate",
+                             "judgeMeaningKeptCI95", "judgeMeaningKeptByOutcome", "judgeScoreMean", "judgeFailures",
+                             "judgeCostUsd"))
+    if not judged:
+        return summary
+    passed = [record["judge"]["passed"] for record in judged]
+    byOutcome = defaultdict(list)
+    for record in judged:
+        byOutcome[record["outcome"]].append(record["judge"]["passed"])
+    summary.update({
+        "judgeCases": len(judged),
+        "judgeErrors": len(withJudge) - len(judged),
+        "judgeModel": judged[0]["judge"]["model"],
+        "judgeMeaningKeptRate": rate(sum(passed), len(passed)),
+        "judgeMeaningKeptCI95": wilsonInterval(sum(passed), len(passed)),
+        "judgeMeaningKeptByOutcome": {outcome: rate(sum(values), len(values))
+                                      for outcome, values in sorted(byOutcome.items())},
+        "judgeScoreMean": mean([record["judge"]["score"] for record in judged]),
+        "judgeFailures": sorted({record["id"] for record in judged if not record["judge"]["passed"]}),
+        "judgeCostUsd": usd(sum(record["judge"].get("costUsd") or 0 for record in judged)),
+    })
+    return summary
 
 
 #95% interval of the mean, by resampling with a fixed seed so the same records always give the same interval
@@ -470,6 +561,7 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
         "netSavingsUsd": usd(savedValue - pipelineCost),
         "breakEvenSends": round(pipelineCost / savedValue, 1) if savedValue else None,
         **summarizeAnswers(records, prices),
+        **summarizeJudge(records),
     }
 
 
@@ -512,6 +604,9 @@ def main():
     parser.add_argument("--answers", type=int, default=0, metavar="N",
                         help="send N rewritten prompts, their originals and the originals again to that model, to "
                              "measure what a rewrite does to the answer's length and cost (3 API calls each)")
+    parser.add_argument("--judge", type=int, default=0, metavar="N",
+                        help=f"ask the independent judge ({JUDGE_MODEL}) whether N rewritten prompts still ask for "
+                             "everything their original did (1 API call each)")
     args = parser.parse_args()
 
     if args.compare:
@@ -524,6 +619,8 @@ def main():
         records = [json.loads(line) for line in recordsPath.read_text(encoding="utf-8").splitlines() if line.strip()]
         if args.answers:
             measureAndSave(records, recordsPath, loadCases(args.cases), args)
+        if args.judge:
+            judgeAndSave(records, recordsPath, loadCases(args.cases), args.judge)
         writeSummary(records, RESULTS_DIR / f"{args.summarize}.summary.json", pricing)
         return
 
@@ -556,6 +653,8 @@ def main():
 
     if args.answers:
         measureAndSave(records, recordsPath, cases, args)
+    if args.judge:
+        judgeAndSave(records, recordsPath, cases, args.judge)
     summary = writeSummary(records, summaryPath, pricing)
     print(f"\nRecords: {recordsPath.relative_to(REPO)}")
     #A failed call falls back to the original or local rewrite, so the run still finishes and looks plausible
@@ -569,8 +668,20 @@ def measureAndSave(records: list[dict], recordsPath: Path, cases: list[dict], ar
     model = savedTokenModel(args.saved_price_model)
     print(f"\nMeasuring answers from {model} for up to {args.answers} rewritten prompts...")
     measured = addAnswers(records, {case["id"]: case["prompt"] for case in cases}, args.answers, model)
-    recordsPath.write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
+    saveRecords(records, recordsPath)
     print(f"Measured {measured}.")
+
+
+#Adds --judge verdicts to the records and writes them all back
+def judgeAndSave(records: list[dict], recordsPath: Path, cases: list[dict], count: int):
+    print(f"\nJudging up to {count} rewritten prompts with {JUDGE_MODEL}...")
+    judged = addJudgements(records, {case["id"]: case["prompt"] for case in cases}, count)
+    saveRecords(records, recordsPath)
+    print(f"Judged {judged}.")
+
+
+def saveRecords(records: list[dict], recordsPath: Path):
+    recordsPath.write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
 
 
 #Summarizes the records, writes the summary file and prints it, warning about any model it couldn't price
