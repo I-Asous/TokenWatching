@@ -2,13 +2,13 @@ import os
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from auth import UserDB, current_user
 from repository import context as context_repository
 from repository.client import get_supabase
 from repository.storage import create_context_upload_url
-from service.context import delete_context_file
+from service.context import deleteContextFile
 from schema.context import Context, ContextCreate, UploadUrlRequest, UploadUrlResponse, UploadUrlsRequest
 
 router = APIRouter()
@@ -80,9 +80,9 @@ def create_upload_urls(body: UploadUrlsRequest, user_id: Annotated[str, Depends(
     return files_looked_at
 
 # deletes the context file from the storage bucket
-@router.delete("/", status_code=204)
-def delete_context(db: UserDB, path: str):
+@router.delete("", status_code=204)
+def delete_context(db: UserDB, path: Annotated[str, Query()]):
     try:
-        return delete_context_file(db, path)
+        return deleteContextFile(db, path)
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=f"delete_context: {exc}") from exc
