@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
-from agents.auditor import (MAX_SPANS_SHOWN, CODE_BLOCK_RE, maskProtected, findWordyPhraseMatches, shortFormOf,
-                            runRuleCheck)
+from agents.auditor import (MAX_SPANS_SHOWN, CODE_BLOCK_RE, HOPE_PATTERN, maskProtected, findWordyPhraseMatches,
+                            shortFormOf, runRuleCheck)
 from agents.optimizer import OptimizationResult, findRewriteProblems
 from agents.tokens import countTokens, DEFAULT_TARGET
 from agents.vagueness import findMaterialStart
@@ -15,8 +15,7 @@ from agents.sentences import WORD_RE, sentenceRanges, strippedRange, repairSente
 #A greeting needs punctuation or a request after it, so "Hello World in Rust" and "Hi-fi speakers" aren't greetings
 GREETING_RE = re.compile(r"(?:hi|hey|hello|good (?:morning|afternoon|evening))(?: there)?"
                          r"(?:[!,.]+(?!\s*world\b)|(?=\s+(?:could|can|would|please|i)\b)|(?=\s*$))", re.IGNORECASE)
-HOPE_RE = re.compile(r"(?:i\s+)?hope (?:you're|you are) (?:doing )?(?:well|good|great|having an? (?:\w+ )?"
-                     r"(?:day|week|morning|afternoon|evening))[!.,]*", re.IGNORECASE)
+HOPE_RE = re.compile(HOPE_PATTERN, re.IGNORECASE)
 PLEASE_START_RE = re.compile(r"please\b(?![-'])(?!\s+(?:is|means|was)\b),?", re.IGNORECASE)
 #Only with a comma: "How do you say please?" ends in the word it's asking about
 TRAILING_PLEASE_RE = re.compile(r",\s*please(?=[.!?:]*\s*$)", re.IGNORECASE)

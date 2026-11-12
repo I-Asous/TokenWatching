@@ -2,6 +2,8 @@ export type OrchestrationRequest = {
   prompt: string;
   target: string;
   optimizeFurther?: boolean;
+  // USD per 1,000 input tokens set in Settings for this target, so the cost the backend saves matches PromptCost
+  inputTokenRate?: number | null;
 };
 
 export type OptimizationAttempt = {

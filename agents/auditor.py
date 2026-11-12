@@ -6,6 +6,7 @@ import spacy
 import textstat
 import tiktoken
 from agents.tokens import countTokens, localTokenCount, DEFAULT_TARGET
+from agents.llm_calls import promptTokenPrice
 from agents.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
 from agents.tracing import traceable
 
@@ -20,12 +21,28 @@ FILLER_WORDS = frozenset({
 # \b word boundaries so "just" doesn't match inside "adjust", "best" inside "bestow", etc.
 FILLER_RE = re.compile(r"\b(?:" + "|".join(map(re.escape, FILLER_WORDS)) + r")\b", re.IGNORECASE)
 
+#An opening wish that asks for nothing ("Hope your week is going well!", "I hope this finds you well."). Shared with
+#local_rewrite.py, which deletes it from the start of a prompt. Only about the reader ("you", "your week", "all"),
+#so "I hope my essay is going well" stays
+HOPE_PERIODS = (r"(?:day|week|weekend|morning|afternoon|evening|night|time|break|vacation|holidays?|"
+                r"monday|tuesday|wednesday|thursday|friday)\b")
+HOPE_PATTERN = (r"(?:i\s+)?hope\s+(?:"
+                r"(?:you're|you\s+are)\s+(?:doing\s+)?(?:well|good|great|ok|okay|fine)"
+                rf"|(?:you're|you\s+are)\s+having\s+an?\s+(?:\w+\s+)?{HOPE_PERIODS}"
+                rf"|you(?:'ve|\s+have)?\s+had\s+an?\s+(?:\w+\s+)?{HOPE_PERIODS}"
+                rf"|your\s+(?:\w+\s+)?{HOPE_PERIODS}\s+(?:is|has\s+been)\s+(?:going\s+)?"
+                r"(?:well|good|great|ok|okay|fine|smoothly)"
+                r"|(?:all|everything)\s+is\s+(?:going\s+)?well(?:\s+with\s+you)?"
+                r"|this\s+(?:message\s+|email\s+|note\s+)?finds\s+you\s+well"
+                r")[!.,]*")
+
 #Politeness comes in phrases more than single words ("could you kindly help me", "thank you so much"),
 #so these are matched as whole spans. Each one can be cut without changing what the prompt asks for
 POLITENESS_PATTERNS = [
     #greetings, at the start of the prompt or a line
     r"^\s*(?:hi|hey|hello|good (?:morning|afternoon|evening))(?: there)?\b[!,.]*",
-    r"\bi hope (?:you're|you are) (?:doing )?well\b[!.]*",
+    #only where a sentence or line starts, so a wish the prompt asks for ("a toast that says I hope...") isn't counted
+    rf"(?:^|(?<=[.!?,]))\s*{HOPE_PATTERN}",
     #request wrappers
     r"\b(?:could|can|would) you(?: please| kindly| possibly| maybe)*(?: help me(?: (?:to|with|out))?| be so kind as to)?\b",
     r"\bwould you mind\b",
@@ -122,6 +139,8 @@ class AuditResult:
     #Claude counts run ~1.48x higher (tokens.CLAUDE_TOKEN_RATIO), which made the token ratio check flag almost every
     #Claude prompt and sent ~2.4x as many of them to the Optimizer
     localTokenCount: int
+    #USD to send the prompt (token_count): at the person's own rate when they set one in the extension, otherwise at
+    #config/prices.yaml's price (estimateCost)
     estimatedCost: float
     issues: list[str] = field(default_factory = list)
     severity: str = "Low"
@@ -129,12 +148,16 @@ class AuditResult:
 """
 * @brief Estimates the dollar cost of a prompt based on token count.
 * @post
-* 1. The token count is divided into per-1000-token units.
-* 2. Cost is calculated using the provided (or default) rate.
+* 1. With rate_per_1k (USD per 1,000 tokens, the unit the extension's Settings use), the cost is at that rate, so
+*    what's saved matches what the person is shown.
+* 2. Without it, the cost is at config/prices.yaml's prompt token price (llm_calls.promptTokenPrice), the one price
+*    file the pipeline's own call costs and the eval's savings use too. If that file can't be read, the cost is 0.
 * 3. The unrounded result is returned; callers round when displaying it.
 """
-def estimateCost(token_count: int, rate_per_1k: float = 0.003) -> float:
-    return (token_count / 1000) * rate_per_1k
+def estimateCost(token_count: int, rate_per_1k: float | None = None) -> float:
+    if rate_per_1k is not None:
+        return (token_count / 1000) * rate_per_1k
+    return token_count * (promptTokenPrice() or 0.0)
 
 """
 * @brief Blanks out the parts of a prompt whose politeness isn't removable, keeping every offset in place.
@@ -423,7 +446,8 @@ def determineSeverity(token_count: int, issue_count: int) -> str:
 """
 * @brief Executes the full audit process on a single user-submitted prompt.
 * @post
-* 1. The prompt's token count (as the target LLM tokenizes it) and estimated cost are calculated, and its local
+* 1. The prompt's token count (as the target LLM tokenizes it) and estimated cost are calculated (at
+*    inputTokenRate, the person's USD per 1,000 tokens, when given; see estimateCost), and its local
 *    count, which the rule checks, severity and the orchestrator's gates use whatever the target.
 * 2. Fast, free, rule-based checks are run against the prompt, minus the ones in skipChecks (the prompt
 *    type's profile, see prompt_types.py). This makes no API call: a long prompt these checks pass as clean
@@ -435,10 +459,11 @@ def determineSeverity(token_count: int, issue_count: int) -> str:
 * 4. A populated AuditResult object is returned, containing all of the above.
 """
 @traceable(name="Auditor")
-def auditPrompt(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozenset[str] = frozenset()) -> AuditResult:
+def auditPrompt(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozenset[str] = frozenset(),
+                inputTokenRate: float | None = None) -> AuditResult:
     token_count = countTokens(prompt, target)
     localTokens = localTokenCount(prompt)
-    cost = estimateCost(token_count)
+    cost = estimateCost(token_count, inputTokenRate)
     issues = runRuleCheck(prompt, skipChecks)
     severity = determineSeverity(localTokens, len(issues))
 

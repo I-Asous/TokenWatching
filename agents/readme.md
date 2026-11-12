@@ -13,7 +13,7 @@ This README tracks what's been built in `agents/`, why specific decisions were m
 Takes a single user-submitted prompt and returns:
 
 - Token count, as the target LLM (`chatgpt` or `claude`) tokenizes it. Counting now lives in `tokens.py` (see the Token counting section); `auditPrompt(prompt, target)` passes the target through
-- Estimated dollar cost (flat rate of $0.003 per 1K tokens, i.e. $3 per million. `config/prices.yaml` exists now but isn't wired in yet)
+- Estimated dollar cost: at the person's own rate when the extension sends one (`inputTokenRate`, USD per 1K tokens), otherwise at `config/prices.yaml`'s `saved_token_model` input price (`llm_calls.promptTokenPrice`). The flat $0.003 per 1K default was replaced 11/12/2026
 - A list of flagged waste issues (rule-based checks, escalates to an LLM review only when the prompt is long and no rule-based issues were actually found)
 - A severity rating (`Low` / `Medium` / `High`)
 
@@ -55,7 +55,7 @@ The spaCy checks need the English model: `pip install -r requirements.txt` then 
 
 ### Known limitations / things to revisit
 
-- Cost estimate uses a flat hardcoded rate. `config/prices.yaml` now exists but nothing reads it, and it has no entry for `claude-sonnet-5-5` yet
+- ~~Cost estimate uses a flat hardcoded rate. `config/prices.yaml` now exists but nothing reads it, and it has no entry for `claude-sonnet-5-5` yet~~ **Fixed (11/12/2026).** `estimateCost()` uses the person's rate from the extension, or `prices.yaml`'s `saved_token_model` price, so the saved audit cost matches what the popup shows and what the eval values a saved token at
 - ~~Token counts are `tiktoken`-based estimates, not exact for Claude models~~ **Fixed.** With `target="claude"`, counts come from Anthropic's `count_tokens` endpoint (see the Token counting section). ChatGPT counts use `o200k_base` instead of the older `cl100k_base`
 - Naming convention is currently a mix of `camelCase` and `snake_case`,  worth standardizing (team decision) before this gets much bigger
 - ~~Open bug: token-to-word ratio check over-flags~~ **Fixed.** The threshold was `> 1`, but normal English averages ~1.3 tokens/word, so almost every prompt got flagged (e.g. `"What is the capital of France?"` → 7 tokens / 6 words → flagged), and severity was almost never `Low`. Raised it to `> 1.6` (a bit above the ~1.3 average) and removed the `xfail` marker from the clean-prompt test. 1.6 is still a guess, so it's worth gathering real prompt data to tune it
@@ -69,7 +69,7 @@ The spaCy checks need the English model: `pip install -r requirements.txt` then 
 - **The token-to-word ratio check also fires on code, URLs and non-English text**, which naturally have more tokens per word. Those are the prompts the Optimizer should touch least
 - ~~**Short wordy prompts are never optimized:** under 500 tokens the LLM review doesn't run, so a prompt with fewer than 3 filler hits gets no issues and the pipeline returns it as-is~~ **Fixed (10/27).** The filler check now estimates how many tokens a rewrite could cut (`estimateRemovableTokens()`): politeness *phrases* ("could you kindly help me", "thank you so much", "I was wondering if") and filler words, outside code blocks and optional sentences, counted locally with `o200k_base`. A prompt is flagged at 5 removable tokens, or at 15% of the prompt with at least 3, and the issue names the spans so the Optimizer knows what to cut. The dragon prompt now flags 11 of 20 tokens; "Please explain TCP vs UDP" (1 token) still isn't flagged. The LLM review now starts at 150 tokens instead of 500. The thresholds are guesses, to tune on real prompts
 - ~~**`llmReview()` turns every non-empty line of the reply into an issue**, including a preamble line like "Here are the issues:". It still uses `claude-sonnet-4-6`~~ **Fixed (10/14).** The reply comes back as a list through the `report_issues` tool, and the review uses `claude-haiku-5-5`
-- `severity` is computed but nothing in the pipeline uses it yet
+- `severity` doesn't change what the pipeline does, but it's saved and shown in the popup's details and History
 
 ### Tests (`tests/test_auditor.py`)
 
@@ -119,12 +119,12 @@ Design decisions:
 - **The Validator runs inside `submit_rewrite`, not as a `validate_rewrite` tool (11/3):** a separate tool would make the model write each rewrite twice, the same problem as `check_rewrite`. The 11/3 baseline (`evals/results/baseline.summary.json`) showed the extra Optimizer calls came from Validator rejections followed by a whole orchestrator retry (16 of 42 runs), not from local refusals (1 of 42). Now a rejection costs one more turn in the same cached conversation, with the rejected rewrite and the reasoning already in context.
 - **The orchestrator owns validation:** it passes `validate` (a `SubmissionValidator`), so the pass score, type rules, the filler-only skip, the hooks and the stage updates stay in `orchestrator.py`, and the Optimizer doesn't import `local_rewrite` (which imports it). Each draft is saved as an optimization before its validation, as before, so the backend links every verdict to the rewrite it judged
 - **Manual loop, not the SDK's tool runner:** the loop has to end on a submit call rather than on `end_turn`, and it needs a hard cap. A manual loop does both and is easy to fake in tests.
-- **`MAX_TOOL_TURNS = 4` API calls per run** (3 before 11/3): a submission plus fixes after local, saving or Validator refusals. If no submission is accepted in time, the original prompt is kept. The orchestrator's outer retry no longer runs for a real Optimizer (it validates its own submissions), so one prompt costs at most 4 Optimizer calls and 2 Validator calls, down from 6 and 2. The Optimizer runs at `OPTIMIZER_EFFORT = "low"` (Sonnet 5.5 defaults to `high`) to keep each turn short; `submit_rewrite` still refuses anything the local checks reject, at any effort.
+- **`MAX_TOOL_TURNS = 4` API calls per run** (3 before 11/3): a submission plus fixes after local, saving or Validator refusals. If no submission is accepted in time, the original prompt is kept. The orchestrator calls the Optimizer once (its outer retry was removed 11/12/2026), so one prompt costs at most 4 Optimizer calls and 2 Validator calls, down from 6 and 2. The Optimizer runs at `OPTIMIZER_EFFORT = "low"` (Sonnet 5.5 defaults to `high`) to keep each turn short; `submit_rewrite` still refuses anything the local checks reject, at any effort.
 - **Thinking off (`OPTIMIZER_THINKING`, 11/4/2026):** at effort `low` the Optimizer still wrote ~537 output tokens a turn in the phase3 eval, mostly thinking, for a rewrite of ~20 tokens. Output tokens were 60% of the pipeline's spend there, nearly all of them the Optimizer's (the Validator writes ~52 a call). Until 11/10 the `Rewrite` schema put `preservedConstraints` first so the model listed what to keep before writing; the edit format dropped that field, and what to keep comes from the message's must-keep list instead. Haiku 5.5 accepts disabled thinking only at effort `high` or below (a test guards this). Go back to `{"type": "adaptive"}` if the eval shows worse rewrites.
 - **No forced `tool_choice`:** Sonnet 5.5 returns a 400 for it. The system prompt says to always finish with `submit_rewrite`, and a turn with no tool call gets one reminder.
 - **Every tool is `strict: true`**, so tool inputs always match their schema. `submit_rewrite`'s schema (`edits.EDIT_SUBMISSION_SCHEMA`) is written out by hand, since strict tools need every nested object closed and pydantic would put `Edit` behind a `$ref`; `test_tools_are_strict` checks it against the fields.
 - **Caching:** the system prompt keeps its breakpoint, and top-level `cache_control` caches the growing conversation, so each turn pays full price only for what's new.
-- **The orchestrator still runs `findRewriteProblems()`** as a safety net, and still validates and retries a rewrite the Optimizer returns without having validated it (only possible for an Optimizer called without `validate`).
+- ~~**The orchestrator still runs `findRewriteProblems()`** as a safety net, and still validates and retries a rewrite the Optimizer returns without having validated it~~ **Removed (11/12/2026).** That path could only run for an Optimizer called without `validate`, which the orchestrator never does, so it was dead code that the docs still described as a retry layer. The orchestrator now calls the Optimizer once and returns a rewrite only if its `SubmissionValidator` accepted it; a changed rewrite that comes back unvalidated is logged and not used. The local checks run only inside `submit_rewrite`. `MAX_OPTIMIZATION_ATTEMPTS` and `AttemptOutcome` are gone, and the orchestrator tests' fake Optimizer now runs the real `findSubmissionProblems` on each scripted submission.
 
 ### Edits instead of a full rewrite (11/10/2026)
 
@@ -249,7 +249,7 @@ Output:
 - If the rewrite is longer, `optimizePrompt()` reports 0% saved but still returns the longer prompt. The orchestrator discards a rewrite that saves nothing (see the Orchestrator section)
 - The 10 edge cases in `__main__` (filler, concise, constraints, code, URL + quote, negation, injection, "please"-only, duplicates, Spanish) call the real API and print PASS/FAIL, but they aren't a pytest suite and don't run in CI
 - `max_tokens` is 16000 for a reply that is usually a few hundred tokens
-- Cost still uses Agent 1's flat placeholder rate
+- ~~Cost still uses Agent 1's flat placeholder rate~~ **Fixed (11/12/2026)**, see Agent 1
 
 ### Tests (`tests/test_optimizer.py`)
 
@@ -429,11 +429,10 @@ The fake client's `count_tokens` returns one token per word plus a fixed framing
 The steps:
 
 1. Agent 1 audits the prompt. If it finds no issues, the original is returned and Agents 2 and 3 are not called.
-2. Agent 2 rewrites the prompt using Agent 1's issues.
-3. If the rewrite saves under `MIN_TOKENS_SAVED` (5) tokens or `MIN_PERCENT_SAVED` (2%) of the prompt, the loop stops and the original is returned. A prompt under `MIN_TOKENS_FOR_OPTIMIZER` (15) tokens that the local rewrite can't fix skips Agent 2 altogether.
-4. Agent 3 checks the rewrite against the original. If it passes, the rewrite is returned and the loop stops.
-5. If it fails, the rewrite and Agent 3's reason are stored as a `RejectedAttempt` and Agent 2 tries again with every rejected attempt so far, up to `MAX_OPTIMIZATION_ATTEMPTS` (2) attempts in total. The Optimizer's tool loop already fixes local-check failures, so these attempts only retry Validator rejections.
-6. If no attempt passes, the original prompt is returned.
+2. Agent 2 is called once, with Agent 1's issues and what the prompt must keep. A prompt under `MIN_TOKENS_FOR_OPTIMIZER` (15) tokens that the local rewrite can't fix skips Agent 2 altogether.
+3. Inside Agent 2's tool loop, each submission is checked locally, then for the minimum saving (`MIN_TOKENS_SAVED` (5) tokens and `MIN_PERCENT_SAVED` (2%)), then by Agent 3 through the orchestrator's `SubmissionValidator`. A refusal goes back into the same conversation, up to `MAX_TOOL_TURNS` (4) turns and `MAX_VALIDATIONS` (2) Agent 3 reviews.
+4. A rewrite `SubmissionValidator` accepted is returned. One that comes back changed but unvalidated is never used.
+5. If no rewrite passes, the local rewrite is returned if there is one, otherwise the original prompt.
 
 ### To test: pytest tests/test_orchestrator.py -v
 
@@ -490,7 +489,7 @@ Pass `target="claude"` to count with Claude's tokenizer.
 - **A reply that can't be parsed is handled as a rejection:** the reason "Could not parse Agent 3, Validator, response." is passed to Agent 2 as a rejected attempt, under a heading that says the rewrite was rejected for changing the prompt's meaning. The retry is then told to fix a problem that doesn't exist
 - **No handling of API errors:** a rate limit or network error in any agent raises out of `runPipeline()`. It should return the original prompt instead. Only `tokens.py` and Agent 1's `llmReview()` catch `APIError` today
 - **`.env` is not loaded:** none of the agents call `load_dotenv()`, so the key has to be exported in the shell. Without it the first Claude call fails with "Could not resolve authentication method"
-- **A failed optimization costs more than it could save:** 3 attempts are 6 LLM calls (7 if Agent 1 ran its LLM review), all in sequence before the user gets an answer. `MAX_OPTIMIZATION_ATTEMPTS = 3` is a guess and should be tuned on real prompts
+- ~~**A failed optimization costs more than it could save:** 3 attempts are 6 LLM calls (7 if Agent 1 ran its LLM review), all in sequence before the user gets an answer. `MAX_OPTIMIZATION_ATTEMPTS = 3` is a guess and should be tuned on real prompts~~ **Fixed.** The orchestrator calls the Optimizer once: at most 4 Optimizer calls and 2 Validator calls (`MAX_TOOL_TURNS`, `MAX_VALIDATIONS`), and `MAX_OPTIMIZATION_ATTEMPTS` is gone (11/12/2026)
 - ~~**No minimum saving:** only a rewrite that saves 0 tokens is skipped~~ **Fixed (10/30).** A rewrite must save at least 5 tokens and 2% of the prompt, and a prompt under 15 tokens skips the Optimizer. The percentage is low because a long code block with a polite wrapper can save many tokens but few percent. All three values are guesses, to tune on real runs
 - ~~**Whether to optimize depends only on Agent 1's rule checks for prompts under 500 tokens:** e.g. the dragon prompt has 2 filler hits (the threshold is 3), so no issue is flagged and the prompt is returned as-is~~ **Fixed (10/27)**, see Agent 1's limitations: the Auditor now estimates removable tokens, and the LLM review starts at 150 tokens
 - **No cost on the result:** the docstring mentions cost savings, but `OrchestrationResult` only has `tokensSaved` and `percentSaved`
@@ -507,11 +506,10 @@ Pass `target="claude"` to count with Claude's tokenizer.
 | `test_runPipeline_first_attempt_passes`               | A rewrite that passes first time becomes `finalPrompt` and the loop stops                                       |
 | `test_runPipeline_forwards_target`                    | The target is passed to the Auditor and the Optimizer                                                             |
 | `test_runPipeline_defaults_to_chatgpt`                | Without a target, the pipeline uses `chatgpt`                                                                   |
-| `test_runPipeline_retries_with_validator_feedback`    | A rejected rewrite is retried, and Agent 2 gets that rewrite and the Validator's reason                           |
-| `test_runPipeline_passes_all_rejected_attempts`       | Every earlier rejection is passed on, not just the latest one                                                     |
+| `test_runPipeline_retries_with_validator_feedback`    | A rejected rewrite goes back to Agent 2, which revises it in the same call                                         |
 | `test_runPipeline_does_not_mutate_audit_issues`       | The retry feedback is not added to `auditResult.issues`                                                         |
-| `test_runPipeline_all_attempts_fail_returns_original` | After `MAX_OPTIMIZATION_ATTEMPTS` rejections the original is returned with `wasOptimized = False` and 0 saved |
-| `test_runPipeline_respects_max_attempts`              | With the limit set to 1, Agent 2 is called once                                                                   |
+| `test_runPipeline_all_attempts_fail_returns_original` | After `MAX_VALIDATIONS` rejections the original is returned with `wasOptimized = False` and 0 saved            |
+| `test_runPipeline_unvalidated_rewrite_is_never_returned` | Agent 2 is called once, and a changed rewrite it returns unvalidated is never used                            |
 | `test_runPipeline_no_savings_returns_original`        | A rewrite that is unchanged or longer (2 cases) is not validated, retried or returned                             |
 
 Current result: `63 passed, 2 deselected` across all five offline test files (auditor 6, optimizer 31, validator 9, orchestrator 11, tokens 6). The 2 deselected are the live validator tests.

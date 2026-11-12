@@ -61,7 +61,7 @@ load_dotenv(REPO / ".env")
 from agents.llm_calls import LLMCall  # noqa: E402
 from agents.local_rewrite import isFillerOnlyEdit  # noqa: E402
 from agents.locks import CODE_BLOCK_RE, CONSTRAINT_RE, INLINE_CODE_RE, URL_RE, splitSentences  # noqa: E402
-from agents.optimizer import findRewriteProblems  # noqa: E402
+from agents.optimizer import findRewriteProblems, REVIEWABLE_PROBLEMS  # noqa: E402
 from agents.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
 from agents.validator import VALIDATOR_MODEL, ValidatorReplyError, validatePrompt  # noqa: E402
 from scripts import build_eval_set  # noqa: E402
@@ -400,16 +400,18 @@ def bestNliThresholds(pairs: list[dict]) -> dict | None:
 """
 * @brief Whether an evaluator rejected a pair: True, False, or None when it couldn't say (a failed call, or the
 * judge skipped).
-* @post gate follows the pipeline: a lock problem rejects, a filler-only edit passes without the Validator, and
+* @post gate follows the pipeline: a lock problem rejects, except the ones the Optimizer leaves to the Validator
+* (optimizer.REVIEWABLE_PROBLEMS); a filler-only edit with no such problem passes without the Validator, and
 * anything else is the Validator's verdict.
 """
 def rejected(pair: dict, evaluator: str) -> bool | None:
     if evaluator == "lockCheck":
         return bool(pair["lockProblems"])
     if evaluator == "gate":
-        if pair["lockProblems"]:
+        reviewable = [problem for problem in pair["lockProblems"] if problem.startswith(REVIEWABLE_PROBLEMS)]
+        if len(reviewable) < len(pair["lockProblems"]):
             return True
-        if pair["fillerOnly"]:
+        if pair["fillerOnly"] and not reviewable:
             return False
         return rejected(pair, "validator")
     verdict = pair.get(evaluator)

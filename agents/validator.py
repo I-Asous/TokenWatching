@@ -160,7 +160,7 @@ def validatePrompt(originalPrompt: str, optimizedPrompt: str, passScore: int = D
         return ValidationResult(
             originalPrompt=originalPrompt,
             optimizedPrompt=optimizedPrompt,
-            qualityScore=10.0,
+            qualityScore=10,
             passed=True,
             reasoning="No changes made — optimized prompt is identical to the original.",
             reactTrace="Skipped -- prompts are identical, no comparison needed.",

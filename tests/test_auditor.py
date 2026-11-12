@@ -3,8 +3,9 @@ Offline unit tests for first agent
 """
 import re
 import pytest
+import yaml
 from agents import auditor
-from agents import tokens
+from agents import tokens, llm_calls
 from agents.auditor import runRuleCheck, AuditResult
 from agents.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
 
@@ -13,10 +14,23 @@ def test_countTokens_counts_nonempty_text():
     assert auditor.countTokens("Hello, world") > 0
     assert auditor.countTokens("") == 0
 
-#Cost is proportional to token count
+#Cost is proportional to token count, at config/prices.yaml's prompt token price unless the person set a rate
 def test_estimateCost_scales_with_tokens():
     assert auditor.estimateCost(0) == 0
-    assert auditor.estimateCost(1_000_000) == 3.0
+    assert auditor.estimateCost(1_000_000) == pytest.approx(llm_calls.promptTokenPrice() * 1_000_000)
+    assert auditor.estimateCost(2_000, rate_per_1k=0.5) == pytest.approx(1.0)
+
+#prices.yaml's prompt token price is its saved_token_model's input price, the one the eval values saved tokens at
+def test_promptTokenPrice_reads_the_saved_token_model():
+    config = yaml.safe_load(llm_calls.PRICES_FILE.read_text(encoding="utf-8"))
+    assert llm_calls.promptTokenPrice() == config["models"][config["saved_token_model"]]["input"] / 1_000_000
+
+#The audit's cost is at the person's own rate when given, so what's saved matches what the extension shows
+def test_auditPrompt_uses_the_persons_rate():
+    prompt = "Write a short poem about the sea."
+    tokens = auditor.countTokens(prompt)
+    assert auditor.auditPrompt(prompt, inputTokenRate=1.0).estimatedCost == pytest.approx(tokens / 1000)
+    assert auditor.auditPrompt(prompt).estimatedCost == pytest.approx(tokens * llm_calls.promptTokenPrice())
 
 #Filler words and runs of blank lines are reported as issues
 def test_runRuleCheck_flags_filler_words_and_blank_lines():

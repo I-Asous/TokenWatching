@@ -270,3 +270,18 @@ def test_localRewrite_leaves_pasted_material_alone():
     assert result is not None
     assert result.optimizedPrompt.startswith("Rewrite this FAQ")
     assert "A: Please contact us within 30 days, and we would be happy to help." in result.optimizedPrompt
+
+
+#An opening wish about the reader is deleted with the greeting; one about something else, or one the prompt asks
+#for, stays
+@pytest.mark.parametrize("prompt, expected", [
+    ("Hi, hope your week is going well. Write a haiku about rain.", "Write a haiku about rain."),
+    ("Hope your day is going great! Write a haiku about rain.", "Write a haiku about rain."),
+    ("Hey there, I hope all is well. Write a haiku about rain.", "Write a haiku about rain."),
+    ("Hello! Hope this finds you well. Write a haiku about rain.", "Write a haiku about rain."),
+    ("I hope you're having a great weekend. Write a haiku about rain.", "Write a haiku about rain."),
+    ("I hope my essay is going well. Write a haiku about rain.", "I hope my essay is going well. Write a haiku about rain."),
+    ("Write a toast that says I hope your week is going well.", "Write a toast that says I hope your week is going well."),
+])
+def test_deleteFiller_removes_opening_wishes(prompt, expected):
+    assert deleteFiller(prompt)[0] == expected

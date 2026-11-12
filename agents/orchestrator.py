@@ -7,8 +7,7 @@ from anthropic import APIError
 
 from agents.auditor import (auditPrompt, runRuleCheck, AuditResult, MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE,
                             MIN_REMOVABLE_FOR_SHARE)
-from agents.optimizer import (optimizePrompt, findRewriteProblems, rewriteResult, OptimizationResult,
-                              RejectedAttempt, Answer, Rewrite)
+from agents.optimizer import optimizePrompt, rewriteResult, OptimizationResult, Answer, Rewrite
 from agents.validator import validatePrompt, ValidationResult, ValidatorReplyError
 from agents.locks import extractLocks, shorten
 from agents.local_rewrite import localRewrite, isFillerOnlyEdit
@@ -23,11 +22,6 @@ from agents.tracing import traceable, withoutInputs, addMetadata
 
 logger = logging.getLogger(__name__)
 
-#The Optimizer fixes local-check failures, too small a saving and Validator rejections inside its own tool
-#loop (SubmissionValidator, up to optimizer.MAX_VALIDATIONS), so a real run makes one attempt. A retry here
-#only happens when the Optimizer returns a rewrite it didn't validate; each costs up to MAX_TOOL_TURNS
-#Optimizer calls plus a Validator call while the user waits
-MAX_OPTIMIZATION_ATTEMPTS = 2
 #Lock kinds listed for the Optimizer up front. Code, URLs and steps are left out: the system prompt
 #already says to copy them exactly, and repeating a long code block would cost more than it saves
 PRESERVE_LOCK_KINDS = ("constraint", "number")
@@ -83,19 +77,6 @@ class OrchestrationResult:
     #Set on a run made without the LLM (runPipeline's llm=False) when the full pipeline would call the Optimizer
     #for this prompt, so the extension can offer "Optimize further". False whenever there's nothing more to do
     canOptimizeFurther: bool = False
-
-#What one Optimizer attempt, inside runPipeline's retry loop, decided to do next. Internal to runPipeline;
-#not part of the pipeline's public result
-@dataclass
-class AttemptOutcome:
-    #Set to return this result at once: the Optimizer's own submit_rewrite loop already validated the
-    #rewrite (true for every real run, since it always validates what it submits before returning), or it
-    #chose ask_user or use_local_rewrite. None means the attempt settled nothing on its own
-    result: OrchestrationResult | None = None
-    #True to let the loop call the Optimizer again (a rewrite the safety-net checks below rejected).
-    #False stops the loop: no savings, or an API failure (recorded on runPipeline's own error variable,
-    #not here, since every caller of tryOptimizationAttempt already has that variable in scope)
-    retry: bool = False
 
 """
 * @brief Lists what a rewrite of this prompt must keep, for the Optimizer's message.
@@ -218,25 +199,25 @@ def localSavesEnough(localResult: OptimizationResult) -> bool:
 * @brief Validates the Optimizer's submissions during its tool loop (passed to optimizePrompt as validate).
 * @post
 * 1. Each draft is saved through the hooks as an optimization, then its validation, in that order, so the
-*    backend links every verdict to the rewrite it judged, the same as a validated attempt outside the loop.
+*    backend links every verdict to the rewrite it judged.
 * 2. A filler-only edit passes without a Validator call (fillerOnlyValidation), and so does one whose edits only
-*    deleted words the rewrite still says (rewrite.coveredDeletions, while SKIP_REVIEW_FOR_COVERED_DELETIONS).
-*    Anything else goes to the Validator with the prompt type's pass score and rules.
-* 3. Every validation is added to attempts; a failed one also to rejectedAttempts, a passed one to accepted
-*    (by rewrite text), so the orchestrator uses that verdict instead of validating the rewrite again.
+*    deleted words the rewrite still says (rewrite.coveredDeletions, while SKIP_REVIEW_FOR_COVERED_DELETIONS),
+*    unless the local checks left warnings on it (optimizer.REVIEWABLE_PROBLEMS). Anything else goes to the
+*    Validator with the prompt type's pass score and rules.
+* 3. Every validation is added to attempts, and a passed one to accepted (by rewrite text): runPipeline returns
+*    a rewrite only if it's there. A failed one goes back to the Optimizer as the refusal, in the same conversation.
 * 4. A failed Validator call (or an unusable reply, ValidatorReplyError) sets apiFailed and is raised, so the
 *    run's error says the Validator failed.
 """
 class SubmissionValidator:
     def __init__(self, clarified: str, target: str, passScore: int, typeRules: str, hook: OrchestrationHooks,
-                 attempts: list[ValidationResult], rejectedAttempts: list[RejectedAttempt]):
+                 attempts: list[ValidationResult]):
         self.clarified = clarified
         self.target = target
         self.passScore = passScore
         self.typeRules = typeRules
         self.hook = hook
         self.attempts = attempts
-        self.rejectedAttempts = rejectedAttempts
         self.accepted: dict[str, ValidationResult] = {}
         self.apiFailed = False
 
@@ -245,9 +226,10 @@ class SubmissionValidator:
         draft = rewriteResult(self.clarified, rewrite, self.target)
         self.hook.saveOptimization(draft)
         self.hook.updateStage("validating")
-        if isFillerOnlyEdit(self.clarified, draft.optimizedPrompt):
+        #A rewrite the local checks had doubts about (rewrite.warnings) always gets the Validator
+        if not rewrite.warnings and isFillerOnlyEdit(self.clarified, draft.optimizedPrompt):
             validation = fillerOnlyValidation(self.clarified, draft.optimizedPrompt)
-        elif rewrite.coveredDeletions and SKIP_REVIEW_FOR_COVERED_DELETIONS:
+        elif not rewrite.warnings and rewrite.coveredDeletions and SKIP_REVIEW_FOR_COVERED_DELETIONS:
             validation = coveredDeletionValidation(self.clarified, draft.optimizedPrompt)
         else:
             try:
@@ -261,8 +243,6 @@ class SubmissionValidator:
         self.attempts.append(validation)
         if validation.passed:
             self.accepted[draft.optimizedPrompt] = validation
-        else:
-            self.rejectedAttempts.append(RejectedAttempt(draft.optimizedPrompt, validation.reasoning))
         self.hook.updateStage("optimizing")
         return validation
 
@@ -308,10 +288,9 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
     return acceptedResult(prompt, localResult, auditResult, attempts + [localValidation], vagueness, promptTypes, error)
 
 """
-* @brief Runs the full Auditor -> Optimizer -> Validator pipeline on a
-* single prompt then retrying the Optimizer with the rejected rewrite and the
-* Validator's reason if a rewrite fails validation, and falling back to the original
-* prompt if no rewrite passes within the retry budget.
+* @brief Runs the full pipeline on a single prompt: prompt types, the Auditor, the free local rewrite and,
+* when it's worth it, one Optimizer run that validates its own submissions, falling back to the free result
+* (or the original prompt) if no rewrite passes.
 
 * Token counts and savings are measured with the tokenizer of the target
 * LLM the user is prompting ("chatgpt" or "claude").
@@ -324,7 +303,8 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 * 0b. If the person answered clarifying questions (answers, from an earlier ask_user or the vagueness
 *    report), the answers are added to the prompt (clarifyPrompt) and the whole pipeline runs on that.
 *    The local checks compare rewrites against the prompt plus the answers alone (referencePrompt).
-* 1. The Auditor runs first.
+* 1. The Auditor runs first. Its estimated cost is at inputTokenRate (the person's USD per 1,000 tokens, from the
+*    extension's Settings) when given, so what's saved matches what they're shown, otherwise at config/prices.yaml's price.
 * 1b. If the local edits (local_rewrite.py: politeness and filler, word-for-word repeated sentences,
 *    wordy phrases) leave nothing for the rule checks to flag and save enough by the Auditor's filler bar
 *    (localSavesEnough: MIN_REMOVABLE_TOKENS, or MIN_REMOVABLE_FOR_SHARE at MIN_REMOVABLE_SHARE of the
@@ -345,11 +325,16 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 * 1e. With llm=False, the run stops where the Optimizer would be called: the local rewrite from 1b is
 *    returned if there is one, otherwise the prompt unchanged, with canOptimizeFurther set. No API call is
 *    made at all, so the person gets an answer at once and can ask for the full pass, which runs again with llm=True.
-* 2. the Optimizer produces a rewrite using the Auditor's
-*    issues, the type's rules and the list of what this prompt must keep (buildMustPreserve),
-*    plus, on retries, every earlier rewrite the Validator rejected along with its reason.
-*    It submits through a tool and revises after any refusal (see optimizer.py), and only
-*    returns a rewrite that passes the local checks below.
+* 2. The Optimizer is called once, with the Auditor's issues, the type's rules and the list of what this
+*    prompt must keep (buildMustPreserve). It submits edits through submit_rewrite, and each submission
+*    is checked inside its own tool loop (optimizer.py's findSubmissionProblems): the local checks
+*    (findRewriteProblems, against referencePrompt; a dropped rule or reworded task is left to the Validator
+*    instead, optimizer.REVIEWABLE_PROBLEMS), the minimum saving (MIN_TOKENS_SAVED and
+*    MIN_PERCENT_SAVED; with answers, only a longer rewrite is refused), then SubmissionValidator, which
+*    passes a filler-only edit or covered deletions without a Validator call and sends anything else to the
+*    Validator with the type's rules and pass score. A refusal goes back into the same conversation with
+*    every problem listed, so the Optimizer revises there (up to optimizer.MAX_TOOL_TURNS turns and
+*    MAX_VALIDATIONS reviews). There is no second Optimizer call from here.
 * 2b. The Optimizer may instead choose one of two other tools:
 *    - use_local_rewrite, offered when the local edits save enough but leave other
 *      issues. That rewrite is accepted with no Validator call. A local rewrite that saves less isn't
@@ -357,39 +342,24 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    - ask_user, offered when the vagueness report has questions and fewer than MAX_ANSWERED_QUESTIONS
 *      have been answered. No rewrite is made: the result has needsClarification set and the
 *      Optimizer's questions, for the extension to ask.
-* 3. In the one real call site (service/orchestrator.py), the Optimizer always validates what it submits
-*    itself (submit_rewrite runs findRewriteProblems and, unless the edit is filler-only, the Validator,
-*    before ever returning -- see optimizer.py's findSubmissionProblems), so a returned "rewrite" action
-*    is always already in submissionValidator.accepted and the loop below returns it at once. The
-*    findRewriteProblems / Validator check still run again here as a safety net for a caller that
-*    validates submissions some other way: if anything is broken, the attempt fails without a Validator
-*    call and those reasons are passed back to the Optimizer; otherwise the Validator checks the rewrite
-*    against the original prompt, with the type's rules and pass score, unless the rewrite only deleted
-*    politeness and filler (isFillerOnlyEdit), which passes without a Validator call.
-* 4. If it passes, that rewrite becomes the final prompt and the loop
-*    stops immediately NO wasted extra calls.
-* 5. If it fails, the Optimizer is retried (up to
-*    MAX_OPTIMIZATION_ATTEMPTS total attempts) with each rejected
-*    rewrite and the Validator's reasoning fed back in, so each retry
-*    sees exactly what it wrote and what that broke instead of
-*    repeating the same mistake.
-* 6. If a rewrite saves under MIN_TOKENS_SAVED tokens or MIN_PERCENT_SAVED of the prompt, the
-*    loop stops without validating or retrying it. With answers, any rewrite that changed the
-*    prompt and isn't longer goes on, since it works the answers in.
-* 7. If no attempt passes, the local rewrite offered in 2b is returned if there is one, otherwise the
-*    original prompt (with the answers, if any) unchanged. A rewrite the Validator rejected is never sent,
-*    even if it would have saved tokens. The same goes for a failed Optimizer or Validator API call
-*    (including a timeout): the loop stops, the error is recorded on the result's
-*    error field, and it is never fed back to the Optimizer (it says nothing about the rewrite).
-* 8. The original's vagueness report (vagueness.py) is attached to every result, including when
+* 3. A rewrite is returned only if SubmissionValidator accepted it. One the Optimizer returns changed but
+*    unvalidated breaks optimizePrompt's contract, so it's logged and not used.
+* 4. If no rewrite passes (the Optimizer submitted none, ran out of turns or reviews, or left the prompt
+*    unchanged), the local rewrite from 1b is returned if there is one, otherwise the original prompt (with
+*    the answers, if any) unchanged. A rewrite the Validator rejected is never sent, even if it would have
+*    saved tokens. The same goes for a failed Optimizer or Validator API call (including a timeout): the
+*    error is recorded on the result's error field, and it is never fed back to the Optimizer (it says
+*    nothing about the rewrite).
+* 5. The original's vagueness report (vagueness.py) is attached to every result, including when
 *    optimization is skipped, so the extension can ask its clarifying questions.
-* 9. An OrchestrationResult capturing every attempt, the audit findings,
+* 6. An OrchestrationResult capturing every attempt, the audit findings,
 *    the final token/cost savings (if any), and the Optimizer's list of
 *    changes for the accepted rewrite is returned.
 """
 @traceable(name="runPipeline", process_inputs=withoutInputs("hook"))
 def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHooks | None = None,
-                answers: list[Answer] | None = None, llm: bool = True) -> OrchestrationResult:
+                answers: list[Answer] | None = None, llm: bool = True,
+                inputTokenRate: float | None = None) -> OrchestrationResult:
 
     # we do this so if we want to run it without hooks, we can!
     hook = hook or OrchestrationHooks()
@@ -406,7 +376,7 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
     addMetadata(promptTypes=promptTypes)
 
     hook.updateStage("auditing")
-    auditResult = auditPrompt(clarified, target, skipChecks=profile.skipChecks)
+    auditResult = auditPrompt(clarified, target, skipChecks=profile.skipChecks, inputTokenRate=inputTokenRate)
     hook.saveAudit(auditResult)
 
     #Read from the answers too, so a gap they filled isn't suggested as a question again
@@ -466,147 +436,63 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
         return orchestrationResult
 
     attempts: list[ValidationResult] = []
-    rejectedAttempts: list[RejectedAttempt] = []
-    mustPreserve = buildMustPreserve(reference)
-    maxQuestions = max(MAX_ANSWERED_QUESTIONS - len(answers), 0)
     error = None
+    #Validates each submission inside the Optimizer's own tool loop, so a rejection goes back into the same
+    #conversation and the Optimizer revises there (up to optimizer.MAX_VALIDATIONS reviews, MAX_TOOL_TURNS turns)
     submissionValidator = SubmissionValidator(clarified, target, profile.passScore, profile.optimizerRules, hook,
-                                              attempts, rejectedAttempts)
+                                              attempts)
 
-    """
-    * @brief Runs one Optimizer call and judges what it returned. Closes over runPipeline's locals (and
-    * mutates its error, attempts and rejectedAttempts) instead of taking them as parameters, since it has
-    * no purpose outside the loop below.
-    * @post
-    * 1. outcome.result is set, and the loop below returns it at once, when the Optimizer's own
-    *    submit_rewrite already validated this rewrite (submissionValidator.accepted -- true for every
-    *    real run, since the orchestrator always passes a validate that runs before submit_rewrite can
-    *    return), or it chose ask_user or use_local_rewrite.
-    * 2. outcome.retry is True only to call the Optimizer again: a rewrite the safety-net checks below
-    *    reject (see runPipeline's docstring, point 3, for why a real run doesn't reach them), or one the
-    *    Validator rejected outside the Optimizer's own loop.
-    * 3. Otherwise outcome is empty, meaning stop: no savings (or, with answers, nothing worked in), or an
-    *    API failure, recorded on the enclosing error variable since AttemptOutcome has nowhere to put it.
-    """
-    def tryOptimizationAttempt() -> AttemptOutcome:
-        nonlocal error
-        try:
-            optimizationResult = optimizePrompt(clarified, auditResult.issues, target,
-                                                rejectedAttempts=list(rejectedAttempts),
-                                                mustPreserve=mustPreserve,
-                                                typeRules=profile.optimizerRules,
-                                                localResult=offeredLocal,
-                                                questions=vagueness.questions,
-                                                maxQuestions=maxQuestions,
-                                                answers=answers,
-                                                checkAgainst=reference if answers else None,
-                                                #Same bar as savesEnough below; with answers only a longer rewrite is refused
-                                                minTokensSaved=0 if answers else MIN_TOKENS_SAVED,
-                                                minPercentSaved=0.0 if answers else MIN_PERCENT_SAVED,
-                                                validate=submissionValidator,
-                                                onCall=hook.saveLLMCall)
-        except (APIError, ValidatorReplyError) as apiError:
-            agent = "Validator" if submissionValidator.apiFailed else "Optimizer"
-            error = f"{agent} call failed: {apiError}"
-            logger.warning("%s, returning the original prompt", error)
-            return AttemptOutcome()
+    hook.updateStage("optimizing")
+    try:
+        optimizationResult = optimizePrompt(clarified, auditResult.issues, target,
+                                            mustPreserve=buildMustPreserve(reference),
+                                            typeRules=profile.optimizerRules,
+                                            localResult=offeredLocal,
+                                            questions=vagueness.questions,
+                                            maxQuestions=max(MAX_ANSWERED_QUESTIONS - len(answers), 0),
+                                            answers=answers,
+                                            checkAgainst=reference if answers else None,
+                                            #The same bar as savesEnough; with answers only a longer rewrite is refused
+                                            minTokensSaved=0 if answers else MIN_TOKENS_SAVED,
+                                            minPercentSaved=0.0 if answers else MIN_PERCENT_SAVED,
+                                            validate=submissionValidator,
+                                            onCall=hook.saveLLMCall)
+    except (APIError, ValidatorReplyError) as apiError:
+        agent = "Validator" if submissionValidator.apiFailed else "Optimizer"
+        error = f"{agent} call failed: {apiError}"
+        logger.warning("%s, returning the original prompt", error)
+        optimizationResult = None
 
+    orchestrationResult = None
+    if optimizationResult is not None:
         #Validated during the Optimizer's loop: the draft and its verdict are already saved and in attempts
         if (optimizationResult.action == "rewrite"
                 and optimizationResult.optimizedPrompt in submissionValidator.accepted):
-            return AttemptOutcome(acceptedResult(prompt, optimizationResult, auditResult, attempts, vagueness,
-                                                 promptTypes))
-        hook.saveOptimization(optimizationResult)
-
-        #The Optimizer chose to ask: nothing is rewritten until the person answers
-        if optimizationResult.action == "ask_user":
-            result = unchangedResult(prompt, clarified, auditResult, vagueness, promptTypes, attempts)
-            result.needsClarification = True
-            result.questions = optimizationResult.questions
-            return AttemptOutcome(result)
-
-        #The Optimizer chose the local rewrite, which only deleted politeness and filler: no Validator call
-        if optimizationResult.action == "local":
-            return AttemptOutcome(acceptLocal(prompt, clarified, optimizationResult, auditResult, attempts,
-                                              vagueness, promptTypes, hook))
-
-        #A rewrite that saves little or nothing (unchanged or longer) isn't worth a Validator call or a retry.
-        #With answers, saving isn't the point: any rewrite that works them in without growing goes on
-        if answers:
-            if (optimizationResult.optimizedPrompt == clarified
-                    or optimizationResult.optimizedTokens > optimizationResult.originalTokens):
-                return AttemptOutcome()
-        elif not savesEnough(optimizationResult):
-            return AttemptOutcome()
-
-        hook.updateStage("validating")
-        #Free local check first: a rewrite that drops a code block, URL, rule, step, number, task or option
-        #is REJECTED without paying for a Validator call then exact reasons go back to the Optimizer.
-        #The Optimizer already runs this exact check, against this same reference text, before it submits
-        #(optimizer.py's findSubmissionProblems), so this never finds anything for a real run; it's a
-        #safety net for a caller that validates submissions some other way
-        brokenLocks = findRewriteProblems(reference, optimizationResult.optimizedPrompt)
-        if brokenLocks:
-            reason = "Dropped or changed required parts: " + "; ".join(brokenLocks)
-
-            brokenLockValidation = ValidationResult(
-                originalPrompt=clarified,
-                optimizedPrompt=optimizationResult.optimizedPrompt,
-                qualityScore=0,
-                passed=False,
-                reasoning=reason,
-                reactTrace="Failed the local lock check, Validator not called.",
-            )
-            attempts.append(brokenLockValidation)
-            rejectedAttempts.append(RejectedAttempt(optimizationResult.optimizedPrompt, reason))
-
-            hook.saveValidation(brokenLockValidation)
-            return AttemptOutcome(retry=True)
-
-        #A rewrite that only deleted politeness and filler can't have changed the request, so it skips the
-        #Validator. Anything else is validated: an unvalidated rewrite is never sent, so a failed call falls back
-        if isFillerOnlyEdit(clarified, optimizationResult.optimizedPrompt):
-            validationResult = fillerOnlyValidation(clarified, optimizationResult.optimizedPrompt)
+            orchestrationResult = acceptedResult(prompt, optimizationResult, auditResult, attempts, vagueness,
+                                                 promptTypes)
         else:
-            try:
-                validationResult = validatePrompt(clarified, optimizationResult.optimizedPrompt,
-                                                  passScore=profile.passScore,
-                                                  typeRules=profile.optimizerRules,
-                                                  onCall=hook.saveLLMCall)
-            except (APIError, ValidatorReplyError) as apiError:
-                error = f"Validator call failed: {apiError}"
-                logger.warning("%s, returning the original prompt", error)
-                return AttemptOutcome()
-        hook.saveValidation(validationResult)
+            hook.saveOptimization(optimizationResult)
+            #The Optimizer chose to ask: nothing is rewritten until the person answers
+            if optimizationResult.action == "ask_user":
+                orchestrationResult = unchangedResult(prompt, clarified, auditResult, vagueness, promptTypes, attempts)
+                orchestrationResult.needsClarification = True
+                orchestrationResult.questions = optimizationResult.questions
+            #The Optimizer chose the local rewrite, which can't change the request: no Validator call
+            elif optimizationResult.action == "local":
+                orchestrationResult = acceptLocal(prompt, clarified, optimizationResult, auditResult, attempts,
+                                                  vagueness, promptTypes, hook)
+            #A changed rewrite the Validator never passed is never sent. optimizePrompt only returns a changed one
+            #once validate accepts it, so this means a caller broke that contract
+            elif optimizationResult.optimizedPrompt != clarified:
+                logger.warning("The Optimizer returned a rewrite that wasn't validated, keeping the original")
 
-        attempts.append(validationResult)
-
-        if validationResult.passed:
-            return AttemptOutcome(acceptedResult(prompt, optimizationResult, auditResult, attempts, vagueness,
-                                                 promptTypes))
-
-        #Feed the rejected rewrite and the Validator's reasoning back in so the next
-        #attempt sees what it wrote and what that broke, instead of failing the same way again
-        rejectedAttempts.append(
-            RejectedAttempt(optimizationResult.optimizedPrompt, validationResult.reasoning)
-        )
-        return AttemptOutcome(retry=True)
-
-    for _ in range(MAX_OPTIMIZATION_ATTEMPTS):
-        hook.updateStage("optimizing")
-        outcome = tryOptimizationAttempt()
-        if outcome.result is not None:
-            hook.finishJob(outcome.result)
-            return outcome.result
-        if not outcome.retry:
-            break
-    #No LLM rewrite passed within the retry amount (or an API call failed) SO fail gets closed:
-    #the local rewrite still saves tokens without changing the request, otherwise the prompt goes back as is
-    if localResult:
+    #No LLM rewrite passed (or an API call failed), so it fails closed: the local rewrite still saves tokens without
+    #changing the request, otherwise the prompt goes back as is
+    if orchestrationResult is None and localResult:
         hook.saveOptimization(localResult)
         orchestrationResult = acceptLocal(prompt, clarified, localResult, auditResult, attempts, vagueness,
                                           promptTypes, hook, error)
-    else:
+    elif orchestrationResult is None:
         orchestrationResult = unchangedResult(prompt, clarified, auditResult, vagueness, promptTypes, attempts, error)
     hook.finishJob(orchestrationResult)
     return orchestrationResult

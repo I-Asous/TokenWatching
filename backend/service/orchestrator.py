@@ -42,6 +42,8 @@ class RunOrchestrator(OrchestrationHooks):
     answers: list[Answer] = field(default_factory=list)
     # false runs only the free local cleanup; true runs the Optimizer and Validator too
     llm: bool = False
+    # USD per 1,000 tokens the person set for this target, or None to use config/prices.yaml
+    input_token_rate: float | None = None
     # optional: called with each new stage (ex. to tell the user over a websocket)
     on_stage: Callable[[str], None] | None = None
     db: Client = field(default_factory=get_supabase, init=False)
@@ -92,7 +94,8 @@ class RunOrchestrator(OrchestrationHooks):
         self.run_id = savedRun[0]["run_id"]
 
         try:
-            return runPipeline(self.prompt, self.target, hook=self, answers=self.answers, llm=self.llm)
+            return runPipeline(self.prompt, self.target, hook=self, answers=self.answers, llm=self.llm,
+                               inputTokenRate=self.input_token_rate)
         except Exception as e:
             update_orchestration(self.db, self.run_id, OrchestrationUpdate(
                 status="failed",

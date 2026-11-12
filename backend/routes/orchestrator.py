@@ -30,7 +30,7 @@ FIRST_MESSAGE_TIMEOUT = 10
 def orchestrator(body: OrchestrationRequest, user_id: Annotated[str, Depends(current_user)]):
     try:
         return RunOrchestrator(user_id=user_id, prompt=body.prompt, target=body.target, context=body.context,
-                               llm=body.optimizeFurther).execute()
+                               llm=body.optimizeFurther, input_token_rate=body.inputTokenRate).execute()
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=f"orchestrator: {e}") from e
 
@@ -60,7 +60,8 @@ async def orchestrator_ws(websocket: WebSocket):
         from_thread.run(websocket.send_json, {"stage": stage})
 
     run = RunOrchestrator(user_id=user_id, prompt=body.prompt, target=body.target,
-                          context=body.context, llm=body.optimizeFurther, on_stage=send_stage)
+                          context=body.context, llm=body.optimizeFurther, on_stage=send_stage,
+                          input_token_rate=body.inputTokenRate)
     try:
         result = await to_thread.run_sync(run.execute)
         reply = {"stage": "done", "result": jsonable_encoder(result)}

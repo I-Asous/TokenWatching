@@ -83,7 +83,7 @@ Every prompt is sorted into one or more types (`agents/prompt_types.py`): inject
 
 ### The Local Checks
 
-Free, local checks that every Optimizer submission must pass before it can reach the Validator. The exact reasons (e.g. `constraint dropped: "Always use parameterized queries..."`) go back to the Optimizer.
+Free, local checks that every Optimizer submission goes through before it can reach the Validator. Most problems refuse the submission without a Validator call, and the exact reasons (e.g. `number dropped or changed: "150"`) go back to the Optimizer. Four kinds that often fire on rewrites that lost nothing (a dropped rule, a changed task, what the task acts on, a dropped question) don't refuse: the rewrite goes to the Validator with them as warnings, even if it only deleted filler, and the Validator decides. Without a Validator they refuse too.
 
 - **Locks** (`agents/locks.py`): code blocks, inline code, URLs, quoted text, pasted material, numbers, rules (sentences with *must*, *never*, *always*, *do not*...) and numbered steps. A rule may be shortened (the explanation after "to prevent" or "because" can go), but negative rules must stay negative.
 - **Tasks** (`agents/intent.py`): each thing the prompt asks for, and what it acts on.
@@ -110,7 +110,8 @@ The extension's default response (`agents/local_rewrite.py`). It deletes the gre
 - **Claude:** counted with Anthropic's free `count_tokens` endpoint, falling back to a local estimate (the `o200k_base` count times 1.48, measured with `scripts/calibrate_claude_tokens.py`) if that call fails.
 - **Decisions use the local count for both targets.** Every threshold (the rule checks, severity, which prompts reach the Optimizer) was tuned on `o200k_base`, so a Claude prompt is judged exactly like the same ChatGPT prompt. The target's own count is what the person is shown.
 - **What a prompt costs** is shown in the popup at the input price the person sets in Settings.
-- **What the pipeline costs** is recorded per Claude call, priced from `config/prices.yaml` (`agents/llm_calls.py`). The Auditor's `estimatedCost` is still a flat $3 per million tokens placeholder.
+- **What the pipeline costs** is recorded per Claude call, priced from `config/prices.yaml` (`agents/llm_calls.py`).
+- **The audit's saved cost** (`estimatedCost`) is at the person's own rate, which the extension sends with each request (`inputTokenRate`), so it matches what the popup shows. Without one it's priced at `prices.yaml`'s `saved_token_model`, the same price the eval values saved tokens at.
 
 ### The Orchestrator
 
@@ -129,7 +130,7 @@ The pipeline is measured on `evals/prompts.jsonl`: 1,000 labeled English prompts
   | --- | --- | --- | --- |
   | Lock check alone (local) | 79% | 17% | free |
   | Validator alone (Haiku 5.5) | 88% | 3% | $0.04 |
-  | The pipeline's gate (local checks, then the Validator) | 97% | 20% | $0.01 |
+  | The pipeline's gate (local checks, then the Validator; replayed with the current split) | 96% | 5% | $0.02 |
   | Independent judge (Opus 5.5, evals only) | 99% | 1% | $2.08 |
   | NLI cross-encoder (local, evals only) | 98% | 40% | free |
   | Embedding similarity (local, evals only) | 55% | 28% | free |

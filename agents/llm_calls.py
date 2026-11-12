@@ -61,6 +61,23 @@ def loadPrices(path: Path = PRICES_FILE) -> dict[str, dict[str, float]]:
         logger.warning("Couldn't load prices from %s, LLM call costs won't be recorded: %s", path, error)
         return {}
 
+"""
+* @brief The USD price of one prompt token, for what a prompt costs to send when the person hasn't set their own rate.
+* @post
+* 1. It's the input price of config/prices.yaml's saved_token_model, which stands in for the model the person is
+*    prompting. The eval (scripts/eval_baseline.py) values a saved token at the same price, so a prompt's cost and
+*    the value of the tokens cut from it agree.
+* 2. Read once per process. A missing or broken file returns None (logged), and the caller decides what to show.
+"""
+@lru_cache(maxsize=1)
+def promptTokenPrice(path: Path = PRICES_FILE) -> float | None:
+    try:
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return config["models"][config["saved_token_model"]]["input"] / 1_000_000
+    except (OSError, yaml.YAMLError, KeyError, TypeError) as error:
+        logger.warning("Couldn't load the prompt token price from %s: %s", path, error)
+        return None
+
 def elapsedMs(started: float) -> int:
     return round((time.monotonic() - started) * 1000)
 

@@ -576,6 +576,26 @@ def test_local_problems_are_refused_before_validating(fakeClient):
     optimizer.optimizePrompt(original, validate=validate)
     assert validate.rewrites == ["Write a bio for our CEO in under 300 words."]
 
+#A dropped rule (REVIEWABLE_PROBLEMS) is left to the Validator when there is one, with the problem as a warning, and
+#refused locally when there isn't. A changed number is refused either way, without a Validator call
+def test_reviewable_problems_go_to_the_validator():
+    prompt = "Write SQL for the user table. Always use parameterized queries to prevent SQL injection."
+    validate = FakeValidate(True)
+    dropped = Rewrite("Write SQL for the user table.")
+    assert optimizer.findSubmissionProblems(dropped, prompt, optimizer.ToolContext(validate=validate)) is None
+    assert validate.rewrites == ["Write SQL for the user table."]
+    assert len(dropped.warnings) == 1 and dropped.warnings[0].startswith("constraint dropped")
+
+    refusal = optimizer.findSubmissionProblems(Rewrite("Write SQL for the user table."), prompt, optimizer.ToolContext())
+    assert refusal.startswith("Refused") and "constraint dropped" in refusal
+
+    numbers = "Write a bio in under 300 words. Always use parameterized queries."
+    validate = FakeValidate(True)
+    changed = Rewrite("Write a bio in under 200 words. Always use parameterized queries.")
+    refusal = optimizer.findSubmissionProblems(changed, numbers, optimizer.ToolContext(validate=validate))
+    assert refusal.startswith("Refused") and '"300"' in refusal
+    assert validate.rewrites == []
+
 #Once every validation has failed, the run stops without spending the remaining turns
 def test_loop_stops_when_validations_run_out(fakeClient):
     validate = FakeValidate(False)

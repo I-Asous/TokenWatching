@@ -23,8 +23,8 @@ class FakeRun:  # pylint: disable=too-few-public-methods
     runs = []
     fail = False
 
-    def __init__(self, user_id, prompt, target, context, llm, on_stage):
-        self.user_id, self.llm, self.on_stage = user_id, llm, on_stage
+    def __init__(self, user_id, prompt, target, context, llm, on_stage, input_token_rate=None):  # pylint: disable=too-many-arguments
+        self.user_id, self.llm, self.on_stage, self.input_token_rate = user_id, llm, on_stage, input_token_rate
         FakeRun.runs.append(self)
 
     def execute(self):
@@ -111,3 +111,13 @@ def test_silent_connection_times_out(client, fake_run, monkeypatch):
             ws.receive_json()
     assert closed.value.code == 1008
     assert not fake_run.runs
+
+
+# the person's rate from the extension's Settings reaches the run, so the cost it saves is the one they were shown
+@pytest.mark.parametrize("extra,rate", [({}, None), ({"inputTokenRate": 0.002}, 0.002)])
+def test_input_token_rate_is_forwarded(client, fake_run, extra, rate):
+    with client.websocket_connect(URL, headers=ORIGIN) as ws:
+        ws.send_json({"token": make_token(), **PROMPT, **extra})
+        while ws.receive_json()["stage"] != "done":
+            pass
+    assert [run.input_token_rate for run in fake_run.runs] == [rate]

@@ -121,6 +121,9 @@ class Rewrite:
     #Every edit deleted words the rewrite still says (edits.deletionsAreCovered), so the orchestrator may skip
     #the Validator for it
     coveredDeletions: bool = False
+    #Local-check problems left for the Validator to judge (REVIEWABLE_PROBLEMS), set by findSubmissionProblems. A
+    #rewrite with any always goes to the Validator, even a filler-only one
+    warnings: list[str] = field(default_factory=list)
 
 #Heads the numbered prompt at the end of the message
 PROMPT_HEADER = "PROMPT TO OPTIMIZE (numbered sentences for your edits):"
@@ -423,11 +426,23 @@ def findRewriteProblems(original: str, rewrite: str) -> list[str]:
             + findDroppedOptions(original, rewrite)
             + findDroppedStyle(original, rewrite))
 
+#Local-check problems that often fire on rewrites that lost nothing: a rule shortened past what checkConstraint
+#allows, a task reworded with a verb or object the parser doesn't match. In calibration-large-nli they were 25 of the
+#29 problems found on known-good rewrites, so refusing on them rejected 17% of good rewrites (each one an extra
+#Optimizer turn). When there's a Validator, they don't refuse a submission: it goes to the Validator, which caught
+#every dropped constraint in that run. Splitting them off this way took the gate's false rejections from 20% to
+#4.7%, for 96.6% -> 95.9% of bad rewrites caught. Numbers, code, URLs, quoted or pasted text, steps, flipped rules,
+#options and style still refuse on their own. Without a Validator, these refuse too, so nothing goes unchecked
+REVIEWABLE_PROBLEMS = ("constraint dropped:", "task dropped or changed:",
+                       "what the task acts on was dropped or changed:",
+                       "question dropped or turned into a different task:")
+
 """
 * @brief Lists why a changed submission can't be accepted yet, cheapest check first.
 * @post
-* 1. findRewriteProblems runs first (against context.checkAgainst when set). Any problem is returned
-*    without measuring or validating.
+* 1. findRewriteProblems runs first (against context.checkAgainst when set). Any problem is returned without
+*    measuring or validating, except, when context.validate is set, the ones in REVIEWABLE_PROBLEMS: those are put
+*    on rewrite.warnings, so the Validator judges them instead.
 * 2. With context.minTokensSaved set, a rewrite saving fewer tokens or a smaller share of the prompt than
 *    the minimum is refused, with the measured saving, before any Validator call.
 * 3. With context.validate set, the rewrite is validated, at most MAX_VALIDATIONS times per run. A failed
@@ -436,6 +451,9 @@ def findRewriteProblems(original: str, rewrite: str) -> list[str]:
 """
 def findSubmissionProblems(rewrite: Rewrite, prompt: str, context: ToolContext) -> str | None:
     problems = findRewriteProblems(context.checkAgainst or prompt, rewrite.optimizedPrompt)
+    rewrite.warnings = [problem for problem in problems
+                        if context.validate and problem.startswith(REVIEWABLE_PROBLEMS)]
+    problems = [problem for problem in problems if problem not in rewrite.warnings]
     if problems:
         return "Refused. Fix these, then submit again:\n" + "\n".join(f"- {p}" for p in problems)
 
