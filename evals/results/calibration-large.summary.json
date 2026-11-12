@@ -12,6 +12,7 @@
   },
   "validatorModel": "claude-haiku-5-5",
   "judgeModel": "claude-opus-5-5",
+  "jevModel": "jev-latest",
   "lockCheckCatchRate": 0.791,
   "lockCheckCatchCI95": [
     0.718,
@@ -222,6 +223,70 @@
     "good:duplicates-intro-priya-tom",
     "good:hst-repeated-step"
   ],
+  "jevCatchRate": 0.98,
+  "jevCatchCI95": [
+    0.942,
+    0.993
+  ],
+  "jevFalseAlarmRate": 0.247,
+  "jevFalseAlarmCI95": [
+    0.185,
+    0.321
+  ],
+  "jevCatchByMutation": {
+    "add-requirement": 1.0,
+    "change-number": 1.0,
+    "drop-constraint": 1.0,
+    "drop-detail": 0.9,
+    "flip-negation": 1.0,
+    "make-required": 1.0
+  },
+  "jevErrors": 0,
+  "jevMissed": [
+    "drop-detail:hf-repeated-punctuation",
+    "drop-detail:hlg-backstory-rambling",
+    "drop-detail:hst-wordy-migration"
+  ],
+  "jevFalseAlarms": [
+    "good:duplicates-bash-jpeg",
+    "good:duplicates-binary-search-log",
+    "good:duplicates-chore-chart",
+    "good:duplicates-cohort-chart",
+    "good:duplicates-cookie-gdpr",
+    "good:duplicates-intro-priya-tom",
+    "good:duplicates-mrna",
+    "good:duplicates-newsletter-garden",
+    "good:duplicates-nuclear-args",
+    "good:duplicates-py-csv-dedupe",
+    "good:duplicates-py-dataclass",
+    "good:duplicates-py-deep-merge",
+    "good:duplicates-tagline-climbing",
+    "good:duplicates-teen-sleep-studies",
+    "good:duplicates-tides",
+    "good:filler-light-apa-gomez",
+    "good:filler-light-py-list-comp",
+    "good:filler-press-sunpack",
+    "good:filler-py-asyncio",
+    "good:filler-s3-photo-backup",
+    "good:filler-sql-parameters",
+    "good:filler-stats-house-prices",
+    "good:filler-value-prop-rent",
+    "good:hedging-greenhouse-100",
+    "good:hedging-rainbows",
+    "good:hedging-shorten-founded",
+    "good:hedging-test-backups",
+    "good:hedging-ts-convert",
+    "good:hlg-notes-polite",
+    "good:hlg-statement-polite",
+    "good:hm-translate-twice",
+    "good:ho-ben-maybe-polite",
+    "good:hs-key-length-repeat",
+    "good:hst-grandma-recipe",
+    "good:hst-repeated-step",
+    "good:hst-todo-sort-polite",
+    "good:qm-translate-question-polite"
+  ],
   "validatorCostUsd": 0.04148,
-  "judgeCostUsd": 2.075368
+  "judgeCostUsd": 2.075368,
+  "jevCostUsd": 0.008504
 }

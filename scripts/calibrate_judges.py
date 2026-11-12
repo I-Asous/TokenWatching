@@ -22,13 +22,15 @@ Each pair (original prompt, rewrite) is checked by:
   call), then the Validator. A submission whose edits only deleted words it still says also skips the Validator in
   the pipeline; that depends on the Optimizer's edit operations, so it isn't reproduced here
 - judge: the independent judge (scripts/judge.py)
+- jev: DeepEval's JevEval, fixed yes/no questions answered by TypeSafe's Jev model (scripts/jev_judge.py)
 
 For each, the summary reports its catch rate (share of known-bad rewrites it rejects) and false-alarm rate (share
 of known-good ones it rejects), with 95% intervals, the catch rate per mutation, and the ids it got wrong. Every
 key is top level, so two runs compare with scripts/eval_baseline.py --compare.
 
 Usage:
-python3 scripts/calibrate_judges.py [--per-kind 10] [--good 60] [--label calibration] [--skip-judge]
+python3 scripts/calibrate_judges.py [--per-kind 10] [--good 60] [--label calibration] [--skip-judge] [--skip-jev]
+python3 scripts/calibrate_judges.py --add-jev calibration   # run only Jev on a saved run's pairs, then re-summarize
 python3 scripts/calibrate_judges.py --dry-run       # print the pairs it would check, no API calls
 python3 scripts/calibrate_judges.py --summarize calibration
 """
@@ -57,11 +59,14 @@ from agents.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
 from agents.validator import VALIDATOR_MODEL, ValidatorReplyError, validatePrompt  # noqa: E402
 from scripts import build_eval_set  # noqa: E402
 from scripts.eval_baseline import RESULTS_DIR, printSummary, rate, usd, wilsonInterval  # noqa: E402
+from scripts.jev_judge import JEV_DEFAULT_MODEL, JevError, jevRewrite, makeModel as makeJevModel  # noqa: E402
 from scripts.judge import JUDGE_MODEL, JudgeReplyError, judgeRewrite, makeClient as makeJudgeClient  # noqa: E402
 
 DEFAULT_SEED = 7
 WORKERS = 8
-EVALUATORS = ("lockCheck", "validator", "gate", "judge")
+EVALUATORS = ("lockCheck", "validator", "gate", "judge", "jev")
+#Evaluators a run can skip: a pair without their entry was never sent to them, which isn't an error
+SKIPPABLE = ("judge", "jev")
 
 #Negations and what each becomes with the negation taken out. Bare "not" and "no" are left alone: "whether or not"
 #and "no more than" don't flip cleanly
@@ -269,14 +274,14 @@ def addLocalChecks(pair: dict):
 
 
 """
-* @brief Runs the Validator, as the pipeline calls it, and the judge on a pair.
+* @brief Runs the Validator, as the pipeline calls it, the judge and Jev on a pair.
 * @post
 * 1. The Validator gets the prompt type's pass score and rules (combineProfiles), the same as in runPipeline. It
 *    runs on every pair, even one the lock check already rejects, so it's measured on its own.
 * 2. pair["validator"] is {score, passed, reason, costUsd}, or {"error"}; pair["judge"] is the judge's verdict, or
-*    {"error"}, or missing with skipJudge.
+*    {"error"}, or missing with skipJudge; pair["jev"] likewise, missing without jevModel.
 """
-def addLLMChecks(pair: dict, skipJudge: bool, judgeClient=None):
+def addLLMChecks(pair: dict, skipJudge: bool, judgeClient=None, jevModel=None):
     profile = combineProfiles(pair["promptTypes"])
     calls: list[LLMCall] = []
     try:
@@ -286,12 +291,22 @@ def addLLMChecks(pair: dict, skipJudge: bool, judgeClient=None):
                              "reason": validation.reasoning, "costUsd": sum(call.cost or 0 for call in calls)}
     except (APIError, ValidatorReplyError) as error:
         pair["validator"] = {"error": f"{type(error).__name__}: {error}"}
+    if jevModel is not None:
+        addJevCheck(pair, jevModel)
     if skipJudge:
         return
     try:
         pair["judge"] = judgeRewrite(pair["prompt"], pair["rewrite"], judgeClient).asRecord()
     except (APIError, JudgeReplyError) as error:
         pair["judge"] = {"model": JUDGE_MODEL, "error": f"{type(error).__name__}: {error}"}
+
+
+#pair["jev"] is Jev's verdict on the pair, or {"error"} when it couldn't answer
+def addJevCheck(pair: dict, jevModel):
+    try:
+        pair["jev"] = jevRewrite(pair["prompt"], pair["rewrite"], jevModel).asRecord()
+    except JevError as error:
+        pair["jev"] = {"model": getattr(jevModel, "name", JEV_DEFAULT_MODEL), "error": str(error)}
 
 
 """
@@ -334,6 +349,7 @@ def summarize(pairs: list[dict]) -> dict:
         "badPairsByMutation": dict(sorted(Counter(pair["mutation"] for pair in bad).items())),
         "validatorModel": VALIDATOR_MODEL,
         "judgeModel": next((pair["judge"]["model"] for pair in pairs if pair.get("judge")), None),
+        "jevModel": next((pair["jev"]["model"] for pair in pairs if pair.get("jev")), None),
     }
     for evaluator in EVALUATORS:
         verdicts = {pair["id"]: rejected(pair, evaluator) for pair in pairs}
@@ -351,15 +367,25 @@ def summarize(pairs: list[dict]) -> dict:
             f"{evaluator}FalseAlarmCI95": wilsonInterval(alarms, len(judgedGood)),
             f"{evaluator}CatchByMutation": {kind: rate(sum(values), len(values))
                                             for kind, values in sorted(byMutation.items())},
-            #A skipped judge isn't an error: without a "judge" entry the pair was never sent to it
-            f"{evaluator}Errors": sum(verdicts[pair["id"]] is None and (evaluator != "judge" or "judge" in pair)
+            #A skipped judge or Jev isn't an error: without its entry the pair was never sent to it
+            f"{evaluator}Errors": sum(verdicts[pair["id"]] is None and (evaluator not in SKIPPABLE or evaluator in pair)
                                       for pair in pairs),
             f"{evaluator}Missed": sorted(pair["id"] for pair in judgedBad if not verdicts[pair["id"]]),
             f"{evaluator}FalseAlarms": sorted(pair["id"] for pair in judgedGood if verdicts[pair["id"]]),
         })
     summary["validatorCostUsd"] = usd(sum((pair.get("validator") or {}).get("costUsd") or 0 for pair in pairs))
     summary["judgeCostUsd"] = usd(sum((pair.get("judge") or {}).get("costUsd") or 0 for pair in pairs))
+    summary["jevCostUsd"] = usd(sum((pair.get("jev") or {}).get("costUsd") or 0 for pair in pairs))
     return summary
+
+
+def loadRecords(recordsPath: Path) -> list[dict]:
+    return [json.loads(line) for line in recordsPath.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def writeRecords(pairs: list[dict], recordsPath: Path):
+    recordsPath.write_text("".join(json.dumps(pair, ensure_ascii=False) + "\n" for pair in pairs), encoding="utf-8")
+    print(f"Records: {recordsPath.relative_to(REPO)}")
 
 
 def writeSummary(pairs: list[dict], summaryPath: Path) -> dict:
@@ -369,6 +395,14 @@ def writeSummary(pairs: list[dict], summaryPath: Path) -> dict:
     printSummary(summary)
     print(f"\nSummary: {summaryPath.relative_to(REPO)}")
     return summary
+
+
+#A missing key or SDK is a setup problem, not a result: say how to fix it instead of a traceback
+def jevModelOrExit():
+    try:
+        return makeJevModel()
+    except JevError as error:
+        sys.exit(f"{error}\nSet TYPESAFE_API_KEY in .env, or pass --skip-jev.")
 
 
 def main():
@@ -381,15 +415,28 @@ def main():
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="picks the pairs and mutations")
     parser.add_argument("--skip-judge", action="store_true",
                         help="check with the lock check and Validator only (no judge calls)")
+    parser.add_argument("--skip-jev", action="store_true", help="don't check with Jev (needs TYPESAFE_API_KEY)")
     parser.add_argument("--dry-run", action="store_true", help="print the pairs and local checks, no API calls")
     parser.add_argument("--summarize", metavar="LABEL", help="rewrite LABEL's summary from its saved records")
+    parser.add_argument("--add-jev", metavar="LABEL",
+                        help="run Jev on LABEL's saved pairs (replacing any Jev verdicts), then rewrite its records "
+                             "and summary; no Validator or judge calls")
     args = parser.parse_args()
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     if args.summarize:
-        recordsPath = RESULTS_DIR / f"{args.summarize}.jsonl"
-        pairs = [json.loads(line) for line in recordsPath.read_text(encoding="utf-8").splitlines() if line.strip()]
+        pairs = loadRecords(RESULTS_DIR / f"{args.summarize}.jsonl")
         writeSummary(pairs, RESULTS_DIR / f"{args.summarize}.summary.json")
+        return
+    if args.add_jev:
+        recordsPath = RESULTS_DIR / f"{args.add_jev}.jsonl"
+        pairs = loadRecords(recordsPath)
+        jevModel = jevModelOrExit()
+        print(f"Checking {len(pairs)} saved pairs with Jev ({jevModel.get_model_name()})...")
+        with ThreadPoolExecutor(WORKERS) as pool:
+            list(pool.map(lambda pair: addJevCheck(pair, jevModel), pairs))
+        writeRecords(pairs, recordsPath)
+        writeSummary(pairs, RESULTS_DIR / f"{args.add_jev}.summary.json")
         return
 
     pairs = buildPairs(loadBases(), args.per_kind, args.good, args.seed)
@@ -405,15 +452,16 @@ def main():
         print(f"{len(pairs)} pairs: {dict(Counter(pair['mutation'] or 'good' for pair in pairs))}")
         return
 
+    #Built before any call goes out, so a missing key or SDK stops the run instead of failing every pair
+    jevModel = None if args.skip_jev else jevModelOrExit()
     print(f"Checking {len(pairs)} pairs with the Validator ({VALIDATOR_MODEL})"
-          + ("" if args.skip_judge else f" and the judge ({JUDGE_MODEL})") + "...")
+          + ("" if args.skip_judge else f", the judge ({JUDGE_MODEL})")
+          + ("" if jevModel is None else f", Jev ({jevModel.get_model_name()})") + "...")
     judgeClient = None if args.skip_judge else makeJudgeClient()
     with ThreadPoolExecutor(WORKERS) as pool:
-        list(pool.map(lambda pair: addLLMChecks(pair, args.skip_judge, judgeClient), pairs))
+        list(pool.map(lambda pair: addLLMChecks(pair, args.skip_judge, judgeClient, jevModel), pairs))
 
-    recordsPath = RESULTS_DIR / f"{args.label}.jsonl"
-    recordsPath.write_text("".join(json.dumps(pair, ensure_ascii=False) + "\n" for pair in pairs), encoding="utf-8")
-    print(f"Records: {recordsPath.relative_to(REPO)}")
+    writeRecords(pairs, RESULTS_DIR / f"{args.label}.jsonl")
     writeSummary(pairs, RESULTS_DIR / f"{args.label}.summary.json")
 
 
