@@ -138,7 +138,7 @@ def test_orchestrator_rejects_bad_token(client, db, monkeypatch):
 
 @pytest.mark.parametrize("body, llm", [
     pytest.param({}, False, id="default-quick"),
-    pytest.param({"optimizeFurther": True}, True, id="optimize-further"),
+    pytest.param({"optimizeFurther": True, "apiKey": "sk-ant-test-key"}, True, id="optimize-further"),
 ])
 def test_orchestrator_llm_pass_is_opt_in(client, monkeypatch, body, llm):
     # the Optimizer and Validator only run when the request asks for them ("Optimize further")
