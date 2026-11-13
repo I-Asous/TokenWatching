@@ -10,7 +10,7 @@ except ImportError:
     import httpx
 from anthropic import APIConnectionError
 from agents import optimizer, validator
-from agents.llm_calls import createMessage, loadPrices, tokenPrices
+from agents.llm_calls import createMessage, loadPrices, runApiKey, tokenPrices
 
 MODEL = "claude-haiku-5-5"
 
@@ -142,3 +142,22 @@ def test_optimizePrompt_reports_each_turn(monkeypatch):
 
     assert len(calls) == len(requests) == optimizer.MAX_TOOL_TURNS
     assert {call.agent for call in calls} == {"optimizer"}
+
+#With runApiKey set (the backend does it for one user's run) the request goes out on a copy of the client with
+#that key; without it, the client is used as is (evals, scripts, tests)
+def test_createMessage_uses_the_runs_api_key():
+    response = SimpleNamespace(stop_reason="end_turn", usage=usage())
+    serverClient, serverRequests = fakeClient(response)
+    userClient, userRequests = fakeClient(response)
+    keys = []
+    serverClient.with_options = lambda api_key: keys.append(api_key) or userClient
+
+    token = runApiKey.set("sk-ant-user")
+    try:
+        createMessage(serverClient, "optimizer", None, model=MODEL, max_tokens=10)
+    finally:
+        runApiKey.reset(token)
+    createMessage(serverClient, "optimizer", None, model=MODEL, max_tokens=10)
+
+    assert keys == ["sk-ant-user"]
+    assert len(userRequests) == 1 and len(serverRequests) == 1

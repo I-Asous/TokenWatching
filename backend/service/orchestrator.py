@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from supabase import Client
 
 from agents.hooks.orchestrator import OrchestrationHooks
+from agents.llm_calls import runApiKey
 from agents.orchestrator import OrchestrationResult, runPipeline
 from agents.optimizer import Answer
 from agents.validator import ValidationResult
@@ -49,6 +50,8 @@ class RunOrchestrator(OrchestrationHooks):
     input_token_rate: float | None = None
     # optional: called with each new stage (ex. to tell the user over a websocket)
     on_stage: Callable[[str], None] | None = None
+    # the user's Anthropic key for this run's Optimizer and Validator requests
+    api_key: str | None = None
     db: Client = field(default_factory=get_supabase, init=False)
     run_id: int | None = field(default=None, init=False)
     status: str = field(default="pending", init=False)
@@ -96,6 +99,7 @@ class RunOrchestrator(OrchestrationHooks):
         savedRun = create_orchestration(self.db, OrchestrationInsert(user_id=self.user_id, prompt_id=savedPrompt[0]["prompt_id"]))
         self.run_id = savedRun[0]["run_id"]
 
+        keyToken = runApiKey.set(self.api_key)
         try:
             return runPipeline(self.prompt, self.target, hook=self, answers=self.answers, llm=self.llm,
                                inputTokenRate=self.input_token_rate, attachments=self.attachmentNames())
@@ -105,6 +109,9 @@ class RunOrchestrator(OrchestrationHooks):
                 error_stage=self.status if self.status != "pending" else "other",
                 error_message=str(e)))
             raise RuntimeError(f"Orchestration error: {str(e)}") from e
+        finally:
+            # the key only applies to this run
+            runApiKey.reset(keyToken)
 
     # the names the pipeline is told about: the uploaded name the extension sent, or the stored file's name
     def attachmentNames(self) -> list[str]:

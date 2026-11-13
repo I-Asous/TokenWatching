@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from schema.context import ContextCreate
 
@@ -46,3 +46,11 @@ class OrchestrationRequest(BaseModel):
     # cost is the one they're shown. None (not set) prices it from config/prices.yaml instead
     inputTokenRate: float | None = Field(default=None, ge=0)
     context: list[ContextCreate] = []
+    # Anthropic key
+    apiKey: SecretStr | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def paid_pass_needs_api_key(self):
+        if self.optimizeFurther and not self.apiKey:
+            raise ValueError("Make it clearer needs your Anthropic API key")
+        return self

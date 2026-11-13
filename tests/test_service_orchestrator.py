@@ -5,7 +5,7 @@ conftest.py puts backend/ on the path.
 import pytest
 import repository.client
 from service import orchestrator as service
-from agents.llm_calls import LLMCall
+from agents.llm_calls import LLMCall, runApiKey
 from agents.optimizer import OptimizationResult
 from agents.validator import ValidationResult
 from schema.context import ContextCreate
@@ -86,3 +86,26 @@ def test_attachmentNames(run):
                       ContextCreate(type="file", file_link="user_me/2.txt"),
                       ContextCreate(type="file", file_link="user_me/3.md", metadata={"name": 7})]
     assert runner.attachmentNames() == ["app.py", "2.txt", "3.md"]
+
+#The user's key is in place while the pipeline runs and cleared afterwards, even when the run fails
+@pytest.mark.parametrize("fails", [False, True])
+def test_api_key_only_applies_during_the_run(run, monkeypatch, fails):
+    runner, _saved = run
+    runner.api_key = "sk-ant-user"
+    monkeypatch.setattr(service, "create_prompt", lambda db, row: [{"prompt_id": 1}])
+    monkeypatch.setattr(service, "create_orchestration", lambda db, row: [{"run_id": 7}])
+    monkeypatch.setattr(service, "update_orchestration", lambda *args: None)
+    seen = []
+    def pipeline(*args, **kwargs):
+        seen.append(runApiKey.get())
+        if fails:
+            raise ValueError("the run failed")
+    monkeypatch.setattr(service, "runPipeline", pipeline)
+
+    if fails:
+        with pytest.raises(RuntimeError):
+            runner.execute()
+    else:
+        runner.execute()
+    assert seen == ["sk-ant-user"]
+    assert runApiKey.get() is None
