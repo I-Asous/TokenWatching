@@ -20,11 +20,13 @@ PLEASE_START_RE = re.compile(r"please\b(?![-'])(?!\s+(?:is|means|was)\b),?", re.
 #Only with a comma: "How do you say please?" ends in the word it's asking about
 TRAILING_PLEASE_RE = re.compile(r",\s*please(?=[.!?:]*\s*$)", re.IGNORECASE)
 #Verbs that ask the model to do something. Verbs people use with a general "you" are left out: "Can you freeze
-#cooked rice?" and "Can you build muscle on a vegan diet?" are questions, and cutting "Can you" makes them commands
+#cooked rice?" and "Can you build muscle on a vegan diet?" are questions, and cutting "Can you" makes them commands.
+#"help me and" is part of the wrapper only right before such a verb ("help me and explain"), so in "help me and my
+#team write" nothing is cut
 REQUEST_VERBS = (r"write(?!\s+off\b)|draft|compose|rewrite|rephrase|proofread|summarize|summarise|translate|explain|"
                  r"describe|define|suggest|recommend|list|compare|review|brainstorm|outline|(?:tell|give|show|teach) (?:me|us)")
 REQUEST_WRAPPER_RE = re.compile(
-    r"(?:(?:could|can|would) you(?:\s+(?:please|kindly|possibly|maybe))*(?:\s+help me(?:\s+to)?|\s+be so kind as to)?"
+    r"(?:(?:could|can|would) you(?:\s+(?:please|kindly|possibly|maybe))*(?:\s+help me(?:\s+(?:to|and))?|\s+be so kind as to)?"
     r"|i (?:was|am) (?:just )?wondering if you could(?:\s+(?:please|maybe))*"
     r"|i(?:'d| would) (?:really |greatly )?(?:like|love) (?:it )?if you could(?:\s+please)?"
     r"|is it possible for you to|kindly)"

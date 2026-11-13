@@ -162,6 +162,24 @@ def test_localRewrite_cuts_a_little_filler(prompt, expected):
     assert result is not None
     assert result.optimizedPrompt == expected
 
+#"help me and" before a request verb is part of the wrapper, so it goes with it
+@pytest.mark.parametrize("prompt, expected", [
+    ("Please could you kindly help me and explain the difference between BFS and DFS",
+     "Explain the difference between BFS and DFS"),
+    ("Can you help me and write a cover letter for a junior developer role?",
+     "Write a cover letter for a junior developer role."),
+])
+def test_deleteFiller_removes_help_me_and_before_a_request_verb(prompt, expected):
+    assert deleteFiller(prompt)[0] == expected
+
+#"and" not followed by a request verb joins in other people or another task, so the wrapper stays
+@pytest.mark.parametrize("prompt", [
+    "Could you help me and my team write a project proposal?",
+    "Could you help me and then I'll explain the rest?",
+])
+def test_deleteFiller_keeps_help_me_and_without_a_request_verb(prompt):
+    assert deleteFiller(prompt)[0] == prompt
+
 #Thanks that are what the prompt asks for, or that sit inside a sentence, are kept
 @pytest.mark.parametrize("prompt", [
     "Write a reply to the invitation saying no, thanks.",
