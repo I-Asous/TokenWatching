@@ -8,6 +8,7 @@ from service import orchestrator as service
 from agents.llm_calls import LLMCall
 from agents.optimizer import OptimizationResult
 from agents.validator import ValidationResult
+from schema.context import ContextCreate
 
 VALIDATOR_CALL = LLMCall(agent="validator", model="claude-haiku-5-5", inputTokens=300, outputTokens=40,
                          cost=0.00005, latencyMs=900)
@@ -76,3 +77,12 @@ def test_failed_or_optimizer_calls_are_not_linked(run):
     assert [table for table, _ in saved] == ["llm_call", "optimized_prompt", "llm_call", "validation"]
     assert saved[2][1].error_message == "timeout" and saved[2][1].succeeded is False
     assert saved[3][1].llm_call_id is None
+
+
+#The pipeline is told each attached file's uploaded name, or the stored file's name when the extension sent none
+def test_attachmentNames(run):
+    runner, _ = run
+    runner.context = [ContextCreate(type="file", file_link="user_me/1.py", metadata={"name": " app.py "}),
+                      ContextCreate(type="file", file_link="user_me/2.txt"),
+                      ContextCreate(type="file", file_link="user_me/3.md", metadata={"name": 7})]
+    assert runner.attachmentNames() == ["app.py", "2.txt", "3.md"]

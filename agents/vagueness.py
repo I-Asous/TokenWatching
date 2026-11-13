@@ -371,8 +371,10 @@ def findOptionalMarkers(prompt: str) -> list[str]:
 *    without repeats, so the extension can ask instead of letting the Optimizer guess.
 * 4. level is "vague" from VAGUE_SCORE, "somewhat vague" from SOMEWHAT_VAGUE_SCORE, else "clear".
 * 5. Non-English prompts and a missing spaCy model give an empty report: the checks can't read them.
+* 6. With hasAttachments (the person attached files alongside the prompt), "fix this" / "the file" count as
+*    having material to point to, the same as pasted text, so neither is asked about.
 """
-def findVagueness(prompt: str) -> VaguenessReport:
+def findVagueness(prompt: str, hasAttachments: bool = False) -> VaguenessReport:
     nlp = loadNlp()
     prose = proseOf(prompt)
     #Tasks are read from the instructions alone: pasted text after "Proofread this:" would merge into their sentence
@@ -381,7 +383,7 @@ def findVagueness(prompt: str) -> VaguenessReport:
         return VaguenessReport()
 
     doc = nlp(prose)
-    attached = hasAttachedInput(prompt)
+    attached = hasAttachments or hasAttachedInput(prompt)
     optionalParts = findOptionalMarkers(prompt)
     signals = (findMissingSlots(prompt, intent, attached) + findEmptyReferences(doc, intent, attached)
                + findJudgementWords(doc) + findFuzzyAmounts(prose) + findAmbiguousWords(doc) + findOpenScope(prose, intent))

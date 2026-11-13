@@ -102,6 +102,13 @@ def test_buildUserMessage_with_issues():
     assert message.endswith(f"{HEADER}\n[1] Write a poem.")
 
 #Rejected rewrites are shown with their reasons, between the issues and the prompt
+#Attached files are named (never shown), so "this" isn't read as missing material; none, no section
+def test_buildUserMessage_lists_attachments():
+    context = optimizer.ToolContext(attachments=["report.pdf", "data.csv"])
+    message = optimizer.buildUserMessage("Summarize this.", [], context=context)
+    assert "- report.pdf\n- data.csv" in message
+    assert "attached" not in optimizer.buildUserMessage("Summarize this.", []).lower()
+
 def test_buildUserMessage_with_rejected_attempts():
     rejected = [RejectedAttempt("Write a story.", "Dropped the dragon.")]
     message = optimizer.buildUserMessage("Please write a dragon story.", ["Filler words"], rejected)

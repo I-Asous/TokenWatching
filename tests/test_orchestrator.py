@@ -364,6 +364,15 @@ def test_runPipeline_passes_must_preserve(fakeAgents):
     orchestrator.runPipeline(prompt)
 
     assert fake.preserveCalls == [['task: write "a 300-word bio"', "rule: Do not mention their age.", "number: 300"]]
+#Attached file names reach the Optimizer, and the vagueness report doesn't ask what "this" is
+def test_runPipeline_passes_attachments(fakeAgents):
+    prompt = "Hi! Please fix this. Thanks so much!"
+    fake = fakeAgents(issues=["filler"], rewrites=[(prompt, 0)], verdicts=[])
+    result = orchestrator.runPipeline(prompt, attachments=["app.py"])
+
+    assert fake.offers[0]["attachments"] == ["app.py"]
+    assert not any(signal.kind == "empty reference" for signal in result.vagueness.signals)
+
 #buildMustPreserve lists tasks first, then rules and numbers; code blocks and URLs are left to the system prompt
 def test_buildMustPreserve():
     prompt = ("Fix this function. Never change its name. It must run in under 2 seconds.\n"

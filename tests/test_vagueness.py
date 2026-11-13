@@ -69,6 +69,14 @@ def test_empty_references():
     assert not any(kind == "empty reference" for kind, _ in signals("Write my bio for the website."))
 
 #"Fix this." is one gap: the empty "this" already asks what to fix
+#A file attached alongside the prompt is what "fix this" / "my essay" points to, so neither is asked about
+def test_attached_files_fill_empty_references():
+    for prompt in ("Fix this.", "Proofread my essay."):
+        report = findVagueness(prompt, hasAttachments=True)
+        assert not any(signal.kind == "empty reference" for signal in report.signals)
+        assert not any(signal.phrase == "what to fix" for signal in report.signals)
+    assert any(signal.kind == "empty reference" for signal in findVagueness("Fix this.").signals)
+
 def test_fix_this_is_not_counted_twice():
     phrases = [phrase for _, phrase in signals("Fix this.")]
     assert "this" in phrases and "what to fix" not in phrases

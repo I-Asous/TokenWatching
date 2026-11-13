@@ -23,8 +23,9 @@ class FakeRun:  # pylint: disable=too-few-public-methods
     runs = []
     fail = False
 
-    def __init__(self, user_id, prompt, target, context, llm, on_stage, input_token_rate=None):  # pylint: disable=too-many-arguments
+    def __init__(self, user_id, prompt, target, context, llm, on_stage, input_token_rate=None, answers=None):  # pylint: disable=too-many-arguments
         self.user_id, self.llm, self.on_stage, self.input_token_rate = user_id, llm, on_stage, input_token_rate
+        self.answers = answers
         FakeRun.runs.append(self)
 
     def execute(self):
@@ -121,3 +122,14 @@ def test_input_token_rate_is_forwarded(client, fake_run, extra, rate):
         while ws.receive_json()["stage"] != "done":
             pass
     assert [run.input_token_rate for run in fake_run.runs] == [rate]
+
+
+# answers to clarifying questions reach the run, so the Optimizer can work them into the rewrite
+def test_answers_are_forwarded(client, fake_run):
+    answers = [{"question": "Who is it for?", "answer": "My team"}]
+    with client.websocket_connect(URL, headers=ORIGIN) as ws:
+        ws.send_json({"token": make_token(), **PROMPT, "answers": answers})
+        while ws.receive_json()["stage"] != "done":
+            pass
+    [run] = fake_run.runs
+    assert [(answer.question, answer.answer) for answer in run.answers] == [("Who is it for?", "My team")]

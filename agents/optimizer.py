@@ -81,6 +81,8 @@ class ToolContext:
     localRewrite: str | None = None #use_local_rewrite is available only when there is one
     maxQuestions: int = 0 #ask_user is available only above 0
     answered: list[str] = field(default_factory=list) #questions already answered, never asked again
+    #Names of files the person attached alongside the prompt. The Optimizer never sees their contents
+    attachments: list[str] = field(default_factory=list)
     target: str = DEFAULT_TARGET #tokenizer the saving is measured with
     #Least a changed submission must save; below either one it's refused so the model can cut more or mark it
     #unchanged. None skips the check. 0 refuses only a rewrite that's longer
@@ -335,6 +337,8 @@ In the examples below, each output is what you'd pass to submit_rewrite, and eac
 * 5. If ask_user is available (context.maxQuestions), the suggested questions are listed with
 *    how many may be asked and which were already answered.
 * 6. If use_local_rewrite is available, the local rewrite is shown in tags with what it saves.
+*    If the person attached files (context.attachments), their names are listed, so "this" or "the file"
+*    isn't read as missing material.
 * 7. If earlier rewrites were rejected, each one is shown in tags with
 *    the Validator's reason, so the LLM sees exactly what it broke.
 * 8. If the run has a minimum saving (tokensToSave above 0), the prompt's token count and the fewest
@@ -375,6 +379,13 @@ def buildUserMessage(prompt: str, issues: list[str], rejectedAttempts: list[Reje
         askSection = (f"The prompt looks vague. Suggested clarifying questions (ask_user, at most {context.maxQuestions}; "
                       f"only if the prompt is too vague to answer well):\n{questionsList}\n\n")
 
+    attachmentsSection = ""
+    if context.attachments:
+        attachmentsList = "\n".join(f"- {name}" for name in context.attachments)
+        attachmentsSection = ("The person attached these files to the prompt (you can't see them). \"This\", "
+                              "\"the file\" and the like refer to them, so the prompt isn't missing its material:\n"
+                              f"{attachmentsList}\n\n")
+
     localSection = ""
     if context.localRewrite:
         localSection = (f"Local rewrite (only politeness and filler deleted, saves {localSaved} tokens). "
@@ -404,6 +415,7 @@ def buildUserMessage(prompt: str, issues: list[str], rejectedAttempts: list[Reje
             f"{typeSection}"
             f"{preserveSection}"
             f"{answersSection}"
+            f"{attachmentsSection}"
             f"{askSection}"
             f"{localSection}"
             f"{rejectedSection}"
@@ -650,7 +662,7 @@ def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_
                    checkAgainst: str | None = None, minTokensSaved: int | None = None,
                    minPercentSaved: float = 0.0,
                    validate: Callable[[Rewrite], ValidationResult] | None = None,
-                   onCall: OnCall | None = None) -> OptimizationResult:
+                   onCall: OnCall | None = None, attachments: list[str] = None) -> OptimizationResult:
     issues = issues or []
     originalTokens = countTokens(prompt, target)
     answers = answers or []
@@ -659,7 +671,8 @@ def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_
                           maxQuestions=min(maxQuestions, MAX_ASKED_QUESTIONS) if questions else 0,
                           answered=[answer.question for answer in answers],
                           target=target, minTokensSaved=minTokensSaved, minPercentSaved=minPercentSaved,
-                          validate=validate, mustPreserve=mustPreserve or [])
+                          validate=validate, mustPreserve=mustPreserve or [],
+                          attachments=attachments or [])
 
     rewrite = callOptimizerLLM(prompt, issues, rejectedAttempts, mustPreserve, typeRules, answers, questions,
                                context, localResult.tokensSaved if localResult else 0, onCall)

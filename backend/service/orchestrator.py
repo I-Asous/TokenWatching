@@ -32,6 +32,9 @@ from agents.llm_calls import LLMCall
 from agents.optimizer import OptimizationResult
 from schema.validation import ValidationInsert
 
+# longest attachment name passed on to the pipeline (it goes in the Optimizer's message)
+MAX_ATTACHMENT_NAME = 255
+
 
 @dataclass
 class RunOrchestrator(OrchestrationHooks):
@@ -95,13 +98,23 @@ class RunOrchestrator(OrchestrationHooks):
 
         try:
             return runPipeline(self.prompt, self.target, hook=self, answers=self.answers, llm=self.llm,
-                               inputTokenRate=self.input_token_rate)
+                               inputTokenRate=self.input_token_rate, attachments=self.attachmentNames())
         except Exception as e:
             update_orchestration(self.db, self.run_id, OrchestrationUpdate(
                 status="failed",
                 error_stage=self.status if self.status != "pending" else "other",
                 error_message=str(e)))
             raise RuntimeError(f"Orchestration error: {str(e)}") from e
+
+    # the names the pipeline is told about: the uploaded name the extension sent, or the stored file's name
+    def attachmentNames(self) -> list[str]:
+        names = []
+        for item in self.context:
+            name = (item.metadata or {}).get("name")
+            if not isinstance(name, str) or not name.strip():
+                name = item.file_link.rsplit("/", 1)[-1]
+            names.append(name.strip()[:MAX_ATTACHMENT_NAME])
+        return names
 
     # allows something else (ex. orchestrator, agent) to update what stage they're currently at
     # this is done bc the other functions here (saveAudit, etc), don't necessarily mean they went

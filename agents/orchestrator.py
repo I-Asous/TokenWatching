@@ -351,7 +351,9 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    error is recorded on the result's error field, and it is never fed back to the Optimizer (it says
 *    nothing about the rewrite).
 * 5. The original's vagueness report (vagueness.py) is attached to every result, including when
-*    optimization is skipped, so the extension can ask its clarifying questions.
+*    optimization is skipped, so the extension can ask its clarifying questions. With attachments (names of
+*    files the person attached), "fix this" isn't flagged as missing material, and the Optimizer is told
+*    the files exist (it never sees their contents).
 * 6. An OrchestrationResult capturing every attempt, the audit findings,
 *    the final token/cost savings (if any), and the Optimizer's list of
 *    changes for the accepted rewrite is returned.
@@ -359,7 +361,8 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 @traceable(name="runPipeline", process_inputs=withoutInputs("hook"))
 def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHooks | None = None,
                 answers: list[Answer] | None = None, llm: bool = True,
-                inputTokenRate: float | None = None) -> OrchestrationResult:
+                inputTokenRate: float | None = None,
+                attachments: list[str] | None = None) -> OrchestrationResult:
 
     # we do this so if we want to run it without hooks, we can!
     hook = hook or OrchestrationHooks()
@@ -380,7 +383,8 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
     hook.saveAudit(auditResult)
 
     #Read from the answers too, so a gap they filled isn't suggested as a question again
-    vagueness = findVagueness(reference)
+    #Attached files are material "fix this" can point to, so they aren't asked about either
+    vagueness = findVagueness(reference, hasAttachments=bool(attachments))
 
     if not profile.optimize:
         orchestrationResult = unchangedResult(prompt, clarified, auditResult, vagueness, promptTypes)
@@ -456,7 +460,8 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
                                             minTokensSaved=0 if answers else MIN_TOKENS_SAVED,
                                             minPercentSaved=0.0 if answers else MIN_PERCENT_SAVED,
                                             validate=submissionValidator,
-                                            onCall=hook.saveLLMCall)
+                                            onCall=hook.saveLLMCall,
+                                            attachments=attachments)
     except (APIError, ValidatorReplyError) as apiError:
         agent = "Validator" if submissionValidator.apiFailed else "Optimizer"
         error = f"{agent} call failed: {apiError}"
