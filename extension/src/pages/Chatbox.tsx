@@ -7,6 +7,7 @@ import DetailsHeader from "../components/DetailsHeader";
 import { getPromptTarget, type CapturedPrompt, type PromptTarget } from "../promptCapture";
 import { autoApplyResult, prepareAutoApply, type PromptSource } from "../autoApply";
 import PromptCost from "../components/PromptCost";
+import { loadApiKey } from "../settings";
 
 type ChatTurn = {
   id: number;
@@ -54,6 +55,11 @@ function Chatbox() {
   const [sendError, setSendError] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [selectedDetails, setSelectedDetails] = useState<ChatTurn | null>(null);
+  const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    loadApiKey().then((key) => setHasApiKey(Boolean(key))).catch(() => setHasApiKey(false));
+  }, []);
 
   useEffect(() => {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
@@ -158,13 +164,18 @@ function Chatbox() {
 
   async function optimizeFurther(turnId: number, prompt: string, promptTarget: PromptTarget) {
     if (isSending) return;
+    const apiKey = await loadApiKey().catch(() => "");
+    if (!apiKey) {
+      setSendError("Add your Anthropic API key in Settings to use Make it clearer.");
+      return;
+    }
     setIsSending(true);
     setSendError("");
     setSendMessage("");
     setTurns((current) => current.map((turn) => turn.id === turnId
       ? { ...turn, optimizingFurther: true, stage: null, furtherMessage: null } : turn));
     try {
-      const result = await runOrchestrator({ prompt, target: promptTarget, optimizeFurther: true },
+      const result = await runOrchestrator({ prompt, target: promptTarget, optimizeFurther: true, apiKey },
         (stage) => setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, stage } : turn)));
       window.dispatchEvent(new Event("prompt-history-updated"));
       const applied = await autoApplyResult(turns.find((turn) => turn.id === turnId)?.promptSource ?? null, result, promptTarget);
@@ -262,6 +273,7 @@ function Chatbox() {
   return (
     <div>
       <div className="Board1">
+        {hasApiKey === false && <p className="api-key-missing">Enter Anthropic API key for AI rewrite</p>}
         <h4 className="enter">Enter Prompt</h4>
 
         <div className="chat-history">

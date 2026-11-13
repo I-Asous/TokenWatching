@@ -2,6 +2,8 @@ export type OrchestrationRequest = {
   prompt: string;
   target: string;
   optimizeFurther?: boolean;
+  // the user's own Anthropic key, only sent with optimizeFurther
+  apiKey?: string;
 };
 
 export type OptimizationAttempt = {
@@ -43,6 +45,7 @@ export const STAGE_MESSAGES: Record<string, string> = {
 };
 
 export function optimizationMessage(result: OrchestrationResponse): string {
+  if (result.error?.includes("authentication_error")) return "Your Anthropic API key was rejected. Check it in Settings.";
   if (result.error) return `Optimization failed: ${result.error}`;
   if (result.needsClarification) return "Add the requested details to your prompt and submit it again.";
   if (result.canOptimizeFurther) return "Free cleanup complete. An optional rewrite may make this clearer.";

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_PREFERENCES, loadPreferences, savePreferences, type UserPreferences } from "../settings";
 import type { PromptTarget } from "../promptCapture";
+import ApiKeySettings from "../components/ApiKeySettings";
 
 export default function Settings() {
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
@@ -52,6 +53,8 @@ export default function Settings() {
   return (
     <main className="Board1 settings-page">
       {!isLoaded ? <p role="status">Loading preferences…</p> : <>
+        <ApiKeySettings />
+
         <section className="settings-section">
           <div className="settings-toggle">
             <label id="auto-apply-label" htmlFor="auto-apply-prompt">Automatically fill the LLM prompt box</label>
