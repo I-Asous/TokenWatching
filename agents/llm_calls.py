@@ -1,6 +1,7 @@
 import time
 import logging
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -13,6 +14,8 @@ logger = logging.getLogger(__name__)
 PRICES_FILE = Path(__file__).resolve().parent.parent / "config" / "prices.yaml"
 #The call was billed, but its reply can't be used (the agent falls back or raises), so it's recorded as failed
 UNUSABLE_STOP_REASONS = ("refusal", "max_tokens")
+
+runApiKey: ContextVar[str | None] = ContextVar("runApiKey", default=None)
 
 #One API request an agent made, for OrchestrationHooks.saveLLMCall. Failed requests are recorded too
 @dataclass
@@ -98,8 +101,11 @@ def callFromResponse(agent: str, model: str, response, latencyMs: int) -> LLMCal
 * 3. A request that raises an APIError (a timeout included) is reported as failed, with no tokens or cost,
 *    and the error is re-raised for the agent's caller to handle.
 * 4. Without onCall, nothing is measured, so callers and tests that don't record calls work as before.
+* 5. With runApiKey set, the request is sent with that key instead of the client's own (a copy of the client).
 """
 def createMessage(client, agent: str, onCall: OnCall | None, **request):
+    if apiKey := runApiKey.get():
+        client = client.with_options(api_key=apiKey)
     started = time.monotonic()
     try:
         response = client.messages.create(**request)
