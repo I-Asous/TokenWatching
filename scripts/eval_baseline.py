@@ -51,8 +51,8 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 load_dotenv(REPO / ".env")
 
-from agents import optimizer, tokens, validator  # noqa: E402
-from agents.llm_calls import tokenPrices  # noqa: E402
+from agents import auditor, intent, optimizer, tokens, validator, vagueness  # noqa: E402
+from agents.llm_calls import tokenPrices, usageCounts, USAGE_KEYS  # noqa: E402
 from agents.hooks.orchestrator import OrchestrationHooks  # noqa: E402
 from agents.optimizer import findRewriteProblems  # noqa: E402
 from agents.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
@@ -63,8 +63,9 @@ from scripts.judge import JUDGE_MODEL, JudgeReplyError, judgeRewrite, makeClient
 DEFAULT_CASES = REPO / "evals" / "prompts.jsonl"
 RESULTS_DIR = REPO / "evals" / "results"
 PRICES_FILE = REPO / "config" / "prices.yaml"
-#The usage fields an API call is billed for, as the recorder stores them
-USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+#Per-process caches runCase clears before each case: token counts, and the local checks' parses by text
+LOCAL_CACHES = (tokens.countClaudeTokens, tokens.estimateTokens, tokens.localTokenCount, intent.parseIntent,
+                vagueness.optionalMarkers, auditor.maskProtected)
 #The modules whose Anthropic client makes the pipeline's LLM calls, by the agent name they're recorded under.
 #The Auditor no longer makes its own LLM call (11/4/2026: folded into the Optimizer's own first look, see
 #orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK), so it's no longer one of these
@@ -93,8 +94,8 @@ EXPECTED_OUTCOMES = {
 * @brief Loads the prices the eval's costs are computed with, from config/prices.yaml.
 * @post
 * 1. Returns (prices, savedTokenPrice). prices maps each model to its USD price per token for every
-*    USAGE_KEYS field: cache reads are the input price less cache_read_discount, cache writes the input
-*    price times cache_write_multiplier (the agents use the 5-minute cache).
+*    USAGE_KEYS field (llm_calls.py): cache reads are the input price less cache_read_discount, cache writes
+*    the input price times cache_write_multiplier (5-minute) or cache_write_1h_multiplier (1-hour).
 * 2. savedTokenPrice is the input price per token of savedModel, or of the file's saved_token_model:
 *    what one token cut from a person's prompt is worth on a single send.
 * 3. An unknown savedModel raises a KeyError naming it.
@@ -153,8 +154,7 @@ class CallRecorder:
                 self.calls.append(call)
             usage = getattr(response, "usage", None)
             call["stopReason"] = getattr(response, "stop_reason", None)
-            for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-                call[key] = getattr(usage, key, None) or 0
+            call.update(usageCounts(usage))
             return response
         return recorded
 
@@ -198,8 +198,8 @@ def expectMet(expect: str | None, outcome: str, result) -> bool | None:
 """
 * @brief Runs one eval case through runPipeline and builds its record.
 * @post
-* 1. The Auditor's review cache and the token caches are cleared first, so every run pays for its
-*    own calls and repeats measure the same thing.
+* 1. The token caches and the local checks' parse caches are cleared first (LOCAL_CACHES), so every run pays
+*    for its own calls and parses, and repeats measure the same thing.
 * 2. An exception from runPipeline is recorded as outcome "crash" instead of stopping the eval.
 * 3. The record has the outcome and whether it matched the case's expect, savings, every mustKeep
 *    string missing from the final prompt (case-insensitive), what findRewriteProblems finds in an
@@ -207,8 +207,8 @@ def expectMet(expect: str | None, outcome: str, result) -> bool | None:
 *    LLM calls per agent and API tokens per model, and latency.
 """
 def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, label: str | None = None) -> dict:
-    tokens.countTokens.cache_clear()
-    tokens.estimateTokens.cache_clear()
+    for cached in LOCAL_CACHES:
+        cached.cache_clear()
     recorder.calls = []
     hooks = RecordingHooks()
     record = {"id": case["id"], "category": case["category"], "expect": case["expect"], "repeat": repeat}
@@ -261,7 +261,7 @@ def summarizeCalls(calls: list[dict]) -> dict:
     perModel: dict[str, dict] = defaultdict(lambda: defaultdict(int))
     for call in calls:
         usage = perModel[call["model"] or "unknown"]
-        for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+        for key in USAGE_KEYS:
             usage[key] += call.get(key, 0)
     return {
         "llmCalls": sum(count for agent, count in perAgent.items() if agent != "count_tokens"),

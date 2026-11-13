@@ -155,3 +155,9 @@ def test_findDroppedOptions_reports(rewrite, expected):
 ])
 def test_findDroppedOptions_allows_kept_options(rewrite):
     assert findDroppedOptions("Please write the parser. Maybe add tests.", rewrite) == []
+
+#Cached by text, and every caller gets its own list
+def test_findOptionalMarkers_cached_copies():
+    first = findOptionalMarkers("Write the parser. Maybe add tests.")
+    first.clear()
+    assert findOptionalMarkers("Write the parser. Maybe add tests.") == ["Maybe add tests."]

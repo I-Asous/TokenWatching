@@ -145,6 +145,26 @@ class AuditResult:
     issues: list[str] = field(default_factory = list)
     severity: str = "Low"
     
+#How the style checks' issues start. They describe how a prompt reads (dense, long sentences, adverbs, odd
+#tokenization, blank lines), not words a rewrite can cut, so they don't send a prompt to the Optimizer
+#(cuttableIssues, orchestrator.py)
+TOKEN_RATIO_ISSUE = "High token to word ratio. Perhaps too verbose?"
+BLANK_LINES_ISSUE = "Unnecessary blank lines and or whitespace added"
+LONG_SENTENCES_ISSUE = "Long sentences"
+DENSE_WORDING_ISSUE = "Dense, complex wording"
+ADVERBS_ISSUE = "Lots of adverbs"
+STYLE_ISSUES = (TOKEN_RATIO_ISSUE, BLANK_LINES_ISSUE, LONG_SENTENCES_ISSUE, DENSE_WORDING_ISSUE, ADVERBS_ISSUE)
+
+"""
+* @brief The issues that name words a rewrite can cut: filler and politeness, wordy phrases, repeated sentences
+*        and repeated length instructions.
+* @post
+* 1. Every issue but the style ones (STYLE_ISSUES) is returned, in order, so a new kind of issue counts as
+*    cuttable until it's added there.
+"""
+def cuttableIssues(issues: list[str]) -> list[str]:
+    return [issue for issue in issues if not issue.startswith(STYLE_ISSUES)]
+
 """
 * @brief Estimates the dollar cost of a prompt based on token count.
 * @post
@@ -166,7 +186,9 @@ def estimateCost(token_count: int, rate_per_1k: float | None = None) -> float:
 * 2. Sentences that make a request optional ("Maybe add tests.", vagueness.py) are blanked, since
 *    cutting their "maybe" turns an option into a requirement.
 * 3. The import is done here, not at the top: vagueness.py imports this module (for loadNlp).
+* 4. Cached by text: the filler, wordy-phrase and local-rewrite checks each mask the same few texts.
 """
+@lru_cache(maxsize=1024)
 def maskProtected(text: str) -> str:
     from agents.vagueness import findOptionalMarkers, QUOTE_RE  # pylint: disable=import-outside-toplevel
     def blank(match: re.Match) -> str:
@@ -304,7 +326,7 @@ def runRuleCheck(text: str, skipChecks: frozenset[str] = frozenset()) -> list[st
     word_count = len(text.split())
 
     if CHECK_TOKEN_RATIO not in skipChecks and word_count > 0 and (localTokenCount(text) / word_count) > 1.6: #chose 1.6 becayse its abit above the token to word ration(1.3). !!! <-- gather data on it
-        issues.append("High token to word ratio. Perhaps too verbose?")
+        issues.append(TOKEN_RATIO_ISSUE)
     
     filler = findRemovableFiller(text)
     if filler:
@@ -319,7 +341,7 @@ def runRuleCheck(text: str, skipChecks: frozenset[str] = frozenset()) -> list[st
         issues.append(repeatedLength)
 
     if "\n\n\n" in text:
-        issues.append("Unnecessary blank lines and or whitespace added")
+        issues.append(BLANK_LINES_ISSUE)
 
     if CHECK_READABILITY not in skipChecks:
         issues.extend(runReadabilityCheck(text))
@@ -348,7 +370,7 @@ def runReadabilityCheck(text: str) -> list[str]:
     issues = []
     words_per_sentence = word_count / max(textstat.sentence_count(text), 1)
     if words_per_sentence > MAX_WORDS_PER_SENTENCE:
-        issues.append(f"Long sentences (about {words_per_sentence:.0f} words each on average). Splitting or trimming them usually cuts words")
+        issues.append(f"{LONG_SENTENCES_ISSUE} (about {words_per_sentence:.0f} words each on average). Splitting or trimming them usually cuts words")
 
     #Flesch counts syllables with NLTK's cmudict, which textstat downloads on first use.
     #If that download failed (no network, SSL certificates), skip this one check instead of crashing the audit
@@ -359,7 +381,7 @@ def runReadabilityCheck(text: str) -> list[str]:
         return issues
 
     if reading_ease < MIN_READING_EASE:
-        issues.append(f"Dense, complex wording (Flesch reading ease {reading_ease:.0f}). Plainer, shorter words usually take fewer tokens")
+        issues.append(f"{DENSE_WORDING_ISSUE} (Flesch reading ease {reading_ease:.0f}). Plainer, shorter words usually take fewer tokens")
 
     return issues
 
@@ -399,7 +421,7 @@ def runSpacyCheck(text: str, checkAdverbs: bool = True) -> list[str]:
     words = [token for token in doc if token.is_alpha]
     adverbs = [token for token in words if token.pos_ == "ADV"]
     if checkAdverbs and len(words) >= MIN_WORDS_FOR_ADVERBS and len(adverbs) / len(words) > MAX_ADVERB_RATIO:
-        issues.append(f"Lots of adverbs ({len(adverbs)} of {len(words)} words), most can be cut without changing the meaning")
+        issues.append(f"{ADVERBS_ISSUE} ({len(adverbs)} of {len(words)} words), most can be cut without changing the meaning")
 
     repeats = countRepeatedSentences(doc)
     if repeats:

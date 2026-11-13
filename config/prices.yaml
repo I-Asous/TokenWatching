@@ -37,8 +37,11 @@ modifiers:
   #cached input tokens = 90% cheaper
   cache_read_discount: 0.90
 
-  #writing to the 5-minute cache costs 1.25x the input price (the 1-hour cache costs 2x)
+  #writing to the 5-minute cache costs 1.25x the input price
   cache_write_multiplier: 1.25
+
+  #writing to the 1-hour cache costs 2x (the Optimizer's system prompt, optimizer.OPTIMIZER_CACHE_TTL)
+  cache_write_1h_multiplier: 2.0
 
   #placeholder: some models add a premium beyond 200K input ned to verify per-model before enabling
   long_context_surcharge: 1.0

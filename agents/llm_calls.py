@@ -35,8 +35,8 @@ OnCall = Callable[[LLMCall], None]
 """
 * @brief Turns config/prices.yaml into a USD price per token for each usage field the API reports.
 * @post
-* 1. Cache reads are the input price less cache_read_discount, cache writes the input price times
-*    cache_write_multiplier (the agents use the 5-minute cache).
+* 1. Cache reads are the input price less cache_read_discount, 5-minute cache writes the input price times
+*    cache_write_multiplier, and 1-hour writes (the Optimizer's system prompt) times cache_write_1h_multiplier.
 * 2. The eval (scripts/eval_baseline.py) prices its runs with this too, so both agree on what a call cost.
 """
 def tokenPrices(config: dict) -> dict[str, dict[str, float]]:
@@ -49,8 +49,27 @@ def tokenPrices(config: dict) -> dict[str, dict[str, float]]:
             "output_tokens": price["output"] / 1_000_000,
             "cache_read_input_tokens": inputPrice * (1 - modifiers["cache_read_discount"]),
             "cache_creation_input_tokens": inputPrice * modifiers["cache_write_multiplier"],
+            "cache_creation_1h_input_tokens": inputPrice * modifiers["cache_write_1h_multiplier"],
         }
     return prices
+
+#The usage fields a call is priced by (tokenPrices). cache_creation_input_tokens is the 5-minute writes only here:
+#the API's total is split by TTL (usageCounts), since a 1-hour write costs more
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+              "cache_creation_1h_input_tokens")
+
+#A response's usage as USAGE_KEYS counts. The API reports cache writes as one total plus a per-TTL breakdown
+#(usage.cache_creation); without the breakdown every write counts as a 5-minute one
+def usageCounts(usage) -> dict[str, int]:
+    written = getattr(usage, "cache_creation_input_tokens", None) or 0
+    oneHour = min(getattr(getattr(usage, "cache_creation", None), "ephemeral_1h_input_tokens", None) or 0, written)
+    return {
+        "input_tokens": getattr(usage, "input_tokens", None) or 0,
+        "output_tokens": getattr(usage, "output_tokens", None) or 0,
+        "cache_read_input_tokens": getattr(usage, "cache_read_input_tokens", None) or 0,
+        "cache_creation_input_tokens": written - oneHour,
+        "cache_creation_1h_input_tokens": oneHour,
+    }
 
 #Read once per process. A missing or broken file leaves costs unset instead of failing the run
 @lru_cache(maxsize=1)
@@ -83,23 +102,17 @@ def elapsedMs(started: float) -> int:
 
 #The record for a request that returned: its usage, priced, and whether the reply is usable
 def callFromResponse(agent: str, model: str, response, latencyMs: int) -> LLMCall:
-    usage = response.usage
-    counts = {
-        "input_tokens": usage.input_tokens or 0,
-        "output_tokens": usage.output_tokens or 0,
-        "cache_read_input_tokens": usage.cache_read_input_tokens or 0,
-        "cache_creation_input_tokens": usage.cache_creation_input_tokens or 0,
-    }
+    counts = usageCounts(response.usage)
+    written = counts["cache_creation_input_tokens"] + counts["cache_creation_1h_input_tokens"]
     price = loadPrices().get(model)
     succeeded = response.stop_reason not in UNUSABLE_STOP_REASONS
     return LLMCall(
         agent=agent,
         model=model,
-        inputTokens=(counts["input_tokens"] + counts["cache_read_input_tokens"]
-                     + counts["cache_creation_input_tokens"]),
+        inputTokens=counts["input_tokens"] + counts["cache_read_input_tokens"] + written,
         outputTokens=counts["output_tokens"],
         cacheReadTokens=counts["cache_read_input_tokens"],
-        cacheWriteTokens=counts["cache_creation_input_tokens"],
+        cacheWriteTokens=written,
         cost=sum(price[key] * count for key, count in counts.items()) if price else None,
         latencyMs=latencyMs,
         succeeded=succeeded,

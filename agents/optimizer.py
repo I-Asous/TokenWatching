@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from agents.auditor import estimateCost
 from agents.edits import (Edit, EditSubmission, EDIT_SUBMISSION_SCHEMA, applyEdits, deletionsAreCovered,
                           numberSentences)
-from agents.tokens import countTokens, DEFAULT_TARGET
+from agents.tokens import countTokens, localTokenCount, localSaving, DEFAULT_TARGET
 from agents.locks import findBrokenLocks
 from agents.intent import findIntentChanges
 from agents.vagueness import findDroppedOptions
@@ -18,20 +18,30 @@ from agents.validator import ValidationResult
 from agents.llm_calls import createMessage, OnCall
 from agents.tracing import traceable, traceClient, withoutInputs
 
-#A rewrite is short, so a minute is plenty; a hung call raises APITimeoutError, which the orchestrator catches.
-#traceClient records each turn's full request and reply when LangSmith tracing is on (agents/tracing.py)
-client = traceClient(Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=20.0))
+#Per turn, while the person waits. A turn writes a few hundred tokens, so 15 seconds is generous; a hung call raises
+#APITimeoutError, which the orchestrator catches. One retry (the SDK default is 2) covers a dropped connection or an
+#overloaded API without tripling the wait. traceClient records each turn's full request and reply when LangSmith
+#tracing is on (agents/tracing.py)
+OPTIMIZER_TIMEOUT_SECONDS = 15.0
+OPTIMIZER_MAX_RETRIES = 1
+client = traceClient(Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=OPTIMIZER_TIMEOUT_SECONDS,
+                               max_retries=OPTIMIZER_MAX_RETRIES))
 logger = logging.getLogger(__name__)
 
 #Haiku 5.5 is 20x cheaper than Sonnet 5.5 ($0.10/$0.50 vs $2/$10 per million tokens) and faster. Rewriting a
 #short prompt is a small task, and every submission is still checked locally and by the Validator.
 #Go back to "claude-sonnet-5-5" if the eval shows worse rewrites
 OPTIMIZER_MODEL = "claude-haiku-5-5"
+#The system prompt and tools (~5,100 tokens) are the same on every run, but people optimize a prompt minutes apart,
+#so a 5-minute cache entry is gone by the next run and each run paid to write it again (1.25x, ~$0.00064, more than
+#a warm run's whole cost). A 1-hour entry costs 2x to write, but once per hour of traffic, and every read refreshes
+#it. Back to "5m" only if runs come less than 5 minutes apart all day
+OPTIMIZER_CACHE_TTL = "1h"
 #Most API calls in one optimizer run: a submission plus fixes after refusals, local or the Validator's.
 #Every call resends the conversation, so this also caps what one rewrite can cost
 MAX_TOOL_TURNS = 4
-#Most Validator calls in one run when the caller validates submissions (ToolContext.validate). Each takes
-#10-20 seconds while the person waits; 2 matches the orchestrator's old budget of one retry. Tune on real runs
+#Most Validator calls in one run when the caller validates submissions (ToolContext.validate). Each can take up to
+#validator.VALIDATOR_TIMEOUT_SECONDS while the person waits; 2 matches the orchestrator's old budget of one retry. Tune on real runs
 MAX_VALIDATIONS = 2
 #Haiku 5.5 defaults to "medium", which spends more tokens than a few-sentence rewrite needs, and the user is waiting
 #before hitting enter. "low" is safe here: submit_rewrite refuses anything findRewriteProblems rejects at any
@@ -100,8 +110,7 @@ class ToolContext:
 def tokensToSave(prompt: str, context: ToolContext) -> int:
     if context.minTokensSaved is None:
         return 0
-    return max(context.minTokensSaved,
-               math.ceil(countTokens(prompt, context.target) * context.minPercentSaved / 100))
+    return max(context.minTokensSaved, math.ceil(localTokenCount(prompt) * context.minPercentSaved / 100))
 
 #A choice that ends the run without a submitted rewrite: "local" or "ask_user"
 @dataclass
@@ -298,10 +307,10 @@ You have three tools: ask_user, use_local_rewrite and submit_rewrite. Each one e
 First, work out every requirement the rewrite must keep. Then take the first of these that applies:
 1. Ask. The message lists suggested clarifying questions, and the prompt is too vague to answer well (nothing attached to fix, no subject, no idea who it's for): call ask_user. Ask only what would change the answer most, in your own words if that's clearer, and never what the person already answered. If the prompt is usable as it is, don't ask: a sensible default beats an interruption.
 2. Use the local rewrite. The message shows one, and a rewrite of your own wouldn't save meaningfully more, or would risk changing the request: call use_local_rewrite.
-3. Leave it. The prompt is already direct, or your edits would save fewer than 5 tokens: call submit_rewrite with no edits. Edits that only swap a synonym or drop a lone "please" fall here; changing the first word can even make a prompt longer in tokens.
+3. Leave it. The prompt is already direct, or your edits would save less than the minimum the message gives: call submit_rewrite with no edits. Edits that only swap a synonym or drop a lone "please" fall here; changing the first word can even make a prompt longer in tokens.
 4. Rewrite. Otherwise call submit_rewrite with your edits.
  
-A submitted rewrite is checked for anything dropped or changed (code, URLs, rules, numbers, steps, tasks, options) and for saving at least 5 tokens, then a reviewer judges whether it still asks for the same thing. The reviewer can only be asked a few times, so make your first submission one you'd stand behind. If it's refused, start again from the original prompt: keep the cuts that were fine, restore whatever each reason says was lost, and submit a complete new set of edits. Never resubmit a rewrite identical to a refused one. If what's left saves fewer than 5 tokens, submit no edits instead.
+A submitted rewrite is checked for anything dropped or changed (code, URLs, rules, numbers, steps, tasks, options) and for saving the minimum the message gives (if it gives one), then a reviewer judges whether it still asks for the same thing. The reviewer can only be asked a few times, so make your first submission one you'd stand behind. If it's refused, start again from the original prompt: keep the cuts that were fine, restore whatever each reason says was lost, and submit a complete new set of edits. Never resubmit a rewrite identical to a refused one. If what's left saves less than that minimum, submit no edits instead.
  
 If the person answered clarifying questions, the prompt ends with each question and its answer. Work every answer into the request as a direct instruction and delete the questions themselves. Don't leave such a prompt as it is unless it already reads as one direct request.
  
@@ -406,7 +415,7 @@ def buildUserMessage(prompt: str, issues: list[str], rejectedAttempts: list[Reje
     savingSection = ""
     needed = tokensToSave(prompt, context)
     if needed:
-        savingSection = (f"This prompt is {countTokens(prompt, context.target)} tokens. Your edits must cut "
+        savingSection = (f"This prompt is {localTokenCount(prompt)} tokens. Your edits must cut "
                          f"at least {needed} of them or they're refused. If you can't cut that many without changing "
                          "the request, submit no edits.\n\n")
 
@@ -472,9 +481,8 @@ def findSubmissionProblems(rewrite: Rewrite, prompt: str, context: ToolContext) 
         return "Refused. Fix these, then submit again:\n" + "\n".join(f"- {p}" for p in problems)
 
     if context.minTokensSaved is not None:
-        originalTokens = countTokens(prompt, context.target)
-        saved = originalTokens - countTokens(rewrite.optimizedPrompt, context.target)
-        percent = round(saved / originalTokens * 100, 2) if originalTokens else 0.0
+        #On the local count the bar was set on, whatever the target (tokens.localSaving)
+        saved, percent = localSaving(prompt, rewrite.optimizedPrompt)
         if saved < context.minTokensSaved or percent < context.minPercentSaved:
             return (f"Refused. It saves {saved} tokens ({percent}%), and a rewrite must save at least "
                     f"{context.minTokensSaved} tokens and {context.minPercentSaved}% to be worth showing. "
@@ -588,15 +596,18 @@ def callOptimizerLLM(prompt: str, issues: list[str],
             client, "optimizer", onCall,
             model=OPTIMIZER_MODEL,
             max_tokens=16000,
-            #The system prompt is identical on every call, so cache it; per-prompt text stays in messages
+            #The system prompt (and the tools before it) is identical on every call, so cache it; per-prompt text
+            #stays in messages. On the 1-hour TTL (OPTIMIZER_CACHE_TTL)
             system=[{
                 "type": "text",
                 "text": OPTIMIZER_SYSTEM_PROMPT,
-                "cache_control": {"type": "ephemeral"},
+                "cache_control": {"type": "ephemeral", "ttl": OPTIMIZER_CACHE_TTL},
             }],
             tools=OPTIMIZER_TOOLS,
             thinking=OPTIMIZER_THINKING,
             output_config={"effort": OPTIMIZER_EFFORT},
+            #The conversation tail, for the next turn of this run (seconds away), so the default 5-minute TTL.
+            #A 1-hour entry may come before a 5-minute one, not after
             cache_control={"type": "ephemeral"},
             messages=messages,
         )

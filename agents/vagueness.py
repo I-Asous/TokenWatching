@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from agents.auditor import loadNlp
 from agents.intent import detectIntent, QUESTION, UNCLEAR, WRAPPER_VERBS
 from agents.locks import (CODE_BLOCK_RE, INLINE_CODE_RE, URL_RE, NUMBER_RE, QUOTE_RE, contentWords, splitSentences,
@@ -347,8 +348,14 @@ def findOpenScope(prose: str, intent) -> list[VagueSignal]:
 *    "Maybe add tests" is an option, "I was wondering if you could maybe help me" is just politeness.
 * 2. Phrases like "if possible", "feel free to", "optionally" always count.
 * 3. Returns each such sentence once, in order. Without the spaCy model, only the phrases are found.
+* 4. Cached by text (one run asks about the same few texts many times, mostly through auditor.maskProtected);
+*    each call gets its own list.
 """
 def findOptionalMarkers(prompt: str) -> list[str]:
+    return list(optionalMarkers(prompt))
+
+@lru_cache(maxsize=1024)
+def optionalMarkers(prompt: str) -> tuple[str, ...]:
     prose = proseOf(prompt)
     sentences = [sentence for sentence in splitSentences(prose) if HEDGE_PHRASE_RE.search(sentence)]
     nlp = loadNlp()
@@ -358,8 +365,7 @@ def findOptionalMarkers(prompt: str) -> list[str]:
             if (token.lower_ in HEDGE_WORDS and head.pos_ == "VERB" and head.lemma_.lower() not in WRAPPER_VERBS
                     and not any(child.lower_ == "you" and child.dep_ == "nsubj" for child in head.children)):
                 sentences.append(token.sent.text.strip())
-    ordered = sorted(dict.fromkeys(sentences), key=prose.find)
-    return ordered
+    return tuple(sorted(dict.fromkeys(sentences), key=prose.find))
 
 """
 * @brief Scores how vague a prompt is and says which words made it so.

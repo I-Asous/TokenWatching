@@ -4,7 +4,10 @@ from functools import lru_cache
 import tiktoken
 from anthropic import Anthropic, APIError
 
-client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+#The count is only shown, never decided on, and the local estimate stands in when it fails, so a slow call isn't
+#waited for or retried while the person waits
+COUNT_TIMEOUT_SECONDS = 3.0
+client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=COUNT_TIMEOUT_SECONDS, max_retries=0)
 logger = logging.getLogger(__name__)
 
 #Which LLM the user is prompting, since each one tokenizes text differently
@@ -33,6 +36,13 @@ def checkTarget(target: str):
 def localTokenCount(text: str) -> int:
     return len(tiktoken.get_encoding(CHATGPT_ENCODING).encode(text))
 
+#Tokens a rewrite saves on the local count, and that as a percent of the original. Every saving bar (the orchestrator's
+#MIN_TOKENS_SAVED and the Auditor's MIN_REMOVABLE_TOKENS) is checked on this, never on the target's count
+def localSaving(original: str, rewritten: str) -> tuple[int, float]:
+    originalTokens = localTokenCount(original)
+    saved = originalTokens - localTokenCount(rewritten)
+    return saved, round(saved / originalTokens * 100, 2) if originalTokens else 0.0
+
 """
 * @brief Counts the number of tokens in a text string, as the target LLM would.
 * @post
@@ -41,11 +51,10 @@ def localTokenCount(text: str) -> int:
 * 3. ChatGPT text is encoded locally with the o200k_base tokenizer.
 * 4. Claude text is counted by Anthropic's count_tokens endpoint; if that
 *    call fails, estimateTokens is used instead.
-* 5. Results are cached, so counting the same prompt twice (Auditor then
-*    Optimizer) costs only one API call.
-* 6. Use this for counts the user sees.
+* 5. Exact Claude counts are cached, so counting the same prompt twice (Auditor then
+*    Optimizer) costs only one API call. A failed call isn't, so the next count tries again.
+* 6. Use this for counts the user sees. Decisions use localTokenCount / localSaving.
 """
-@lru_cache(maxsize=1024)
 def countTokens(text: str, target: str = DEFAULT_TARGET) -> int:
     checkTarget(target)
     if not text:
@@ -78,7 +87,9 @@ def estimateTokens(text: str, target: str = DEFAULT_TARGET) -> int:
 * 1. The text is sent as a single user message.
 * 2. The fixed message-framing overhead is subtracted so only the
 *    prompt's own tokens are returned.
+* 3. Cached; an APIError (a timeout included) is raised and not cached.
 """
+@lru_cache(maxsize=1024)
 def countClaudeTokens(text: str) -> int:
     return max(countClaudeMessage(text) - claudeMessageOverhead(), 1)
 

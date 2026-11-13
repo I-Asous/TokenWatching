@@ -10,7 +10,7 @@ except ImportError:
     import httpx
 from anthropic import APIConnectionError
 from agents import orchestrator
-from agents.auditor import AuditResult
+from agents.auditor import AuditResult, ADVERBS_ISSUE, TOKEN_RATIO_ISSUE
 from agents.optimizer import (OptimizationResult, Answer, Rewrite, ToolContext, findSubmissionProblems,
                               MAX_TOOL_TURNS, MAX_VALIDATIONS)
 from agents.validator import ValidationResult, ValidatorReplyError
@@ -657,10 +657,11 @@ def test_runPipeline_optimizer_chooses_local_rewrite(fakeAgents, monkeypatch):
     assert result.finalPrompt == REWRITE
     assert result.attempts[-1].passed
 
-#A local rewrite that saves too little isn't offered
+#A local rewrite that saves too little isn't offered (" so much", 2 tokens on the local count)
 def test_runPipeline_low_saving_local_rewrite_not_offered(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(PROMPT, 0)])
-    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: replace(LOCAL_REWRITE, tokensSaved=2))
+    lowSaving = replace(LOCAL_REWRITE, optimizedPrompt=PROMPT.replace(" so much", ""), tokensSaved=2)
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: lowSaving)
     orchestrator.runPipeline(PROMPT)
     assert fake.offers[0]["localResult"] is None
 
@@ -924,3 +925,31 @@ def test_runPipeline_without_llm_offers_only_useful_pass(fakeAgents, monkeypatch
 def test_runPipeline_with_llm_never_offers_further(fakeAgents):
     fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)], verdicts=[(True, "Same request.")])
     assert orchestrator.runPipeline(PROMPT).canOptimizeFurther is False
+
+#A short prompt flagged only for style (adverbs, token ratio...) isn't sent to the Optimizer: on the eval such runs
+#rarely produced a usable rewrite. One cuttable issue alongside them still is, and so is a long prompt
+@pytest.mark.parametrize("issues,localTokens,optimized", [
+    ([f"{ADVERBS_ISSUE} (3 of 18 words)", TOKEN_RATIO_ISSUE], 30, False),
+    ([f"{ADVERBS_ISSUE} (3 of 18 words)", "About 6 of 30 tokens are politeness"], 30, True),
+    ([TOKEN_RATIO_ISSUE], orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK, True),
+])
+def test_runPipeline_style_issues_alone_skip_the_optimizer(fakeAgents, monkeypatch, issues, localTokens, optimized):
+    fake = fakeAgents(issues=issues, rewrites=[(PROMPT, 0)])
+    monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None: AuditResult(
+        token_count=localTokens, localTokenCount=localTokens, estimatedCost=0.0, issues=issues, severity="Medium"))
+    monkeypatch.setattr(orchestrator, "auditPrompt", fake.auditPrompt)
+    result = orchestrator.runPipeline(PROMPT, llm=False)
+
+    assert result.canOptimizeFurther is optimized
+    assert fake.optimizerCalls == []
+
+#The saving bars are checked on the local count they were set on, not the target's: a Claude count of the same
+#rewrite (~1.48x higher) doesn't lift a 4-token cut over MIN_TOKENS_SAVED
+def test_savesEnough_uses_the_local_count():
+    original = "Please write a short story about a dragon for my nephew."
+    rewrite = "Write a short story about a dragon."
+    claudeCounted = OptimizationResult(originalPrompt=original, optimizedPrompt=rewrite, originalTokens=18,
+                                       optimizedTokens=11, tokensSaved=7, percentSaved=38.9)
+    saved, _ = orchestrator.localSaving(original, rewrite)
+    assert saved < orchestrator.MIN_TOKENS_SAVED
+    assert orchestrator.savesEnough(claudeCounted) is False

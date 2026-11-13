@@ -187,3 +187,10 @@ def test_describeIntent():
     assert "don't guess" in describeIntent(detectIntent("Can you help me with my essay?"))[0]
     assert describeIntent(detectIntent("Fix the bug or rewrite the module."))[-1].startswith("the tasks are alternatives")
     assert describeIntent(None) == []
+
+#The parse is cached by text, but every caller gets its own actions list, so changing one can't change the cache
+def test_detectIntent_cached_copies():
+    first = detectIntent("Fix this bug and write a test.")
+    first.actions.clear()
+    second = detectIntent("Fix this bug and write a test.")
+    assert len(second.actions) == 2

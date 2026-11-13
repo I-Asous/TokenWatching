@@ -5,8 +5,8 @@ from dataclasses import dataclass, field, replace
  
 from anthropic import APIError
 
-from agents.auditor import (auditPrompt, runRuleCheck, AuditResult, MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE,
-                            MIN_REMOVABLE_FOR_SHARE)
+from agents.auditor import (auditPrompt, runRuleCheck, cuttableIssues, AuditResult, MIN_REMOVABLE_TOKENS,
+                            MIN_REMOVABLE_SHARE, MIN_REMOVABLE_FOR_SHARE)
 from agents.optimizer import optimizePrompt, rewriteResult, OptimizationResult, Answer, Rewrite
 from agents.validator import validatePrompt, ValidationResult, ValidatorReplyError
 from agents.locks import extractLocks, shorten
@@ -15,7 +15,7 @@ from agents.intent import detectIntent, describeIntent
 from agents.vagueness import findVagueness, findOptionalMarkers, VaguenessReport
 from agents.style import describeStyle
 from agents.prompt_types import detectPromptTypes, combineProfiles, DEFAULT_TYPE
-from agents.tokens import countTokens, DEFAULT_TARGET
+from agents.tokens import countTokens, localSaving, DEFAULT_TARGET
 
 from agents.hooks.orchestrator import OrchestrationHooks
 from agents.tracing import traceable, withoutInputs, addMetadata
@@ -29,6 +29,10 @@ PRESERVE_LOCK_KINDS = ("constraint", "number")
 VERBATIM_LOCK_KINDS = ("pasted", "quoted")
 #A prompt shorter than this rarely has MIN_TOKENS_SAVED to cut, so it isn't worth an Optimizer call. Tune on real runs
 MIN_TOKENS_FOR_OPTIMIZER = 15
+#Under this many tokens, only an issue naming words a rewrite can cut (auditor.cuttableIssues: filler, wordy phrases,
+#repeats) sends a prompt to the Optimizer; style issues alone (token ratio, adverbs, long sentences, dense wording,
+#blank lines) or none don't. On the phase7-edits eval, short prompts flagged only for style got a usable rewrite
+#in 10 of 59 Optimizer runs, saving 86 tokens in all (6% of what the eval saved) for 22% of its API spend.
 #A clean-looking prompt at or above this many tokens still gets the Optimizer's own judgment (it reads the
 #whole prompt to rewrite it anyway, so this costs nothing extra over the free rule checks), since the rule
 #checks can miss subtle waste a long prompt has room for (merged duplicate instructions, padded framing)
@@ -183,17 +187,18 @@ def isEnglish(prompt: str) -> bool:
     intent = detectIntent(prompt)
     return intent is None or intent.isEnglish
 
-#A rewrite saves enough to be worth a Validator call, a retry or offering it to the Optimizer
+#A rewrite saves enough to be worth a Validator call, a retry or offering it to the Optimizer. Like every bar here,
+#it's checked on the local count it was set on (tokens.localSaving), not the target's (a Claude count is ~1.48x)
 def savesEnough(optimizationResult: OptimizationResult) -> bool:
-    return optimizationResult.tokensSaved >= MIN_TOKENS_SAVED and optimizationResult.percentSaved >= MIN_PERCENT_SAVED
+    saved, percent = localSaving(optimizationResult.originalPrompt, optimizationResult.optimizedPrompt)
+    return saved >= MIN_TOKENS_SAVED and percent >= MIN_PERCENT_SAVED
 
 #A local rewrite saves enough to stand in for the Optimizer, or to be offered to it as use_local_rewrite. It's free,
 #so it isn't held to MIN_TOKENS_SAVED (a floor that pays for LLM calls) but to the Auditor's filler bar. One that
 #saves less (a lone "Please") is still used when the Optimizer won't run, and as the fallback when it does
 def localSavesEnough(localResult: OptimizationResult) -> bool:
-    return (localResult.tokensSaved >= MIN_REMOVABLE_TOKENS
-            or (localResult.tokensSaved >= MIN_REMOVABLE_FOR_SHARE
-                and localResult.percentSaved >= MIN_REMOVABLE_SHARE * 100))
+    saved, percent = localSaving(localResult.originalPrompt, localResult.optimizedPrompt)
+    return saved >= MIN_REMOVABLE_TOKENS or (saved >= MIN_REMOVABLE_FOR_SHARE and percent >= MIN_REMOVABLE_SHARE * 100)
 
 """
 * @brief Validates the Optimizer's submissions during its tool loop (passed to optimizePrompt as validate).
@@ -312,9 +317,9 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    the Optimizer). This is tried even when the Auditor found no issues, since it's free.
 *    Where 1c or 1d would return the prompt unchanged, any local rewrite is returned instead, however little
 *    it saves, so "Please explain DNS. Thanks" loses its "Please" and "Thanks" with no LLM call.
-* 1c. Otherwise, if the Auditor found no issues and the prompt is under MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
-*    tokens, the original prompt is returned unchanged with no LLM call: a clean, short prompt is trusted
-*    as clean. At or above that length, the Optimizer gets a look anyway even with no issues, since the
+* 1c. Otherwise, if the Auditor found nothing a rewrite can cut (auditor.cuttableIssues: no issues, or style
+*    issues alone) and the prompt is under MIN_TOKENS_TO_LET_OPTIMIZER_LOOK tokens, the original prompt is
+*    returned unchanged with no LLM call: a short prompt with nothing to cut is trusted as clean. At or above that length, the Optimizer gets a look anyway even with no issues, since the
 *    rule checks can miss subtle waste a long prompt has room for (merged duplicate instructions, padded
 *    framing) -- it already has to read the whole prompt to rewrite it, so this costs nothing beyond a
 *    normal Optimizer call, and it can mark the prompt unchanged itself if there's truly nothing to cut.
@@ -403,10 +408,12 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
     #talk it out of looking for more
     offeredLocal = localResult if localResult and (answers or localSavesEnough(localResult)) else None
 
-    #A long prompt gets the Optimizer's own look even with no rule-flagged issues (see MIN_TOKENS_TO_LET_OPTIMIZER_LOOK).
+    #A short prompt goes to the Optimizer only for an issue naming words it can cut; a long prompt gets its own look
+    #even with none (see MIN_TOKENS_TO_LET_OPTIMIZER_LOOK).
     #Both length gates use the local count they were tuned on, so a Claude prompt (counted ~1.48x higher) isn't sent
     #to the Optimizer at a shorter length than the same ChatGPT prompt
-    givesOptimizerAChance = auditResult.issues or auditResult.localTokenCount >= MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
+    givesOptimizerAChance = (cuttableIssues(auditResult.issues)
+                             or auditResult.localTokenCount >= MIN_TOKENS_TO_LET_OPTIMIZER_LOOK)
     optimizerRuns = ((answers or givesOptimizerAChance and auditResult.localTokenCount >= MIN_TOKENS_FOR_OPTIMIZER)
                      and isEnglish(prompt))
 

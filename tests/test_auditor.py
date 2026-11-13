@@ -227,3 +227,22 @@ def test_auditPrompt_decides_on_the_local_count_whatever_the_target(monkeypatch)
     assert claude.localTokenCount == chatgpt.localTokenCount == chatgpt.token_count
     assert not any("token to word" in issue for issue in claude.issues)
     assert (claude.issues, claude.severity) == (chatgpt.issues, chatgpt.severity)
+
+#Only issues naming words a rewrite can cut send a prompt to the Optimizer; the style checks' issues don't
+def test_cuttableIssues_drops_style_issues(monkeypatch):
+    monkeypatch.setattr(auditor, "localTokenCount", lambda text: 5)
+    style = runRuleCheck("x")
+    assert style and auditor.cuttableIssues(style) == []
+    filler = "Hi there! Could you please just really help me write a poem about the sea? Thanks so much!"
+    issues = runRuleCheck(filler)
+    assert any("politeness" in issue for issue in auditor.cuttableIssues(issues))
+    assert auditor.cuttableIssues(["a new kind of issue"]) == ["a new kind of issue"]
+
+#maskProtected is cached by text, and gives the same answer as before
+@needsSpacyModel
+def test_maskProtected_is_cached():
+    auditor.maskProtected.cache_clear()
+    text = "Please write the parser. Maybe add tests."
+    first = auditor.maskProtected(text)
+    assert auditor.maskProtected(text) == first and "Maybe" not in first
+    assert auditor.maskProtected.cache_info().hits == 1

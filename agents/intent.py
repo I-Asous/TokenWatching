@@ -1,5 +1,6 @@
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from spacy.tokens import Span, Token
 from agents.auditor import loadNlp
 from agents.locks import contentWords
@@ -303,8 +304,15 @@ def classifyVerb(verb, question: bool, wrapped: bool) -> str | None:
 * 7. "make it short" next to another action is a constraint on that action, not a task of its own.
 * 8. An UNCLEAR action about nothing named ("help me with that") is dropped when a clear action exists.
 * 9. Returns None if the spaCy model isn't installed, and an empty Intent for an empty prompt.
+* 10. One run reads the same few texts many times (the prompt, the local rewrite, each submission), so the parse is
+*     cached by text (parseIntent). Each call gets its own copy of the actions list, so a caller can't change the cache.
 """
 def detectIntent(prompt: str) -> Intent | None:
+    intent = parseIntent(prompt)
+    return None if intent is None else replace(intent, actions=list(intent.actions))
+
+@lru_cache(maxsize=1024)
+def parseIntent(prompt: str) -> Intent | None:
     nlp = loadNlp()
     if nlp is None:
         return None

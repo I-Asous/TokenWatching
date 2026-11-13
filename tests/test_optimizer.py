@@ -11,6 +11,7 @@ except ImportError:
     import httpx
 from anthropic import APIConnectionError
 from agents import optimizer
+from agents import tokens as optimizer_tokens, validator as optimizer_validator
 from agents.optimizer import OptimizationResult, Rewrite, RejectedAttempt
 from agents.edits import applyEdits, numberSentences, splitSentences
 
@@ -141,7 +142,7 @@ def test_callOptimizerLLM_sends_system_prompt(fakeClient):
     assert messages.lastRequest["system"] == [{
         "type": "text",
         "text": optimizer.OPTIMIZER_SYSTEM_PROMPT,
-        "cache_control": {"type": "ephemeral"},
+        "cache_control": {"type": "ephemeral", "ttl": optimizer.OPTIMIZER_CACHE_TTL},
     }]
     assert messages.lastRequest["tools"] is optimizer.OPTIMIZER_TOOLS
     assert messages.lastRequest["cache_control"] == {"type": "ephemeral"}
@@ -532,7 +533,7 @@ def test_submission_saving_too_little_is_refused(fakeClient):
 def test_buildUserMessage_with_saving_minimum():
     context = optimizer.ToolContext(minTokensSaved=5, minPercentSaved=2.0)
     message = optimizer.buildUserMessage(POLITE, [], context=context)
-    assert f"This prompt is {optimizer.countTokens(POLITE)} tokens" in message
+    assert f"This prompt is {optimizer.localTokenCount(POLITE)} tokens" in message
     assert "must cut at least 5 of them" in message
     assert message.index("must cut") < message.index(HEADER)
 
@@ -546,7 +547,8 @@ def test_buildUserMessage_without_saving_minimum(minimum):
 #A rewrite cutting exactly that many passes, one token less is refused
 def test_tokensToSave_matches_the_saving_check(monkeypatch):
     counts = {"short": 30, "long": 400, "cut 8": 392, "cut 7": 393}
-    monkeypatch.setattr(optimizer, "countTokens", lambda text, target: counts[text])
+    monkeypatch.setattr(optimizer, "localTokenCount", counts.__getitem__)
+    monkeypatch.setattr(optimizer_tokens, "localTokenCount", counts.__getitem__)
     monkeypatch.setattr(optimizer, "findRewriteProblems", lambda original, rewrite: [])
     context = optimizer.ToolContext(minTokensSaved=5, minPercentSaved=2.0)
     assert optimizer.tokensToSave("short", context) == 5
@@ -667,3 +669,23 @@ def test_runTool_no_edits_is_unchanged_with_blank_lines():
     content, isError, submitted = optimizer.runTool(optimizer.SUBMIT_TOOL, NO_EDITS,
                                                     "Write a poem about the sea.\n\n\n\nMake it rhyme.", context)
     assert (content, isError) == ("Submitted.", False) and submitted.unchanged is True
+
+#The saving bar is checked on the local count it was set on, for every target: a Claude count (~1.48x higher, from
+#an API call) never decides whether a rewrite saves enough, and the system prompt names no fixed number
+def test_saving_check_uses_the_local_count_for_claude(monkeypatch):
+    def noTargetCount(*args, **kwargs):
+        raise AssertionError("the saving check used the target's count")
+    monkeypatch.setattr(optimizer, "countTokens", noTargetCount)
+    monkeypatch.setattr(optimizer, "findRewriteProblems", lambda original, rewrite: [])
+    context = optimizer.ToolContext(minTokensSaved=5, minPercentSaved=0.0, target="claude")
+    assert "must cut at least 5" in optimizer.buildUserMessage(POLITE, [], context=context)
+    assert optimizer.findSubmissionProblems(makeRewrite("Write me a short story about a brave dragon."), POLITE,
+                                            context) is None
+    assert "5 tokens" not in optimizer.OPTIMIZER_SYSTEM_PROMPT
+
+#A person waits on every call, so the clients give up and retry sooner than the SDK's defaults (10 minutes, 2 retries)
+def test_clients_are_set_for_a_waiting_person():
+    assert optimizer.client.timeout == optimizer.OPTIMIZER_TIMEOUT_SECONDS
+    assert optimizer.client.max_retries == optimizer.OPTIMIZER_MAX_RETRIES == 1
+    assert optimizer_validator.client.timeout == optimizer_validator.VALIDATOR_TIMEOUT_SECONDS
+    assert optimizer_validator.client.max_retries == optimizer_validator.VALIDATOR_MAX_RETRIES == 1
