@@ -5,8 +5,8 @@ from dataclasses import dataclass, field, replace
  
 from anthropic import APIError
 
-from agents.auditor import (auditPrompt, runRuleCheck, cuttableIssues, AuditResult, MIN_REMOVABLE_TOKENS,
-                            MIN_REMOVABLE_SHARE, MIN_REMOVABLE_FOR_SHARE)
+from agents.auditor import (auditPrompt, runRuleCheck, cuttableIssues, estimateRemovableTokens, AuditResult,
+                            MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE, MIN_REMOVABLE_FOR_SHARE)
 from agents.optimizer import optimizePrompt, rewriteResult, OptimizationResult, Answer, Rewrite
 from agents.validator import validatePrompt, ValidationResult, ValidatorReplyError
 from agents.locks import extractLocks, shorten
@@ -15,7 +15,7 @@ from agents.intent import detectIntent, describeIntent
 from agents.vagueness import findVagueness, findOptionalMarkers, VaguenessReport
 from agents.style import describeStyle
 from agents.prompt_types import detectPromptTypes, combineProfiles, DEFAULT_TYPE
-from agents.tokens import countTokens, localSaving, DEFAULT_TARGET
+from agents.tokens import countTokens, localSaving, localTokenCount, DEFAULT_TARGET
 
 from agents.hooks.orchestrator import OrchestrationHooks
 from agents.tracing import traceable, withoutInputs, addMetadata
@@ -193,12 +193,34 @@ def savesEnough(optimizationResult: OptimizationResult) -> bool:
     saved, percent = localSaving(optimizationResult.originalPrompt, optimizationResult.optimizedPrompt)
     return saved >= MIN_TOKENS_SAVED and percent >= MIN_PERCENT_SAVED
 
-#A local rewrite saves enough to stand in for the Optimizer, or to be offered to it as use_local_rewrite. It's free,
-#so it isn't held to MIN_TOKENS_SAVED (a floor that pays for LLM calls) but to the Auditor's filler bar. One that
-#saves less (a lone "Please") is still used when the Optimizer won't run, and as the fallback when it does
+#A local rewrite saves enough to be offered to the Optimizer as use_local_rewrite. It's free, so it isn't held to
+#MIN_TOKENS_SAVED (a floor that pays for LLM calls) but to the Auditor's filler bar. One that saves less (a lone
+#"Please") isn't offered, so it doesn't talk the Optimizer out of looking for more, but it's still the whole answer
+#when it's finished (localIsFinished) and the fallback when the Optimizer finds nothing
 def localSavesEnough(localResult: OptimizationResult) -> bool:
     saved, percent = localSaving(localResult.originalPrompt, localResult.optimizedPrompt)
     return saved >= MIN_REMOVABLE_TOKENS or (saved >= MIN_REMOVABLE_FOR_SHARE and percent >= MIN_REMOVABLE_SHARE * 100)
+
+"""
+* @brief Whether a local rewrite leaves nothing for the Optimizer, by the gate a fresh prompt is held to.
+* @post
+* 1. False when a cuttable issue remains (filler over the Auditor's bar, a wordy phrase, a repeat), or a rewrite of
+*    MIN_TOKENS_TO_LET_OPTIMIZER_LOOK tokens or more has style issues: the Optimizer gets its look, with the local
+*    rewrite offered when it saves enough. Style issues alone on a shorter rewrite don't count against it, as a
+*    prompt in that state isn't sent to the Optimizer either (runPipeline 1c).
+* 2. Otherwise True when it saved enough (localSavesEnough), as before 11/13/2026, or when no politeness is left at
+*    all (auditor.estimateRemovableTokens). Below the bar isn't enough on its own: a lone "Please" cut from a prompt
+*    that keeps "I'd really appreciate it if you could" inside a sentence can take the estimate just under the bar
+*    and leave the Optimizer's job undone.
+* 3. On phase7-edits, 26 of 216 Optimizer runs ended with the Optimizer choosing the local rewrite it was shown and
+*    17 more fell back to it; before this check a finished rewrite also had to save enough, or the Optimizer was
+*    called with nothing to offer it.
+"""
+def localIsFinished(localResult: OptimizationResult, skipChecks: frozenset[str]) -> bool:
+    issues = runRuleCheck(localResult.optimizedPrompt, skipChecks)
+    if cuttableIssues(issues) or (issues and localTokenCount(localResult.optimizedPrompt) >= MIN_TOKENS_TO_LET_OPTIMIZER_LOOK):
+        return False
+    return localSavesEnough(localResult) or estimateRemovableTokens(localResult.optimizedPrompt)[0] == 0
 
 """
 * @brief Validates the Optimizer's submissions during its tool loop (passed to optimizePrompt as validate).
@@ -311,12 +333,11 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 * 1. The Auditor runs first. Its estimated cost is at inputTokenRate (the person's USD per 1,000 tokens, from the
 *    extension's Settings) when given, so what's saved matches what they're shown, otherwise at config/prices.yaml's price.
 * 1b. If the local edits (local_rewrite.py: politeness and filler, word-for-word repeated sentences,
-*    wordy phrases) leave nothing for the rule checks to flag and save enough by the Auditor's filler bar
-*    (localSavesEnough: MIN_REMOVABLE_TOKENS, or MIN_REMOVABLE_FOR_SHARE at MIN_REMOVABLE_SHARE of the
-*    prompt), that rewrite is returned with no Optimizer or Validator call (not with answers, which need
-*    the Optimizer). This is tried even when the Auditor found no issues, since it's free.
-*    Where 1c or 1d would return the prompt unchanged, any local rewrite is returned instead, however little
-*    it saves, so "Please explain DNS. Thanks" loses its "Please" and "Thanks" with no LLM call.
+*    wordy phrases) finish the job (localIsFinished: no cuttable issue left, and either enough saved or no
+*    politeness left at all), that rewrite is returned with no Optimizer or Validator call (not with answers,
+*    which need the Optimizer). This is tried even when the Auditor found no issues, since it's free.
+*    Where 1c or 1d would return the prompt unchanged, any local rewrite is returned instead, so
+*    "Please explain DNS. Thanks" loses its "Please" and "Thanks" with no LLM call.
 * 1c. Otherwise, if the Auditor found nothing a rewrite can cut (auditor.cuttableIssues: no issues, or style
 *    issues alone) and the prompt is under MIN_TOKENS_TO_LET_OPTIMIZER_LOOK tokens, the original prompt is
 *    returned unchanged with no LLM call: a short prompt with nothing to cut is trusted as clean. At or above that length, the Optimizer gets a look anyway even with no issues, since the
@@ -418,10 +439,9 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
                      and isEnglish(prompt))
 
     #The local rewrite is the whole rewrite, with no Optimizer or Validator call, when the Optimizer won't run, or when
-    #it saves enough and leaves nothing for the rule checks to flag. One that leaves other issues is offered to the
-    #Optimizer, and is the fallback if no LLM rewrite passes
-    if localResult and not answers and (not optimizerRuns or offeredLocal and not runRuleCheck(
-            localResult.optimizedPrompt, profile.skipChecks)):
+    #it's finished (localIsFinished: nothing left that a rewrite can cut), however little it saved. One that leaves
+    #cuttable issues is offered to the Optimizer when it saves enough, and is the fallback if no LLM rewrite passes
+    if localResult and not answers and (not optimizerRuns or localIsFinished(localResult, profile.skipChecks)):
         hook.updateStage("optimizing")
         hook.saveOptimization(localResult)
         orchestrationResult = acceptLocal(prompt, clarified, localResult, auditResult, [], vagueness, promptTypes, hook)

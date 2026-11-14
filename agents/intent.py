@@ -1,9 +1,9 @@
+import re
 import unicodedata
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from spacy.tokens import Span, Token
 from agents.auditor import loadNlp
-from agents.locks import contentWords
 from agents.prompt_types import CODE_BLOCK_RE
 
 #Action classes and the verbs (lemmas) that signal them
@@ -74,6 +74,19 @@ def isNonLatinLetter(char: str) -> bool:
 #Low, since any amount of unreadable script text means the English-only local checks can't trust the prompt
 MIN_NON_LATIN_SHARE = 0.2
 
+#Request idioms whose verb the dependency walk (unwrap) doesn't reach: the request hangs off an "if" clause or a
+#"to" under a root that isn't a request ("I'd love it if you could COMPARE...", "Is it possible for you to
+#SUGGEST...?"). Read as a "love it" task or as a question, a faithful rewrite to the imperative then looked like a
+#different task: on evals/prompts.jsonl (11/13/2026) that discarded 11 correct local rewrites. The verb after the
+#idiom is the request, addressed to the model, and the sentence isn't a question. "Is it possible to..." without
+#"for you" stays a question, as in local_rewrite.py
+REQUEST_IDIOM_RE = re.compile(
+    r"^\W*(?:(?:hi|hey|hello)(?: there)?[,!.]*\s+)?"
+    r"(?:i(?:'d| would) (?:really |greatly |truly )?(?:like|love|appreciate) (?:it )?if you (?:could|would|can)"
+    r"|(?:is it|would it be) possible for you to"
+    r"|i (?:was|am) (?:just )?wondering if you (?:could|would|can))"
+    r"(?: (?:please|kindly|possibly|maybe|perhaps))*(?: help me(?: to| and)?)?\s+(?P<verb>[a-z]+)", re.IGNORECASE)
+
 @dataclass(frozen=True)
 class Action:
     actionClass: str #a key of ACTION_CLASSES, QUESTION or UNCLEAR
@@ -137,6 +150,14 @@ def findAnchorVerb(sentence):
         if first is not None and first.lemma_.lower() in VERB_CLASS:
             return first
     return root
+
+#The verb a request idiom (REQUEST_IDIOM_RE) wraps in this sentence, or None when the sentence doesn't start with one
+def idiomVerb(sentence) -> Token | None:
+    idiom = REQUEST_IDIOM_RE.match(sentence.text)
+    if idiom is None:
+        return None
+    start = sentence.start_char + idiom.start("verb")
+    return next((token for token in sentence if token.idx == start), None)
 
 #Walks past wrapper verbs to the verb they wrap ("help me fix" -> fix)
 def unwrap(verb):
@@ -297,7 +318,9 @@ def classifyVerb(verb, question: bool, wrapped: bool) -> str | None:
 * @post
 * 1. Code blocks are removed first, so code isn't parsed as English.
 * 2. A prompt that isn't English returns an Intent with isEnglish False and no actions.
-* 3. Each sentence's request verb is found past polite wrappers ("could you please help me fix").
+* 3. Each sentence's request verb is found past polite wrappers ("could you please help me fix"), and past the
+*    idioms the parse doesn't unwrap (REQUEST_IDIOM_RE: "I'd love it if you could compare", "is it possible for
+*    you to suggest"), which are requests, not questions.
 * 4. Negated verbs ("don't write code") are constraints, not actions, and are skipped.
 * 5. Verbs joined to the request by "and"/"or" are separate actions; "or" sets hasAlternatives.
 * 6. Sentences that only add context or constraints ("Keep it short.", "I have a knee injury.") add nothing.
@@ -326,12 +349,18 @@ def parseIntent(prompt: str) -> Intent | None:
         return intent
 
     for sentence in doc.sents:
-        anchor = findAnchorVerb(sentence)
-        verb = unwrap(anchor)
-        question = isQuestion(sentence, anchor)
-        wrapped = verb.i != anchor.i or anchor.lemma_.lower() in WRAPPER_VERBS
-        if not question and not isDirective(sentence, anchor):
-            continue
+        requested = idiomVerb(sentence)
+        if requested is not None:
+            #"I'd love it if you could compare...": the request is "compare", not a question and not "love"
+            anchor = verb = requested
+            question, wrapped = False, True
+        else:
+            anchor = findAnchorVerb(sentence)
+            verb = unwrap(anchor)
+            question = isQuestion(sentence, anchor)
+            wrapped = verb.i != anchor.i or anchor.lemma_.lower() in WRAPPER_VERBS
+            if not question and not isDirective(sentence, anchor):
+                continue
         for current in [verb] + [child for child in verb.children if child.dep_ == "conj" and child.pos_ == "VERB"]:
             if any(child.dep_ == "neg" for child in current.children):
                 continue
@@ -383,12 +412,26 @@ def describeIntent(intent: Intent | None) -> list[str]:
     return lines
 
 """
+* @brief Every word of a text as its lemma and as written, lowercased, for findIntentChanges.
+* @post
+* 1. Unlike locks.contentWords it keeps stop words and tokens that aren't letters: what a task acts on can be a URL,
+*    inline code or "US" (a stop word), and a rewrite that kept it has to be seen to. With the content-word set,
+*    7 faithful local rewrites of evals/prompts.jsonl were reported as dropping their object (11/13/2026), every one
+*    a URL, code or a stop word.
+* 2. Cached by text: one run checks several rewrites of the same prompt.
+"""
+@lru_cache(maxsize=1024)
+def wordForms(text: str) -> frozenset[str]:
+    nlp = loadNlp()
+    return frozenset(form for token in nlp(text) if not token.is_space for form in (token.lemma_.lower(), token.lower_))
+
+"""
 * @brief Compares the actions of an optimized rewrite against the original's. Runs locally, no API call.
 * @post
 * 1. Every action of the original must still be asked for in the rewrite, by the same class
 *    (or a compatible one: a question may become "Explain..."). The verb itself may change ("create" -> "write").
 * 2. The main noun each action acts on ("bug" in "fix this bug") and any proper noun in it
-*    ("French" in "the French Revolution") must still appear in the rewrite.
+*    ("French" in "the French Revolution") must still appear in the rewrite (wordForms).
 * 3. UNCLEAR actions aren't checked: the rewrite may state them more plainly.
 * 4. If the original offers alternatives ("or") and the rewrite doesn't, that's reported.
 * 5. Nothing is checked if the spaCy model is missing or the original isn't English.
@@ -402,7 +445,7 @@ def findIntentChanges(original: str, rewrite: str) -> list[str]:
         return []
 
     rewriteClasses = {action.actionClass for action in after.actions}
-    rewriteWords = contentWords(CODE_BLOCK_RE.sub("\n", rewrite))
+    rewriteWords = wordForms(CODE_BLOCK_RE.sub("\n", rewrite.replace("’", "'")))
     reasons = []
     for action in before.actions:
         if action.actionClass == UNCLEAR:

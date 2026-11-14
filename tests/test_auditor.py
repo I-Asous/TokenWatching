@@ -170,6 +170,18 @@ def test_estimateRemovableTokens_skips_code_blocks():
     prompt = "Fix this:\n```python\n# thanks, please just work\ndef add(a, b): return a - b\n```"
     assert auditor.estimateRemovableTokens(prompt)[0] == 0
 
+#Politeness the prompt asks to be written is content, not filler: only the wrapper aimed at the model counts
+@pytest.mark.parametrize("prompt, spans", [
+    ("Please could you kindly help me write an email. Add please in the beginning and thank you in the end",
+     ["Please", "could you kindly help me"]),
+    ("Write a reply and end it with thanks and kind regards.", []),
+    ("Start the message with the word please.", []),
+    ("Could you write a thank you note for my aunt?", ["Could you"]),
+    ("Tell me a joke, thanks!", ["thanks!"]),
+])
+def test_estimateRemovableTokens_keeps_requested_politeness(prompt, spans):
+    assert auditor.estimateRemovableTokens(prompt)[2] == spans
+
 #Overlapping matches ("could you please" and "please") count once
 def test_estimateRemovableTokens_merges_overlaps():
     assert auditor.estimateRemovableTokens("Could you please list three fruits?")[2] == ["Could you please"]

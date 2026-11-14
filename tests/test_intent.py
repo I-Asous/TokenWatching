@@ -115,6 +115,22 @@ def test_verb_classes_dont_overlap():
 def test_buried_polite_requests(prompt, expected):
     assert actions(prompt) == [expected]
 
+#Idioms the dependency parse doesn't unwrap are requests to the model: not a question, not a "love it" task
+@pytest.mark.parametrize("prompt, actionClass, verb, objectWord", [
+    ("I'd love it if you could compare Postgres and MongoDB for a small e-commerce app.", "compare", "compare", "Postgres"),
+    ("Hi! Is it possible for you to suggest gift ideas under $50 for a dad who likes jazz?", "generate", "suggest", "gift"),
+    ("I would really appreciate it if you could translate this email into French.", "transform", "translate", "email"),
+    ("I was wondering if you could please summarize them in a tidy list.", "extract", "summarize", "them"),
+])
+def test_request_idioms_are_requests(prompt, actionClass, verb, objectWord):
+    intent = detectIntent(prompt)
+    assert [(action.actionClass, action.verb) for action in intent.actions] == [(actionClass, verb)]
+    assert objectWord in (intent.primary.object or "")
+
+#Without "for you", "is it possible to" asks whether something can be done
+def test_is_it_possible_to_is_a_question():
+    assert detectIntent("Is it possible to write a for loop in bash?").primary.actionClass == QUESTION
+
 #"Give me a summary of X": the noun is the action, X is what it acts on
 def test_nominal_action():
     action = detectIntent("Give me a quick summary of the French Revolution.").primary
@@ -163,6 +179,16 @@ def test_mostly_english_prompt_with_a_foreign_word_is_english():
     ("List 5 common causes of a slow laptop and how to fix each.", "List 5 causes of a slow laptop and a fix for each."),
     ("Can you help me with my essay?", "Help with my essay."),
     ("¿Podrías ayudarme a escribir un poema sobre el mar?", "Escribe un poema sobre el mar."),
+    #What a task acts on can be a URL, inline code or a stop word ("US"), none of them a content word
+    ("Please summarize https://example.com/q3-report.pdf and quote the line 'revenue grew 12%' exactly.",
+     "Summarize https://example.com/q3-report.pdf and quote the line 'revenue grew 12%' exactly."),
+    ("Hi! Could you please explain what `Array.prototype.flatMap` does and when I'd use it instead of `map`?",
+     "Explain what `Array.prototype.flatMap` does and when I'd use it instead of `map`."),
+    ("Explain how a bill becomes law in the US Congress. Thanks!", "Explain how a bill becomes law in the US Congress."),
+    #A request idiom rewritten to the imperative is the same task
+    ("Hi! I'd love it if you could compare Postgres and MongoDB for a small e-commerce app.",
+     "Compare Postgres and MongoDB for a small e-commerce app."),
+    ("Hi! Is it possible for you to suggest exercises to strengthen my knees?", "Suggest exercises to strengthen my knees."),
 ])
 def test_findIntentChanges_allows_kept_tasks(original, rewrite):
     assert findIntentChanges(original, rewrite) == []
@@ -176,6 +202,7 @@ def test_findIntentChanges_allows_kept_tasks(original, rewrite):
     ("Give me a summary of the French Revolution.", "Summarize the Russian Revolution.", "French Revolution"),
     ("What is the capital of France?", "Write a poem about France.", "question dropped"),
     ("Fix the login bug or rewrite the auth module.", "Fix the login bug and rewrite the auth module.", '"or"'),
+    ("Is it possible for you to suggest exercises for my knees?", "Explain how the knee works.", "task dropped or changed"),
 ])
 def test_findIntentChanges_reports_changes(original, rewrite, expected):
     reasons = findIntentChanges(original, rewrite)

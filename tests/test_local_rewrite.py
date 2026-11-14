@@ -95,6 +95,7 @@ def test_deleteFiller_keeps_words_the_prompt_is_about(prompt, kept):
     ("Explain DNS. Thanks a lot for this.", "Explain DNS."),
     ("Explain DNS. I would really appreciate it. Thanks!", "Explain DNS."),
     ("Explain DNS. Any help is greatly appreciated!", "Explain DNS."),
+    ("Explain DNS. Thanks in advance, you're a lifesaver!", "Explain DNS."),
 ])
 #A closing sentence goes whole, so it can't leave "For helping with this." behind
 def test_deleteFiller_removes_whole_closing_sentences(prompt, kept):
@@ -102,10 +103,63 @@ def test_deleteFiller_removes_whole_closing_sentences(prompt, kept):
 
 @pytest.mark.parametrize("prompt", [
     "Write a bio. Thank you very much, and I look forward to seeing what you come up with.",
-    "Write a bio. I'd really appreciate it if you could keep it short.",
+    "Write a bio. I'd really appreciate it, and please keep it short.",
 ])
 #A closing that also asks or says something else is kept
 def test_deleteFiller_keeps_closings_with_other_content(prompt):
+    assert deleteFiller(prompt)[0] == prompt
+
+@pytest.mark.parametrize("prompt, kept", [
+    ("Write a bio. I'd really appreciate it if you could keep it short.", "Write a bio. Keep it short."),
+    ("Would you kindly make an 8-week plan to go from walking to running a 5K?",
+     "Make an 8-week plan to go from walking to running a 5K."),
+    ("Could you please turn these notes into a tidy summary?", "Turn these notes into a tidy summary."),
+    ("I was wondering if you could possibly help me write a quick email to my landlord.",
+     "Write a quick email to my landlord."),
+    ("Is it possible for you to refactor this function to remove the nested ifs:",
+     "Refactor this function to remove the nested ifs:"),
+    ("I would love it if you could estimate how much paint I need for a 12-by-14-foot bedroom.",
+     "Estimate how much paint I need for a 12-by-14-foot bedroom."),
+    ("Can you fix this? It returns -1 for add(1, 2).", "Fix this. It returns -1 for add(1, 2)."),
+    ("Could you check my code for off-by-one errors?", "Check my code for off-by-one errors."),
+    ("Kindly send me the report by Friday.", "Send me the report by Friday."),
+])
+#An unambiguous request wrapper ("could you please", "I'd appreciate it if you could", "kindly") goes before any
+#verb; a bare "can you" goes before a verb acting on the person's own material ("fix this", "check my code")
+def test_deleteFiller_removes_request_idioms_before_any_verb(prompt, kept):
+    assert deleteFiller(prompt)[0] == kept
+
+@pytest.mark.parametrize("prompt", [
+    "Can you make bread without yeast?",
+    "Could you fix a flat tire with glue?",
+    "Could you please not use jargon?",
+    "Could you please help with my essay?",
+    "Would you kindly, if it's not too much trouble, explain DNS?",
+])
+#A bare wrapper before a verb about the world stays a question, and no wrapper goes before a word that can't head
+#the request (a negation, "help with", a pause)
+def test_deleteFiller_keeps_wrappers_that_would_leave_a_question_or_a_fragment(prompt):
+    assert deleteFiller(prompt)[0] == prompt
+
+@pytest.mark.parametrize("prompt, kept", [
+    ("Sorry to bother you, but could you please summarize this paragraph in one sentence?",
+     "Summarize this paragraph in one sentence."),
+    ("Hey, sorry to bother you, but I've been stuck on this for hours. Explain the error.",
+     "I've been stuck on this for hours. Explain the error."),
+    ("Sorry if this is a dumb question. What is DNS?", "What is DNS?"),
+    ("Sorry, quick question: what's 15% of 80?", "Quick question: what's 15% of 80?"),
+    ("Sorry to bother you. Explain DNS.", "Explain DNS."),
+])
+#An apology opening the prompt goes, with the "but" after it, and a question after it keeps its "?"
+def test_deleteFiller_removes_opening_apologies(prompt, kept):
+    assert deleteFiller(prompt)[0] == kept
+
+@pytest.mark.parametrize("prompt", [
+    "Write a reply to my landlord. Sorry to bother you, but the heater is still broken.",
+    "Sorry I missed the meeting, write an apology to the team.",
+])
+#An apology after the opening may be a line the person wants written, and a bare "sorry" isn't an apology to the model
+def test_deleteFiller_keeps_apologies_that_may_be_content(prompt):
     assert deleteFiller(prompt)[0] == prompt
 
 #"Would you mind telling me" can't lose its wrapper by deleting: "telling" would have to be reworded

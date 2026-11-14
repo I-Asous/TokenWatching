@@ -665,6 +665,42 @@ def test_runPipeline_low_saving_local_rewrite_not_offered(fakeAgents, monkeypatc
     orchestrator.runPipeline(PROMPT)
     assert fake.offers[0]["localResult"] is None
 
+#A local rewrite that leaves no politeness at all is the whole answer, however little it saves: the Optimizer would
+#only be called to look for what the checks already say isn't there. One that leaves some, under the Auditor's bar,
+#still goes to the Optimizer (test_runPipeline_low_saving_local_rewrite_goes_to_optimizer)
+def test_runPipeline_finished_local_rewrite_skips_optimizer_whatever_it_saves(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["About 3 of 17 tokens are politeness, hedging or filler that can be cut: 'Please'"])
+    lowSaving = replace(LOCAL_REWRITE, optimizedPrompt=PROMPT.replace("Please, ", ""), tokensSaved=2)
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: lowSaving)
+    monkeypatch.setattr(orchestrator, "runRuleCheck", lambda *args: [])
+    monkeypatch.setattr(orchestrator, "estimateRemovableTokens", lambda text: (0, 18, []))
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert fake.optimizerCalls == []
+    assert fake.validatorCalls == []
+    assert result.wasOptimized is True
+    assert result.finalPrompt == lowSaving.optimizedPrompt
+
+#What's left on the local rewrite is judged by the gate a fresh prompt is held to: style issues alone on a short
+#rewrite don't send it to the Optimizer, a cuttable issue does, and so do style issues on a long rewrite
+@pytest.mark.parametrize("leftIssues, localTokens, optimizerRuns", [
+    pytest.param([f"{ADVERBS_ISSUE} (4 of 33 words)"], 40, False, id="style-only-short"),
+    pytest.param(["About 7 of 27 tokens are politeness, hedging or filler that can be cut: 'I was wondering if you could'"],
+                 40, True, id="filler-left"),
+    pytest.param([f"{ADVERBS_ISSUE} (4 of 33 words)"], orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK, True, id="style-only-long"),
+])
+def test_runPipeline_local_rewrite_is_finished_by_the_prompt_gate(fakeAgents, monkeypatch, leftIssues, localTokens,
+                                                                   optimizerRuns):
+    fake = fakeAgents(issues=["filler"], rewrites=[replace(LOCAL_REWRITE, action="local")])
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    monkeypatch.setattr(orchestrator, "runRuleCheck", lambda *args: leftIssues)
+    monkeypatch.setattr(orchestrator, "localTokenCount", lambda text: localTokens)
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert bool(fake.optimizerCalls) is optimizerRuns
+    assert result.wasOptimized is True
+    assert result.finalPrompt == REWRITE
+
 #When no LLM rewrite passes, the local rewrite is returned instead of the original
 def test_runPipeline_falls_back_to_local_rewrite(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler", "long sentences"], rewrites=[("Compose a short story about a dragon.", 10)] * 2,

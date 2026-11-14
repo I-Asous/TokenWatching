@@ -61,6 +61,26 @@ POLITENESS_PATTERNS = [
     r"\bsorry (?:to bother you|for the trouble|if this is (?:a )?(?:dumb|stupid|silly) question)\b[!.]*",
 ]
 POLITENESS_RE = re.compile("|".join(f"(?:{pattern})" for pattern in POLITENESS_PATTERNS), re.IGNORECASE | re.MULTILINE)
+#Politeness the prompt asks to be written, not politeness aimed at the model: "Add please in the beginning and
+#thank you in the end", "start it with the word please", "write a thank you note". Cutting these words changes
+#what's asked for, so maskProtected blanks them like quoted text. Only the polite words in the `word` group are blanked
+MENTIONED_WORDS = r"please|thank\s+you|thanks|kindly|sorry|cheers|(?:best\s+|kind\s+|warm\s+)?regards"
+MENTIONED_LIST = rf"(?:{MENTIONED_WORDS})(?:\s*(?:,|and|or|&)\s*(?:{MENTIONED_WORDS}))*"
+MENTIONED_POLITENESS_RES = [
+    #the object of a verb that puts words in the output: "add please", "say thanks", "end it with thank you"
+    re.compile(r"\b(?:add|adding|include|including|insert|inserting|put|say|says|saying|"
+               r"(?:start|begin|end|close|finish|open|sign\s+off)(?:\s+(?:it|them|the\s+\w+))?\s+with)"
+               r"\s+(?:(?:the\s+)?(?:words?|phrase)\s+|an?\s+)?[\"']?"
+               rf"(?P<word>{MENTIONED_LIST})\b", re.IGNORECASE),
+    #named as a word: "the word please", "the phrase thank you"
+    re.compile(rf"\b(?:words?|phrase)\s+[\"']?(?P<word>{MENTIONED_LIST})\b", re.IGNORECASE),
+    #placed somewhere in the output: "thank you in the end", "please at the start"
+    re.compile(rf"\b(?P<word>{MENTIONED_LIST})\s+(?:at|in|to)\s+the\s+(?:very\s+)?"
+               r"(?:beginning|start|end|top|bottom|close)\b", re.IGNORECASE),
+    #the kind of thing to write: "a thank you note", "a sorry message"
+    re.compile(rf"\ban?\s+(?P<word>{MENTIONED_LIST})\s+(?:note|message|email|e-mail|card|letter|text|reply)\b",
+               re.IGNORECASE),
+]
 #Wordy phrases and a shorter form that means the same in any sentence, so they can be replaced without an LLM.
 #Phrases whose short form depends on the words around them ("be able to", "the majority of the") are left to the Optimizer
 WORDY_PHRASES = {
@@ -185,8 +205,10 @@ def estimateCost(token_count: int, rate_per_1k: float | None = None) -> float:
 * 1. Code blocks and quoted text ("Please do not touch") are blanked: they're the user's material, not their wording.
 * 2. Sentences that make a request optional ("Maybe add tests.", vagueness.py) are blanked, since
 *    cutting their "maybe" turns an option into a requirement.
-* 3. The import is done here, not at the top: vagueness.py imports this module (for loadNlp).
-* 4. Cached by text: the filler, wordy-phrase and local-rewrite checks each mask the same few texts.
+* 3. Politeness the prompt asks to be written ("Add please in the beginning", MENTIONED_POLITENESS_RES) is blanked,
+*    since it's what the person wants in the output, not wording aimed at the model.
+* 4. The import is done here, not at the top: vagueness.py imports this module (for loadNlp).
+* 5. Cached by text: the filler, wordy-phrase and local-rewrite checks each mask the same few texts.
 """
 @lru_cache(maxsize=1024)
 def maskProtected(text: str) -> str:
@@ -196,6 +218,10 @@ def maskProtected(text: str) -> str:
     masked = QUOTE_RE.sub(blank, CODE_BLOCK_RE.sub(blank, text))
     for sentence in findOptionalMarkers(text):
         masked = re.sub(re.escape(sentence), blank, masked)
+    for pattern in MENTIONED_POLITENESS_RES:
+        for match in pattern.finditer(masked):
+            start, end = match.span("word")
+            masked = masked[:start] + re.sub(r"\S", " ", masked[start:end]) + masked[end:]
     return masked
 
 """
