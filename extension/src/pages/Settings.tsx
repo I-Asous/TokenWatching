@@ -114,9 +114,11 @@ export default function Settings() {
 
         <section className="settings-section">
           <label htmlFor="rewrite-attempts">Maximum rewrite attempts</label>
-          <p>Each attempt may call the optimizer and validator. More attempts can improve the result, but may take longer.</p>
+          <p id="rewrite-attempts-help">Unavailable until the backend supports this setting. The server currently controls the attempt limit.</p>
           <select
             id="rewrite-attempts"
+            disabled
+            aria-describedby="rewrite-attempts-help"
             value={preferences.maxOptimizationAttempts}
             onChange={(event) => void updatePreferences({
               maxOptimizationAttempts: Number(event.target.value),

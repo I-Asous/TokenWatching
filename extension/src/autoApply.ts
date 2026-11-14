@@ -2,7 +2,7 @@ import { getPromptTarget, type CapturedPrompt } from "./promptCapture";
 import { loadPreferences } from "./settings";
 
 export type PromptSource = CapturedPrompt & { tabId: number };
-type OptimizedResult = { wasOptimized: boolean; finalPrompt: string; error?: string | null };
+type OptimizedResult = { wasOptimized: boolean; finalPrompt: string; error?: string | null; needsClarification?: boolean };
 
 export async function prepareAutoApply(target: string): Promise<PromptSource | null> {
   try {
@@ -20,7 +20,7 @@ export async function prepareAutoApply(target: string): Promise<PromptSource | n
 
 export async function autoApplyResult(source: PromptSource | null, result: OptimizedResult, target: string) {
   const unchanged = (message: string | null = null) => ({ source, message });
-  if (!result.wasOptimized || result.error || !result.finalPrompt.trim()) return unchanged();
+  if (!result.wasOptimized || result.error || result.needsClarification || !result.finalPrompt.trim()) return unchanged();
   try {
     if (!(await loadPreferences()).autoApplyOptimizedPrompt) return unchanged();
     if (!source || source.target !== target) return unchanged("Automatic fill skipped: no matching chat input was captured.");

@@ -2,8 +2,9 @@ export type OrchestrationRequest = {
   prompt: string;
   target: string;
   optimizeFurther?: boolean;
-  // the user's own Anthropic key, only sent with optimizeFurther
+  // The user's own Anthropic key, only sent with the AI pass.
   apiKey?: string;
+  answers?: Array<{ question: string; answer: string }>;
 };
 
 export type OptimizationAttempt = {
@@ -17,6 +18,7 @@ export type OptimizationAttempt = {
 };
 
 export type OrchestrationResponse = {
+  originalPrompt?: string;
   finalPrompt: string;
   wasOptimized: boolean;
   error?: string | null;
@@ -35,11 +37,14 @@ export type OrchestrationResponse = {
   }>;
   canOptimizeFurther?: boolean;
   needsClarification?: boolean;
+  // Only an explicit server confirmation means the supplied answers were used.
+  answersApplied?: boolean;
   questions?: string[];
+  vagueness?: { level?: string; questions?: string[] };
 };
 
 export const STAGE_MESSAGES: Record<string, string> = {
-  auditing: "Calculating cost",
+  auditing: "Auditing your prompt",
   optimizing: "Optimizing prompt",
   validating: "Checking the meaning stayed the same",
 };
@@ -47,7 +52,7 @@ export const STAGE_MESSAGES: Record<string, string> = {
 export function optimizationMessage(result: OrchestrationResponse): string {
   if (result.error?.includes("authentication_error")) return "Your Anthropic API key was rejected. Check it in Settings.";
   if (result.error) return `Optimization failed: ${result.error}`;
-  if (result.needsClarification) return "Add the requested details to your prompt and submit it again.";
+  if (result.needsClarification) return "The optional rewrite needs more detail. Your current prompt was kept.";
   if (result.canOptimizeFurther) return "Free cleanup complete. An optional rewrite may make this clearer.";
   if (result.attempts?.some((attempt) => !attempt.passed)) return "No rewrite passed validation; original kept.";
   return "Original prompt kept; no further changes needed.";

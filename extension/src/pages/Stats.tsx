@@ -1,13 +1,17 @@
 import "chart.js/auto";
 import { Chart, type Plugin } from "chart.js";
 import { useEffect, useState } from "react";
+import { useAuth } from "@clerk/chrome-extension";
 import { Bar } from "react-chartjs-2";
 import { useApi } from "../api";
 import type { PromptActivity } from "../types";
 import { usePreferences } from "../hooks/usePreferences";
 import { formatUsd, inputTokenCost, inputTokenRate } from "../pricing";
+import AuditIssueChart from "../components/AuditIssueChart";
+import { useAuditIssueStats } from "../hooks/useAuditIssueStats";
 
 type StatsRange = "today" | "week" | "month";
+type SavedHistory = { userId: string; records: PromptActivity[]; loading: boolean; error: string };
 
 Chart.defaults.font.family = "Inter, Arial, sans-serif";
 
@@ -46,31 +50,42 @@ function thisMonth(): string {
 }
 
 export default function Stats() {
+  const { userId } = useAuth();
   const api = useApi();
   const preferences = usePreferences();
-  const [records, setRecords] = useState<PromptActivity[]>([]);
+  const [history, setHistory] = useState<SavedHistory | null>(null);
   const [selectedMonth, setSelectedMonth] = useState(thisMonth);
   const [selectedRange, setSelectedRange] = useState<StatsRange>("week");
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
+  const currentHistory = userId && history?.userId === userId ? history : null;
+  const records = currentHistory?.records ?? [];
+  const isLoading = Boolean(userId) && (!currentHistory || currentHistory.loading);
+  const loadError = currentHistory?.error ?? "";
 
   useEffect(() => {
+    if (!userId) { setHistory(null); return; }
+    const ownerId = userId;
     let active = true;
-    api("/prompt-w-optimized")
-      .then((data: PromptActivity[]) => {
-        if (active) setRecords(data);
-      })
-      .catch((error: unknown) => {
-        if (active) setLoadError(error instanceof Error ? error.message : "Could not load stats.");
-      })
-      .finally(() => {
-        if (active) setIsLoading(false);
-      });
+    let version = 0;
+    async function refreshHistory() {
+      const request = ++version;
+      setHistory((current) => ({ userId: ownerId, records: current?.userId === ownerId ? current.records : [], loading: true, error: "" }));
+      try {
+        const data: PromptActivity[] = await api("/prompt-w-optimized");
+        if (active && request === version) setHistory({ userId: ownerId,
+          records: data.filter((record) => record.user_id === undefined || record.user_id === ownerId), loading: false, error: "" });
+      } catch (error: unknown) {
+        if (active && request === version) setHistory({ userId: ownerId, records: [], loading: false,
+          error: error instanceof Error ? error.message : "Could not load stats." });
+      }
+    }
+    void refreshHistory();
+    window.addEventListener("prompt-history-updated", refreshHistory);
 
     return () => {
       active = false;
+      window.removeEventListener("prompt-history-updated", refreshHistory);
     };
-  }, [api]);
+  }, [api, userId]);
 
   const today = dateKey(new Date());
   const todayRecords = records.filter((record) => dateKey(record.org_prompt_input_time) === today);
@@ -104,11 +119,14 @@ export default function Stats() {
       ? "Amount Saved This Week"
       : `Amount Saved in ${periodName}`;
   const periodTokensSaved = sumSaved(periodRecords);
-  const pricedSavings = preferences ? periodRecords.flatMap((record) => {
+  const savingsFor = (items: PromptActivity[]) => preferences ? items.flatMap((record) => {
     const cost = inputTokenCost(record.tokens_saved, inputTokenRate(preferences.inputTokenPrices, record.target));
     return cost === null ? [] : [cost];
   }) : [];
+  const pricedSavings = savingsFor(periodRecords);
+  const overallPricedSavings = savingsFor(records);
   const estimatedSavings = pricedSavings.reduce((sum, cost) => sum + cost, 0);
+  const overallEstimatedSavings = overallPricedSavings.reduce((sum, cost) => sum + cost, 0);
   const periodOriginalTokens = periodRecords.reduce((sum, item) => sum + (item.org_prompt_tokens ?? 0), 0);
   const periodReductionPercent = periodOriginalTokens > 0 ? (periodTokensSaved / periodOriginalTokens) * 100 : 0;
   const totalTokensSaved = sumSaved(records);
@@ -120,6 +138,11 @@ export default function Stats() {
   const promptsWithoutTokensSaved = periodRecords.length - promptsWithTokensSaved;
 
   const [year = new Date().getFullYear(), month = new Date().getMonth() + 1] = selectedMonth.split("-").map(Number);
+  const auditPeriodStart = selectedRange === "today" ? new Date(new Date().setHours(0, 0, 0, 0))
+    : selectedRange === "week" ? weekStart : new Date(year, month - 1, 1);
+  const auditPeriodEnd = selectedRange === "today" ? new Date(auditPeriodStart.getFullYear(), auditPeriodStart.getMonth(), auditPeriodStart.getDate() + 1)
+    : selectedRange === "week" ? weekEnd : new Date(year, month, 1);
+  const auditStats = useAuditIssueStats(records, auditPeriodStart.getTime(), auditPeriodEnd.getTime());
   const daysInMonth = new Date(year, month, 0).getDate();
   const weekCount = Math.ceil(daysInMonth / 7);
   const monthChartLabels = Array.from({ length: weekCount }, (_, index) => {
@@ -178,11 +201,6 @@ export default function Stats() {
         ))}
       </div>
       <div className="activity-grid">
-        {pricedSavings.length > 0 && <section className="activity-card activity-card-cost" aria-label="Estimated input-token cost saved">
-          <h5>Estimated Cost Saved</h5>
-          <strong className="activity-total">{formatUsd(estimatedSavings)}</strong>
-          <span className="activity-caption">{pricedSavings.length} of {periodRecords.length} prompts · current input-token rates</span>
-        </section>}
         <section className="activity-card" aria-label={`${periodName} prompt count`}>
           <h5>{`${periodName} Prompts`}</h5>
           <strong className="activity-total">{periodRecords.length}</strong>
@@ -198,6 +216,11 @@ export default function Stats() {
           <strong className="activity-total">{periodReductionPercent.toFixed(1)}%</strong>
           <span className="activity-caption">of original tokens</span>
         </section>
+        {pricedSavings.length > 0 && <section className="activity-card activity-card-cost" aria-label={`Estimated input-token cost saved ${periodName.toLowerCase()}`}>
+          <h5>Estimated Cost Saved</h5>
+          <strong className="activity-total">{formatUsd(estimatedSavings)}</strong>
+          <span className="activity-caption">{pricedSavings.length} of {periodRecords.length} prompts · current input-token rates</span>
+        </section>}
         <section className="activity-card activity-card-overall" aria-label="All-time token reduction across all prompts">
           <h5>All-Time Reduction</h5>
           <strong className="activity-total">{overallReductionPercent.toFixed(1)}%</strong>
@@ -205,6 +228,11 @@ export default function Stats() {
             {totalTokensSaved.toLocaleString()} of {totalOriginalTokens.toLocaleString()} original tokens saved
           </span>
         </section>
+        {overallPricedSavings.length > 0 && <section className="activity-card activity-card-overall activity-card-cost" aria-label="Overall estimated input-token cost saved across all prompts">
+          <h5>Overall Estimated Cost Saved</h5>
+          <strong className="activity-total">{formatUsd(overallEstimatedSavings)}</strong>
+          <span className="activity-caption">{overallPricedSavings.length} of {records.length} prompts · current input-token rates</span>
+        </section>}
       </div>
 
       <div className="stats-outcome-grid" aria-label="Prompt token savings counts">
@@ -282,6 +310,8 @@ export default function Stats() {
           />
         </div>
       )}
+      <AuditIssueChart {...auditStats} periodLabel={periodName} loading={isLoading || auditStats.loading}
+        error={[loadError ? `Could not load saved optimization history: ${loadError}` : "", auditStats.error].filter(Boolean).join(" ")} />
     </div>
   );
 }
