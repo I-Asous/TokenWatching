@@ -11,8 +11,8 @@ except ImportError:
 from anthropic import APIConnectionError
 from agents import orchestrator
 from agents.auditor import AuditResult, ADVERBS_ISSUE, TOKEN_RATIO_ISSUE
-from agents.optimizer import (OptimizationResult, Answer, Rewrite, ToolContext, findSubmissionProblems,
-                              MAX_TOOL_TURNS, MAX_VALIDATIONS)
+from agents.optimizer import (OptimizationResult, Answer, Rewrite, ToolContext, findSubmissionProblems, refuse,
+                              MAX_TOOL_TURNS, MAX_VALIDATIONS, MAX_REFUSALS_OF_A_KIND, REFUSAL_SAVING)
 from agents.validator import ValidationResult, ValidatorReplyError
 from agents.prompt_types import PROFILES
 #The real local rewrite and filler check, for the tests that turn them back on
@@ -54,7 +54,8 @@ class FakeAgents:
     #optimizer.findSubmissionProblems (the local checks, then offers["validate"], the orchestrator's
     #SubmissionValidator), after the scripted saving is held to offers' minimum the way the real loop holds the
     #measured one. It's returned once accepted; a refusal moves on to the next reply, as a revision in the same
-    #conversation would. Out of replies, turns (MAX_TOOL_TURNS) or reviews (MAX_VALIDATIONS), the prompt comes back
+    #conversation would. Out of replies, turns (offers' maxTurns, MAX_TOOL_TURNS by default) or reviews
+    #(MAX_VALIDATIONS), or after MAX_REFUSALS_OF_A_KIND refusals for the same reason, the prompt comes back
     #unchanged. A reply is (rewrite, tokensSaved) or (rewrite, tokensSaved, percentSaved); percentSaved defaults to
     #tokensSaved * 5, as for a 20-token prompt
     def optimizePrompt(self, prompt, issues, target, mustPreserve=None, typeRules="", **offers):
@@ -64,8 +65,9 @@ class FakeAgents:
         self.prompts.append(prompt)
         self.offers.append(offers)
         self.optimizerCalls.append(list(issues))
-        context = ToolContext(checkAgainst=offers.get("checkAgainst"), validate=offers.get("validate"), target=target)
-        for _ in range(MAX_TOOL_TURNS):
+        context = ToolContext(checkAgainst=offers.get("checkAgainst"), validate=offers.get("validate"), target=target,
+                              maxTurns=offers.get("maxTurns", MAX_TOOL_TURNS))
+        for _ in range(context.maxTurns):
             if self.submissions == len(self.rewrites):
                 break
             reply = self.rewrites[self.submissions]
@@ -76,20 +78,20 @@ class FakeAgents:
             result = self.result(prompt, rewrite, tokensSaved, percent[0] if percent else tokensSaved * 5.0)
             if rewrite == prompt:
                 return result
-            refusal = (self.savingRefusal(result, offers)
+            refusal = (self.savingRefusal(result, offers, context)
                        or findSubmissionProblems(Rewrite(rewrite, changes=result.changes), prompt, context))
             if refusal is None:
                 return result
             self.refusals.append((rewrite, refusal))
-            if context.validate and context.validations >= MAX_VALIDATIONS:
+            if context.validate and context.validations >= MAX_VALIDATIONS or context.repeatedRefusal():
                 break
         return self.result(prompt, prompt, 0, 0.0)
 
     @staticmethod
-    def savingRefusal(result, offers):
+    def savingRefusal(result, offers, context):
         minTokens, minPercent = offers.get("minTokensSaved"), offers.get("minPercentSaved", 0.0)
         if minTokens is not None and (result.tokensSaved < minTokens or result.percentSaved < minPercent):
-            return f"Refused. It saves {result.tokensSaved} tokens ({result.percentSaved}%)."
+            return refuse(context, REFUSAL_SAVING, f"Refused. It saves {result.tokensSaved} tokens ({result.percentSaved}%).")
         return None
 
     @staticmethod
@@ -411,7 +413,8 @@ def test_runPipeline_dropped_option_skips_validator(fakeAgents):
     assert "optional (keep it optional): Maybe add logging." in fake.preserveCalls[0]
     assert result.finalPrompt == kept
 #If every submission breaks a lock the Validator can't overrule (a number here), the Validator is never called and
-#the original prompt is returned. Local refusals aren't validations, so none is recorded as an attempt
+#the original prompt is returned once the same refusal repeats. Local refusals aren't validations, so none is
+#recorded as an attempt
 def test_runPipeline_every_rewrite_breaks_lock_returns_original(fakeAgents):
     prompt = "Please write me a product description in under 150 words. Thank you!"
     fake = fakeAgents(issues=["filler"], rewrites=[("Write a product description under 100 words.", 8)] * MAX_TOOL_TURNS)
@@ -419,7 +422,7 @@ def test_runPipeline_every_rewrite_breaks_lock_returns_original(fakeAgents):
 
     assert fake.validatorCalls == []
     assert len(fake.optimizerCalls) == 1
-    assert len(fake.refusals) == MAX_TOOL_TURNS
+    assert len(fake.refusals) == MAX_REFUSALS_OF_A_KIND
     assert result.attempts == []
     assert result.finalPrompt == prompt
     assert result.wasOptimized is False
@@ -1004,3 +1007,47 @@ def test_savesEnough_uses_the_local_count():
     saved, _ = orchestrator.localSaving(original, rewrite)
     assert saved < orchestrator.MIN_TOKENS_SAVED
     assert orchestrator.savesEnough(claudeCounted) is False
+
+#A long prompt sent to the Optimizer only for its own look (nothing cuttable flagged, no answers) gets
+#MAX_TURNS_FOR_A_LOOK turns; one with a cuttable issue, or with answers to work in, gets the full MAX_TOOL_TURNS
+@pytest.mark.parametrize("issues, answers, maxTurns", [
+    pytest.param([], [], orchestrator.MAX_TURNS_FOR_A_LOOK, id="clean-long"),
+    pytest.param([TOKEN_RATIO_ISSUE], [], orchestrator.MAX_TURNS_FOR_A_LOOK, id="style-only-long"),
+    pytest.param(["About 6 of 120 tokens are politeness"], [], MAX_TOOL_TURNS, id="cuttable"),
+    pytest.param([], [Answer("Who is it for?", "Beginners")], MAX_TOOL_TURNS, id="answers"),
+])
+def test_runPipeline_turn_budget_for_a_look(fakeAgents, monkeypatch, issues, answers, maxTurns):
+    longTokens = orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
+    fake = fakeAgents(issues=issues, rewrites=[(PROMPT, 0)], verdicts=[(True, "Same request.")])
+    monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None: AuditResult(
+        token_count=longTokens, localTokenCount=longTokens, estimatedCost=0.0, issues=issues, severity="Medium"))
+    monkeypatch.setattr(orchestrator, "auditPrompt", fake.auditPrompt)
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: None)
+    orchestrator.runPipeline(PROMPT, answers=answers)
+
+    assert [offers["maxTurns"] for offers in fake.offers] == [maxTurns]
+    assert orchestrator.MAX_TURNS_FOR_A_LOOK < MAX_TOOL_TURNS
+
+#Out of its look's turns, the run returns the prompt unchanged: here the first submission drops the word limit (local
+#checks) and the second saves too little, two different refusals, so it's the budget that ends the run before the
+#third submission, which would have passed
+def test_runPipeline_look_stops_after_its_turns(fakeAgents, monkeypatch):
+    longTokens = orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
+    prompt = "Write a product description in under 150 words for a steel water bottle, please."
+    fake = fakeAgents(issues=[], rewrites=[("Write a product description for a steel water bottle.", 8),
+                                           ("Write a product description in under 150 words for a steel water bottle.", 1),
+                                           ("Write a product description in under 150 words for a steel bottle.", 8)],
+                      verdicts=[(True, "Same request.")])
+    monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None: AuditResult(
+        token_count=longTokens, localTokenCount=longTokens, estimatedCost=0.0, issues=[], severity="Medium"))
+    monkeypatch.setattr(orchestrator, "auditPrompt", fake.auditPrompt)
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: None)
+    result = orchestrator.runPipeline(prompt)
+
+    assert fake.submissions == orchestrator.MAX_TURNS_FOR_A_LOOK
+    assert [refusal.split(".")[0] for _, refusal in fake.refusals] == ["Refused"] * orchestrator.MAX_TURNS_FOR_A_LOOK
+    assert "constraint" in fake.refusals[0][1] or "150" in fake.refusals[0][1]
+    assert "saves 1 tokens" in fake.refusals[1][1]
+    assert fake.validatorCalls == []
+    assert result.finalPrompt == prompt
+    assert result.wasOptimized is False

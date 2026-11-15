@@ -101,7 +101,7 @@ Replaced the old pylint-only workflow (which was failing on every PR at a 5.61/1
 
 ## Agent 2 — Optimizer (`optimizer.py`)
 
-### Status: Submits edits to numbered sentences instead of a full rewrite (11/10/2026, eval `phase7-edits`). Thinking off, and the minimum saving stated in the message up front (11/4/2026, not yet confirmed with an eval run). Moved to `claude-haiku-5-5` (11/4/2026). The Validator and the minimum saving now run inside the tool loop, so the model revises after a Validator rejection in the same conversation (11/3/2026). Tool-using agent since 10/30/2026. Earlier: structured outputs, worked examples, edge-case hardening (10/4/2026)
+### Status: Two refusals for the same reason end the run, and a prompt sent only for the Optimizer's own look gets 2 turns (11/15/2026, not yet confirmed with an LLM eval run). Submits edits to numbered sentences instead of a full rewrite (11/10/2026, eval `phase7-edits`). Thinking off, and the minimum saving stated in the message up front (11/4/2026, not yet confirmed with an eval run). Moved to `claude-haiku-5-5` (11/4/2026). The Validator and the minimum saving now run inside the tool loop, so the model revises after a Validator rejection in the same conversation (11/3/2026). Tool-using agent since 10/30/2026. Earlier: structured outputs, worked examples, edge-case hardening (10/4/2026)
 
 ### Tool loop (10/27/2026, reduced 10/30/2026, Validator moved in 11/3/2026)
 
@@ -112,6 +112,8 @@ The Optimizer used to make one structured-output call. Its rewrite was only chec
   2. The saving, with the target's tokenizer, against `minTokensSaved` / `minPercentSaved` (the orchestrator passes `MIN_TOKENS_SAVED` / `MIN_PERCENT_SAVED`, or 0 with answers, which refuses only a longer rewrite). The refusal gives the measured saving, so the model can cut more or submit unchanged. Since 11/4 the message also states the bar before the first submission: the prompt's token count and the fewest tokens a changed rewrite must cut (`tokensToSave()`, the larger of the two minimums). The model can't count tokens, so before this it learned the bar only from refusals, one turn each: in the phase3 eval `multi-translate` spent 3 turns on them and saved nothing, and 16 Optimizer runs took 25 turns
   3. `validate`, when the caller passes one: the orchestrator's `SubmissionValidator`, which runs the Validator (or passes a filler-only edit without it). A failed verdict is refused with the Validator's reasoning and how many reviews are left. At most `MAX_VALIDATIONS = 2` per run; once they're all used and the last failed, the loop stops
 - A submission identical to the prompt counts as unchanged, so it never spends a validation
+- Two refusals for the same reason end the run (11/15/2026, `MAX_REFUSALS_OF_A_KIND = 2`), counted per run on `ToolContext.refusals` whether they come in a row or not. The reasons (`REFUSAL_KINDS`): invalid input, edits that can't be applied, the local checks, too small a saving, the reviewer, and a tool the run doesn't offer. The run returns the same fallback as one out of turns. In phase9, 10 of 125 Optimizer runs used all 4 turns on refusals without one Validator call (40 of 176 turns, 4.9-9.1 s each) and all ended unchanged or with the local rewrite; only 2 runs were accepted on turn 3 and none on turn 4. Two reviewer refusals were already the end of a run (`MAX_VALIDATIONS`)
+- `optimizePrompt(maxTurns=...)` lowers the turn cap for one run (never above `MAX_TOOL_TURNS`). The orchestrator passes `MAX_TURNS_FOR_A_LOOK = 2` for a long prompt sent only for the Optimizer's own look (no cuttable issue flagged, no answers): in phase9 those were 13 of 125 Optimizer runs but 35 of 176 turns, for 120 of the 1,318 tokens the Optimizer saved
 
 Design decisions:
 
@@ -119,7 +121,7 @@ Design decisions:
 - **The Validator runs inside `submit_rewrite`, not as a `validate_rewrite` tool (11/3):** a separate tool would make the model write each rewrite twice, the same problem as `check_rewrite`. The 11/3 baseline (`evals/results/baseline.summary.json`) showed the extra Optimizer calls came from Validator rejections followed by a whole orchestrator retry (16 of 42 runs), not from local refusals (1 of 42). Now a rejection costs one more turn in the same cached conversation, with the rejected rewrite and the reasoning already in context.
 - **The orchestrator owns validation:** it passes `validate` (a `SubmissionValidator`), so the type rules, the filler-only skip, the hooks and the stage updates stay in `orchestrator.py`, and the Optimizer doesn't import `local_rewrite` (which imports it). Each draft is saved as an optimization before its validation, as before, so the backend links every verdict to the rewrite it judged
 - **Manual loop, not the SDK's tool runner:** the loop has to end on a submit call rather than on `end_turn`, and it needs a hard cap. A manual loop does both and is easy to fake in tests.
-- **`MAX_TOOL_TURNS = 4` API calls per run** (3 before 11/3): a submission plus fixes after local, saving or Validator refusals. If no submission is accepted in time, the original prompt is kept. The orchestrator calls the Optimizer once (its outer retry was removed 11/12/2026), so one prompt costs at most 4 Optimizer calls and 2 Validator calls, down from 6 and 2. The Optimizer runs at `OPTIMIZER_EFFORT = "low"` (Sonnet 5.5 defaults to `high`) to keep each turn short; `submit_rewrite` still refuses anything the local checks reject, at any effort.
+- **`MAX_TOOL_TURNS = 4` API calls per run** (3 before 11/3): a submission plus fixes after local, saving or Validator refusals. If no submission is accepted in time, the original prompt is kept. Since 11/15/2026 most runs stop sooner: two refusals for the same reason, or 2 turns for a prompt sent only for a look. The orchestrator calls the Optimizer once (its outer retry was removed 11/12/2026), so one prompt costs at most 4 Optimizer calls and 2 Validator calls, down from 6 and 2. The Optimizer runs at `OPTIMIZER_EFFORT = "low"` (Sonnet 5.5 defaults to `high`) to keep each turn short; `submit_rewrite` still refuses anything the local checks reject, at any effort.
 - **Thinking off (`OPTIMIZER_THINKING`, 11/4/2026):** at effort `low` the Optimizer still wrote ~537 output tokens a turn in the phase3 eval, mostly thinking, for a rewrite of ~20 tokens. Output tokens were 60% of the pipeline's spend there, nearly all of them the Optimizer's (the Validator writes ~52 a call). Until 11/10 the `Rewrite` schema put `preservedConstraints` first so the model listed what to keep before writing; the edit format dropped that field, and what to keep comes from the message's must-keep list instead. Haiku 5.5 accepts disabled thinking only at effort `high` or below (a test guards this). Go back to `{"type": "adaptive"}` if the eval shows worse rewrites.
 - **No forced `tool_choice`:** Sonnet 5.5 returns a 400 for it. The system prompt says to always finish with `submit_rewrite`, and a turn with no tool call gets one reminder.
 - **Every tool is `strict: true`**, so tool inputs always match their schema. `submit_rewrite`'s schema (`edits.EDIT_SUBMISSION_SCHEMA`) is written out by hand, since strict tools need every nested object closed and pydantic would put `Edit` behind a `$ref`; `test_tools_are_strict` checks it against the fields.
@@ -528,55 +530,73 @@ Current result: `63 passed, 2 deselected` across all five offline test files (au
 
 ---
 
-## Tracing with LangSmith (`tracing.py`)
+## Tracing: LangSmith or local (`tracing.py`, `local_tracing.py`)
 
-### Status: Wired up for dev and eval runs (11/10/2026). Not used in production
+### Status: Local SQLite tracing and the `scripts/traces.py` viewer added (11/15/2026). LangSmith tracing wired up for dev and eval runs (11/10/2026). Neither is used in production
 
 ### What it does
 
-Each `runPipeline` call becomes one trace in LangSmith, showing every step and the full content of each Claude call:
+Each `runPipeline` call becomes one trace, showing every step and the full content of each Claude call:
 
 ```
 runPipeline                     metadata: target, llm, promptTypes, dbRunId (the backend's run_id)
 ├─ Auditor
 ├─ localRewrite
 └─ Optimizer
-   ├─ ChatAnthropic             one per turn: system prompt, messages, tools, reply, token usage
-   ├─ runTool                   submit_rewrite / use_local_rewrite / ask_user, and what it returned
+   ├─ optimizer [llm]           one per turn: system prompt, messages, tools, reply, token usage
+   ├─ runTool                   submit_rewrite / use_local_rewrite / ask_user, and what it returned (refusals too)
    │  └─ validateSubmission
    │     └─ Validator
-   │        └─ ChatAnthropic
-   └─ ChatAnthropic             the next turn, after a refusal or a Validator rejection
+   │        └─ validator [llm]
+   └─ optimizer [llm]           the next turn, after a refusal or a Validator rejection
 ```
 
 The database already keeps each call's tokens, cost and latency (`saveLLMCall`). A trace adds what the DB doesn't store:
-the exact request and reply, so you can see why the Validator rejected a rewrite or what the Optimizer saw on its retry.
+the exact request and reply, so you can see why the Validator rejected a rewrite or why the Optimizer used 4 turns.
 
-### To use
+Two backends, picked on every call (`tracing.activeBackend`), so call sites never change:
 
-`langsmith` is in `requirements-dev.txt` only. Add to `.env`:
+- **Local** (`LOCAL_TRACING=true`): spans go to a SQLite file on this machine, `LOCAL_TRACES_DB` or `evals/traces.sqlite`
+  (gitignored). Stdlib only, no account, no quota. Takes priority over LangSmith when both are on.
+- **LangSmith** (`LANGSMITH_TRACING=true`, plus `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT`; `langsmith` is in
+  `requirements-dev.txt` only).
+
+### To use (local)
 
 ```
-LANGSMITH_TRACING=true
-LANGSMITH_API_KEY=<your key>
-LANGSMITH_PROJECT=tokenwatching-dev
+LOCAL_TRACING=true python3 scripts/run_pipeline.py "Please write me a poem about cats, thanks!"
+LOCAL_TRACING=true python3 scripts/eval_baseline.py --label phase10 --only long
+
+python3 scripts/traces.py list [--tag phase10] [--case long-system] [--errors]   # newest traces
+python3 scripts/traces.py show 9932057e [--full] [--system]                     # one trace as a tree
+python3 scripts/traces.py serve                                                  # web viewer, http://127.0.0.1:8765
+python3 scripts/traces.py prune --older-than 14d
 ```
 
-Then run `scripts/run_pipeline.py` (traces tagged `run_pipeline`) or `scripts/eval_baseline.py` (traces tagged
-`eval` and the `--label`, with `caseId`, `category`, `expect` and `repeat` as metadata). In LangSmith, filter on
-the label tag to see one eval run, or on `caseId` to compare one case across runs.
+`show` takes the first few characters of a trace id. Each step gets a one-line summary: an llm span's model, tokens,
+stop reason and tool calls; a `runTool` span's "refused: ..." or "ok"; a Validator span's verdict. `--full` adds
+every step's inputs and outputs and prints each Claude call as a chat (system prompts shortened unless `--system`).
+`serve` lists traces, shows the step tree and each step's inputs, outputs and metadata, with Claude calls as a chat.
+
+Eval runs: each case is one `evalCase` trace (in the opt-in flow, both passes are under it), tagged `eval` and the
+`--label`, with `caseId`, `category`, `expect` and `repeat` as metadata. Each record in the `.jsonl` gets its
+`traceId`, so `show <traceId>` opens the run behind any result.
 
 ### Design decisions
 
-- **Dev and evals only.** The prompts are what people type into ChatGPT and Claude.ai, so traces would send them to a
-  third party. The production image installs `requirements.txt` alone, so it doesn't have `langsmith` and every
-  helper in `tracing.py` does nothing. Before adding it to `requirements.txt`, hide traces' inputs and outputs first.
-- **Off unless asked.** With the package installed, nothing is sent unless `LANGSMITH_TRACING=true`.
-- **The clients are wrapped (`wrap_anthropic`), not `createMessage`.** The wrapper records the request and reply in
-  the form LangSmith shows as a chat, with token usage. The eval's `CallRecorder` still wraps the same `create`, on
-  top of that wrapper.
+- **Dev and evals only.** Both backends store the prompts people type in plain text. The production image installs
+  `requirements.txt` alone, so it can't reach LangSmith, and local tracing is off unless `LOCAL_TRACING` is set.
+  Keep it unset on the server.
+- **Off unless asked.** Every helper is a no-op with neither backend on, and no trace file is created.
+- **Local Claude calls are recorded in `llm_calls.createMessage` (`tracing.llmSpan`), not by wrapping the client.**
+  The backend sends each person's calls on `client.with_options(api_key=...)`, a copy a client wrapper isn't on, and
+  every Optimizer and Validator request goes through `createMessage`. For LangSmith the clients are still wrapped
+  (`wrap_anthropic`), and `llmSpan` records nothing, so no call is recorded twice.
+- **A span is written when it ends**, so a crash can leave a run's finished steps without its root; `show` still
+  prints them. Recording never raises: values JSON can't encode are stored as their fields or repr, a field over
+  1,000,000 characters is cut to a preview, and a write that fails is logged once.
 - **Arguments that aren't data are left out** of span inputs (`withoutInputs`): the hook (it holds the Supabase
-  client), `validate`, `onCall` and the Optimizer's `ToolContext`.
+  client), `validate`, `onCall` and the Optimizer's `ToolContext`, plus `self` on methods.
 
 ---
 

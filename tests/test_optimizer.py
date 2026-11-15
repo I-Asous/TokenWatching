@@ -449,12 +449,71 @@ def test_callOptimizerLLM_refuses_broken_submission(fakeClient):
     assert refusal["content"].startswith("Refused.")
     assert "300" in refusal["content"]
 
-#A model that never gets a submission through stops after MAX_TOOL_TURNS calls
+#UNAPPLIABLE edits: sentence 9 doesn't exist
+UNAPPLIABLE = {"edits": [{"sentence": 9, "op": "delete", "find": "", "replaceWith": ""}]}
+
+#A model refused for a different reason each turn stops after MAX_TOOL_TURNS calls
 def test_callOptimizerLLM_stops_at_turn_cap(fakeClient):
     original = "Could you please write a bio in under 300 words? Thanks!"
-    messages = fakeClient(editsTo(original, "Write a bio."))
+    messages = fakeClient([
+        submitTurn(editsTo(original, "Write a bio."), "toolu_1"), #local checks: the 300-word limit is gone
+        submitTurn(UNAPPLIABLE, "toolu_2"),
+        [toolUse(optimizer.SUBMIT_TOOL, {"optimizedPrompt": "Write a bio."}, "toolu_3")], #invalid input
+        [toolUse(optimizer.LOCAL_TOOL, {"reason": "x"}, "toolu_4")], #no local rewrite offered
+    ])
     assert optimizer.callOptimizerLLM(original, []) is None
     assert len(messages.requests) == optimizer.MAX_TOOL_TURNS
+
+#Two refusals for the same reason end the run, even with turns left
+def test_callOptimizerLLM_stops_after_repeated_refusal(fakeClient):
+    original = "Could you please write a bio in under 300 words? Thanks!"
+    messages = fakeClient(editsTo(original, "Write a bio."))
+    context = optimizer.ToolContext()
+    assert optimizer.callOptimizerLLM(original, [], context=context) is None
+    assert len(messages.requests) == optimizer.MAX_REFUSALS_OF_A_KIND < optimizer.MAX_TOOL_TURNS
+    assert context.refusals == {optimizer.REFUSAL_CHECKS: optimizer.MAX_REFUSALS_OF_A_KIND}
+
+#Refusals for the same reason count whether they come in a row or not
+def test_callOptimizerLLM_counts_refusals_not_in_a_row(fakeClient):
+    original = "Could you please write a bio in under 300 words? Thanks!"
+    messages = fakeClient([
+        submitTurn(editsTo(original, "Write a bio."), "toolu_1"),
+        submitTurn(UNAPPLIABLE, "toolu_2"),
+        submitTurn(editsTo(original, "Write a bio, please."), "toolu_3"),
+        submitTurn(editsTo(original, "Write a bio in under 300 words."), "toolu_4"),
+    ])
+    assert optimizer.callOptimizerLLM(original, []) is None
+    assert len(messages.requests) == 3
+
+#The caller can give a run fewer turns than MAX_TOOL_TURNS, and never more
+@pytest.mark.parametrize("maxTurns, calls", [(1, 1), (optimizer.MAX_TOOL_TURNS + 3, optimizer.MAX_TOOL_TURNS)])
+def test_optimizePrompt_turn_budget(fakeClient, maxTurns, calls):
+    original = "Could you please write a bio in under 300 words? Thanks!"
+    messages = fakeClient([
+        submitTurn(editsTo(original, "Write a bio."), "toolu_1"),
+        submitTurn(UNAPPLIABLE, "toolu_2"),
+        [toolUse(optimizer.SUBMIT_TOOL, {"optimizedPrompt": "Write a bio."}, "toolu_3")],
+        [toolUse(optimizer.LOCAL_TOOL, {"reason": "x"}, "toolu_4")],
+        [toolUse(optimizer.ASK_TOOL, {"questions": ["Who?"], "reason": "x"}, "toolu_5")],
+    ])
+    result = optimizer.optimizePrompt(original, maxTurns=maxTurns)
+    assert len(messages.requests) == calls
+    assert result.optimizedPrompt == original
+
+#Each kind of refused tool call is counted under its own reason
+def test_runTool_counts_refusals_by_kind():
+    context = optimizer.ToolContext(minTokensSaved=50)
+    prompt = "Could you please write a bio in under 300 words? Thanks!"
+    optimizer.runTool(optimizer.SUBMIT_TOOL, {"optimizedPrompt": "x"}, prompt, context)
+    optimizer.runTool(optimizer.SUBMIT_TOOL, UNAPPLIABLE, prompt, context)
+    optimizer.runTool(optimizer.SUBMIT_TOOL, editsTo(prompt, "Write a bio."), prompt, context)
+    optimizer.runTool(optimizer.SUBMIT_TOOL, editsTo(prompt, "Write a bio in under 300 words."), prompt, context)
+    optimizer.runTool(optimizer.LOCAL_TOOL, {"reason": "x"}, prompt, context)
+    optimizer.runTool("made_up_tool", {}, prompt, context)
+    assert context.refusals == {optimizer.REFUSAL_INVALID: 1, optimizer.REFUSAL_UNAPPLIABLE: 1,
+                                optimizer.REFUSAL_CHECKS: 1, optimizer.REFUSAL_SAVING: 1,
+                                optimizer.REFUSAL_UNAVAILABLE: 2}
+    assert context.repeatedRefusal() == optimizer.REFUSAL_UNAVAILABLE
 
 #Every turn has to call a tool, so a turn without one (only possible with tool_choice "auto") ends the run
 #instead of paying for a reminder turn
@@ -496,7 +555,7 @@ def test_callOptimizerLLM_answers_parallel_calls_together(fakeClient):
     original = "Please write a bio in under 300 words."
     broken = editsTo(original, "Write a bio.")
     messages = fakeClient([
-        [toolUse(optimizer.SUBMIT_TOOL, broken, "toolu_1"), toolUse(optimizer.SUBMIT_TOOL, broken, "toolu_2")],
+        [toolUse(optimizer.SUBMIT_TOOL, broken, "toolu_1"), toolUse(optimizer.SUBMIT_TOOL, UNAPPLIABLE, "toolu_2")],
         submitTurn(editsTo(original, "Write a bio in under 300 words."), "toolu_3"),
     ])
     optimizer.callOptimizerLLM(original, [])

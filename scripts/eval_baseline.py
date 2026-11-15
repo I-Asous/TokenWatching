@@ -57,7 +57,7 @@ from agents.hooks.orchestrator import OrchestrationHooks  # noqa: E402
 from agents.optimizer import findRewriteProblems  # noqa: E402
 from agents.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
 from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
-from agents.tracing import traceContext  # noqa: E402
+from agents.tracing import currentTraceId, traceable, traceContext, withoutInputs  # noqa: E402
 from scripts.judge import JUDGE_MODEL, JudgeReplyError, judgeRewrite, makeClient as makeJudgeClient  # noqa: E402
 
 DEFAULT_CASES = REPO / "evals" / "prompts.jsonl"
@@ -227,6 +227,18 @@ def runOptInFlow(prompt: str, target: str, hooks: RecordingHooks, record: dict):
 * 4. With optInFlow, the case runs as the extension runs it (runOptInFlow) instead of one LLM pass from scratch, and
 *    the record also says whether the button was offered and whether the LLM pass improved on the free result.
 """
+#One eval case as one trace: in the opt-in flow, the free pass and the LLM pass are two runPipeline calls under it.
+#With tracing on, the record gets the trace's id, which scripts/traces.py show opens
+@traceable(name="evalCase", process_inputs=withoutInputs("hooks", "record"))
+def runTracedCase(prompt: str, target: str, hooks, record: dict, optInFlow: bool):
+    traceId = currentTraceId()
+    if traceId:
+        record["traceId"] = traceId
+    if optInFlow:
+        return runOptInFlow(prompt, target, hooks, record)
+    return runPipeline(prompt, target, hook=hooks)
+
+
 def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, label: str | None = None,
             optInFlow: bool = False) -> dict:
     for cached in LOCAL_CACHES:
@@ -236,16 +248,13 @@ def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, la
     record = {"id": case["id"], "category": case["category"], "expect": case["expect"], "repeat": repeat}
 
     start = time.perf_counter()
-    #With LangSmith tracing on (agents/tracing.py), each case's trace is tagged so one eval run can be filtered
+    #With tracing on (agents/tracing.py, LangSmith or local), each case's trace is tagged so one eval run can be filtered
     traceTags = ["eval", label] if label else ["eval"]
     traceMetadata = {"evalLabel": label, "caseId": case["id"], "category": case["category"],
                      "expect": case["expect"], "repeat": repeat}
     try:
         with traceContext(tags=traceTags, metadata=traceMetadata):
-            if optInFlow:
-                result = runOptInFlow(case["prompt"], target, hooks, record)
-            else:
-                result = runPipeline(case["prompt"], target, hook=hooks)
+            result = runTracedCase(case["prompt"], target, hooks, record, optInFlow)
     except Exception as error:  # pylint: disable=broad-except
         result = None
         record["crash"] = f"{type(error).__name__}: {error}"

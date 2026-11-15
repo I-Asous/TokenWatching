@@ -132,7 +132,7 @@ def test_validatePrompt_reports_its_call(monkeypatch):
         ("validator", validator.VALIDATOR_MODEL, 200)]
 
 #The Optimizer reports every turn of its tool loop, not just the last. Each turn here submits an edit that can't be
-#applied, so it's refused and the loop runs every turn
+#applied, so it's refused until the same refusal ends the run (optimizer.MAX_REFUSALS_OF_A_KIND)
 def test_optimizePrompt_reports_each_turn(monkeypatch):
     unusable = SimpleNamespace(type="tool_use", id="toolu_1", name=optimizer.SUBMIT_TOOL,
                                input={"edits": [{"sentence": 9, "op": "delete", "find": "", "replaceWith": ""}]})
@@ -142,7 +142,7 @@ def test_optimizePrompt_reports_each_turn(monkeypatch):
     calls = []
     optimizer.optimizePrompt("Please write a poem about the sea.", [], onCall=calls.append)
 
-    assert len(calls) == len(requests) == optimizer.MAX_TOOL_TURNS
+    assert len(calls) == len(requests) == optimizer.MAX_REFUSALS_OF_A_KIND > 1
     assert {call.agent for call in calls} == {"optimizer"}
 
 #With runApiKey set (the backend does it for one user's run) the request goes out on a copy of the client with

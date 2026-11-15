@@ -7,7 +7,7 @@ from anthropic import APIError
 
 from agents.auditor import (auditPrompt, runRuleCheck, cuttableIssues, estimateRemovableTokens, AuditResult,
                             MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE, MIN_REMOVABLE_FOR_SHARE)
-from agents.optimizer import optimizePrompt, rewriteResult, OptimizationResult, Answer, Rewrite
+from agents.optimizer import optimizePrompt, rewriteResult, OptimizationResult, Answer, Rewrite, MAX_TOOL_TURNS
 from agents.validator import validatePrompt, ValidationResult, ValidatorReplyError
 from agents.locks import extractLocks, shorten
 from agents.local_rewrite import localRewrite, isFillerOnlyEdit
@@ -42,6 +42,11 @@ MIN_TOKENS_FOR_OPTIMIZER = 15
 #evals/prompts.jsonl's "long-system" case (102 tokens, several differently-worded "always be polite"
 #sentences) has nothing a rule check catches but is long enough to be worth the Optimizer's own look. Tune on real runs
 MIN_TOKENS_TO_LET_OPTIMIZER_LOOK = 100
+#Most Optimizer turns for a prompt sent only for that look (nothing cuttable flagged, no answers to work in), instead
+#of optimizer.MAX_TOOL_TURNS. In phase9 these were 13 of 125 Optimizer runs but 35 of 176 turns (2.7 a run, against
+#1.26 for prompts with a flagged issue) for 120 of the 1,318 tokens the Optimizer saved. One revision is still
+#allowed after a refusal. Tune on real runs
+MAX_TURNS_FOR_A_LOOK = 2
 #A rewrite must save at least this many tokens and this share of the prompt to be worth a Validator call or a retry.
 #The share stays low because a long code block with a polite wrapper can save many tokens but few percent. Tune on real runs
 MIN_TOKENS_SAVED = 5
@@ -358,8 +363,10 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    MIN_PERCENT_SAVED; with answers, only a longer rewrite is refused), then SubmissionValidator, which
 *    passes a filler-only edit or covered deletions without a Validator call and sends anything else to the
 *    Validator with the type's rules. A refusal goes back into the same conversation with
-*    every problem listed, so the Optimizer revises there (up to optimizer.MAX_TOOL_TURNS turns and
-*    MAX_VALIDATIONS reviews). There is no second Optimizer call from here.
+*    every problem listed, so the Optimizer revises there (up to optimizer.MAX_TOOL_TURNS turns, or
+*    MAX_TURNS_FOR_A_LOOK for a prompt sent only for the Optimizer's own look (1c), and MAX_VALIDATIONS reviews;
+*    two refusals for the same reason end it too, optimizer.MAX_REFUSALS_OF_A_KIND). There is no second Optimizer
+*    call from here.
 * 2b. The Optimizer may instead choose one of two other tools:
 *    - use_local_rewrite, offered when the local edits save enough but leave other
 *      issues. That rewrite is accepted with no Validator call. A local rewrite that saves less isn't
@@ -435,11 +442,12 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
     offeredLocal = localResult if localResult and (answers or localSavesEnough(localResult)) else None
 
     #A short prompt goes to the Optimizer only for an issue naming words it can cut; a long prompt gets its own look
-    #even with none (see MIN_TOKENS_TO_LET_OPTIMIZER_LOOK).
+    #even with none (see MIN_TOKENS_TO_LET_OPTIMIZER_LOOK), on a shorter turn budget (MAX_TURNS_FOR_A_LOOK).
     #Both length gates use the local count they were tuned on, so a Claude prompt (counted ~1.48x higher) isn't sent
     #to the Optimizer at a shorter length than the same ChatGPT prompt
     givesOptimizerAChance = (cuttableIssues(auditResult.issues)
                              or auditResult.localTokenCount >= MIN_TOKENS_TO_LET_OPTIMIZER_LOOK)
+    onlyForALook = not answers and not cuttableIssues(auditResult.issues)
     optimizerRuns = ((answers or givesOptimizerAChance and auditResult.localTokenCount >= MIN_TOKENS_FOR_OPTIMIZER)
                      and isEnglish(prompt))
 
@@ -499,7 +507,8 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
                                             minPercentSaved=0.0 if answers else MIN_PERCENT_SAVED,
                                             validate=submissionValidator,
                                             onCall=hook.saveLLMCall,
-                                            attachments=attachments)
+                                            attachments=attachments,
+                                            maxTurns=MAX_TURNS_FOR_A_LOOK if onlyForALook else MAX_TOOL_TURNS)
     except (APIError, ValidatorReplyError) as apiError:
         agent = "Validator" if submissionValidator.apiFailed else "Optimizer"
         error = f"{agent} call failed: {apiError}"

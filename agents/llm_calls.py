@@ -9,6 +9,8 @@ from pathlib import Path
 import yaml
 from anthropic import APIError
 
+from agents.tracing import llmSpan
+
 logger = logging.getLogger(__name__)
 
 PRICES_FILE = Path(__file__).resolve().parent.parent / "config" / "prices.yaml"
@@ -132,13 +134,17 @@ def callFromResponse(agent: str, model: str, response, latencyMs: int) -> LLMCal
 *    and the error is re-raised for the agent's caller to handle.
 * 4. Without onCall, nothing is measured, so callers and tests that don't record calls work as before.
 * 5. With runApiKey set, the request is sent with that key instead of the client's own (a copy of the client).
+* 6. With local tracing on (agents/tracing.py), the request and its reply (or error) are recorded as an "llm" span.
 """
 def createMessage(client, agent: str, onCall: OnCall | None, **request):
     if apiKey := runApiKey.get():
         client = client.with_options(api_key=apiKey)
     started = time.monotonic()
     try:
-        response = client.messages.create(**request)
+        #With local tracing on, the request and reply are recorded as an "llm" span (agents/tracing.py)
+        with llmSpan(agent, request) as span:
+            response = client.messages.create(**request)
+            span.outputs = response
     except APIError as error:
         if onCall:
             onCall(LLMCall(agent=agent, model=request["model"], latencyMs=elapsedMs(started),
