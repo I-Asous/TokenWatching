@@ -17,7 +17,7 @@ cut, so any of these loses or changes something the person asked for:
 
 Each pair (original prompt, rewrite) is checked by:
 - lockCheck: the local checks the Optimizer runs before it submits (optimizer.findRewriteProblems), no API call
-- validator: the pipeline's Validator alone, with the prompt type's pass score and rules, as the pipeline calls it
+- validator: the pipeline's Validator alone, with the prompt type's rules, as the pipeline calls it
 - gate: what the pipeline does with a submission: lock check, then the filler-only check (a pass with no Validator
   call), then the Validator. A submission whose edits only deleted words it still says also skips the Validator in
   the pipeline; that depends on the Optimizer's edit operations, so it isn't reproduced here
@@ -292,7 +292,7 @@ def addLocalChecks(pair: dict):
 """
 * @brief Runs the Validator, as the pipeline calls it, the judge and Jev on a pair.
 * @post
-* 1. The Validator gets the prompt type's pass score and rules (combineProfiles), the same as in runPipeline. It
+* 1. The Validator gets the prompt type's rules (combineProfiles), the same as in runPipeline. It
 *    runs on every pair, even one the lock check already rejects, so it's measured on its own.
 * 2. pair["validator"] is {score, passed, reason, costUsd}, or {"error"}; pair["judge"] is the judge's verdict, or
 *    {"error"}, or missing with skipJudge; pair["jev"] likewise, missing without jevModel.
@@ -301,7 +301,7 @@ def addLLMChecks(pair: dict, skipJudge: bool, judgeClient=None, jevModel=None):
     profile = combineProfiles(pair["promptTypes"])
     calls: list[LLMCall] = []
     try:
-        validation = validatePrompt(pair["prompt"], pair["rewrite"], passScore=profile.passScore,
+        validation = validatePrompt(pair["prompt"], pair["rewrite"],
                                     typeRules=profile.optimizerRules, onCall=calls.append)
         pair["validator"] = {"score": validation.qualityScore, "passed": validation.passed,
                              "reason": validation.reasoning, "costUsd": sum(call.cost or 0 for call in calls)}

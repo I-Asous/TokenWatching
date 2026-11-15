@@ -117,7 +117,7 @@ Design decisions:
 
 - **No separate `check_rewrite` or `count_tokens` tools (removed 10/30):** `check_rewrite` ran the same checks as `submit_rewrite`, so checking first cost one extra API call and made the model write the rewrite twice. Since 11/3 the saving is measured inside `submit_rewrite` instead, so the model gets the number without a separate tool.
 - **The Validator runs inside `submit_rewrite`, not as a `validate_rewrite` tool (11/3):** a separate tool would make the model write each rewrite twice, the same problem as `check_rewrite`. The 11/3 baseline (`evals/results/baseline.summary.json`) showed the extra Optimizer calls came from Validator rejections followed by a whole orchestrator retry (16 of 42 runs), not from local refusals (1 of 42). Now a rejection costs one more turn in the same cached conversation, with the rejected rewrite and the reasoning already in context.
-- **The orchestrator owns validation:** it passes `validate` (a `SubmissionValidator`), so the pass score, type rules, the filler-only skip, the hooks and the stage updates stay in `orchestrator.py`, and the Optimizer doesn't import `local_rewrite` (which imports it). Each draft is saved as an optimization before its validation, as before, so the backend links every verdict to the rewrite it judged
+- **The orchestrator owns validation:** it passes `validate` (a `SubmissionValidator`), so the type rules, the filler-only skip, the hooks and the stage updates stay in `orchestrator.py`, and the Optimizer doesn't import `local_rewrite` (which imports it). Each draft is saved as an optimization before its validation, as before, so the backend links every verdict to the rewrite it judged
 - **Manual loop, not the SDK's tool runner:** the loop has to end on a submit call rather than on `end_turn`, and it needs a hard cap. A manual loop does both and is easy to fake in tests.
 - **`MAX_TOOL_TURNS = 4` API calls per run** (3 before 11/3): a submission plus fixes after local, saving or Validator refusals. If no submission is accepted in time, the original prompt is kept. The orchestrator calls the Optimizer once (its outer retry was removed 11/12/2026), so one prompt costs at most 4 Optimizer calls and 2 Validator calls, down from 6 and 2. The Optimizer runs at `OPTIMIZER_EFFORT = "low"` (Sonnet 5.5 defaults to `high`) to keep each turn short; `submit_rewrite` still refuses anything the local checks reject, at any effort.
 - **Thinking off (`OPTIMIZER_THINKING`, 11/4/2026):** at effort `low` the Optimizer still wrote ~537 output tokens a turn in the phase3 eval, mostly thinking, for a rewrite of ~20 tokens. Output tokens were 60% of the pipeline's spend there, nearly all of them the Optimizer's (the Validator writes ~52 a call). Until 11/10 the `Rewrite` schema put `preservedConstraints` first so the model listed what to keep before writing; the edit format dropped that field, and what to keep comes from the message's must-keep list instead. Haiku 5.5 accepts disabled thinking only at effort `high` or below (a test guards this). Go back to `{"type": "adaptive"}` if the eval shows worse rewrites.
@@ -286,17 +286,17 @@ Offline, no API key needed. The fake client records the request and returns a ca
 
 ## Agent 3 — Validator (`validator.py`)
 
-### Status: Structured verdict (`lost`, `score`, `reason`) on `claude-haiku-5-5` at effort `low`, shorter system prompt (11/4/2026). Core logic working and tested in CI, called by the orchestrator (10/1/2026)
+### Status: Pass/fail decided by the severity of each lost item, no model-written score, no per-type pass score (11/15/2026, not yet confirmed with an LLM eval run: rerun calibration-large before shipping). Structured verdict on `claude-haiku-5-5` at effort `low` (11/4/2026). Core logic working and tested in CI, called by the orchestrator (10/1/2026)
 
 ### What it does
 
 Takes the original prompt and Agent 2's rewrite, asks Claude whether the rewrite still keeps the original's intent and requirements, and returns a `ValidationResult` with:
 
 - The original and optimized prompt
-- A quality score from 1 to 10
-- A pass/fail verdict (pass means a score of 6 or higher)
+- A pass/fail verdict: pass means nothing meaningful was lost
+- A quality score worked out from the verdict, for display: 10 nothing lost, 8 minor losses only, 4 a meaningful loss
 - A one-sentence reason for the verdict
-- `reactTrace`: the READ / ANSWER / CITE / THINK steps the model wrote before its verdict, kept so the verdict can be inspected and not just trusted
+- `reactTrace`: what was lost, by severity ("Lost (meaningful): ... | Lost (minor): ...", or "Nothing lost."), kept so the verdict can be inspected and not just trusted
 
 ### To test: pytest tests/test_validator.py -v
 
@@ -315,8 +315,9 @@ print(result.qualityScore, result.passed, result.reasoning)
 ### Design decisions
 
 - **Agent 3 is the safety net for Agent 2:** Agent 2 is told to keep meaning over length, but nothing checked that it did. Agent 3 checks it, so a shorter prompt that changes the result is caught before it reaches the user.
-- **Fixed score scale in the system prompt:** the score is an integer from 1 to 10, and each band (9–10, 6–8, 3–5, 1–2) describes what counts as a loss, e.g. a dropped constraint or example puts the rewrite at 3–5. This makes scores more consistent between runs than asking for a plain "rate this 1–10".
-- **Losses listed before the score (11/4/2026):** the reply is a `Verdict` (structured output, `output_config.format`): `lost`, then `score`, then `reason`. Field order is generation order, so the model names what was dropped before it scores, which is what the ReAcT steps (READ, ANSWER, CITE, THINK) did in free text at about 300 output tokens a call. `passed` is computed in code from the score (at least 6, or the prompt type's higher bar); the rubric already puts a lost requirement at 3-5. Until the phase2 eval it also failed any listed loss, which rejected rewrites scored 7-9 and cost a retry each, so the system prompt now also says `lost` holds only requirements, never filler cuts or wording. What was lost is added to the reason, since that's what the Optimizer's retry is told to fix.
+- **Severity per lost item decides the verdict (11/15/2026):** the verdict used to be defined three ways that disagreed. The system prompt said "pass if lost is empty", the schema asked for a score "from the scoring guide" that the 11/4 prompt rewrite had removed, and `parseVerdict` ignored `lost` and passed any score of 6 or more (code and security needed 7). So the score had no rubric, and in phase9 a rewrite listing losses scored 8 and passed (`hlg-sys-tutor-padded`), while another failed only on the stricter bar (`hlg-spec-repeats`). Now each `lost` item is `{requirement, severity}`, with severity `minor` (only emphasis shifted, the answer wouldn't change) or `meaningful` (the answer could differ in a way the person would notice), and a rewrite passes when no item is meaningful. The system prompt states that same rule. The model writes no score; `qualityScore` is worked out from the items (10 / 8 / 4) so it always agrees with `passed`.
+- **No pass score per prompt type (11/15/2026):** `TypeProfile.passScore` and `validatePrompt(passScore=...)` are gone. Code and security prompts are held to more through their type rules, which the Validator is given with the note that weakening one is a meaningful loss.
+- **Losses listed before the explanation (11/4/2026, score dropped 11/15/2026):** the reply is a `Verdict` (structured output, `output_config.format`): `lost`, then `reason`. Field order is generation order, so the model names what was dropped before it explains, which is what the ReAcT steps (READ, ANSWER, CITE, THINK) did in free text at about 300 output tokens a call. Until the phase2 eval every listed loss failed the rewrite, which rejected rewrites for wording and cost a retry each; the minor severity is what keeps that from coming back. The system prompt also says `lost` holds only requirements, never filler cuts. Meaningful losses are added to the reason, since that's what the Optimizer's retry is told to fix; minor ones follow, marked as not failing it.
 - **Politeness is never a requirement:** the system prompt lists what is never a requirement (greetings, thanks, politeness, hedging, filler, repeats, irrelevant backstory) and what is. The old prompt scored filler cuts 3-5 as a lost "tone": in phase1, `filler-summary` was rejected at 4, and the Optimizer's retry put "please" and "thanks" back.
 - **Strict by design:** the prompt says that a shorter prompt that changes meaning fails, even if it saves tokens. This matches the rule behind Agent 2.
 - **No LLM call for identical prompts:** if the rewrite matches the original (ignoring surrounding whitespace), it passes with a score of 10 without calling the API, following the "don't waste tokens to save tokens" idea from Agent 1.
@@ -342,7 +343,8 @@ print(result.qualityScore, result.passed, result.reasoning)
 ### Known limitations / things to revisit
 
 - Model is hardcoded (`VALIDATOR_MODEL = "claude-haiku-5-5"`), should move to config along with pricing
-- The validator is a single LLM judge, so the same pair of prompts can score slightly differently between runs. Scores close to 6 are the least reliable
+- The validator is a single LLM judge, so the same pair of prompts can get a different verdict between runs. Items on the line between minor and meaningful are the least reliable
+- Pass rates will shift with the severity rule (11/15/2026), probably toward more rejections at first, since an item the model is unsure about can now be marked meaningful where it used to be outweighed by a high score. Rerun `scripts/calibrate_judges.py` on calibration-large and compare false rejections and bad rewrites caught with `calibration-large-validator-think` before shipping
 - The live tests (`pytest -m live`) haven't been run against the structured verdict yet
 
 ### Tests (`tests/test_validator.py`, offline)
@@ -350,17 +352,17 @@ print(result.qualityScore, result.passed, result.reasoning)
 | Test                                                    | Checks                                                                                                                                                     |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test_buildUserMessage_labels_both_prompts`           | Both prompts are included, each in its own tags                                                                                                            |
-| `test_buildUserMessage_with_type_rules`               | Type rules come first, with the note that weakening one is a loss                                                                                          |
-| `test_parseVerdict_*`                                 | Nothing lost passes; the score decides, and a listed loss is added to the reason; blank losses are ignored; a score under 6 fails; an invalid reply raises |
-| `test_verdict_format_order`                           | The schema lists `lost` before `score`, with every field required                                                                                      |
+| `test_buildUserMessage_with_type_rules`               | Type rules come first, with the note that weakening one is a meaningful loss                                                                               |
+| `test_parseVerdict_*`                                 | Nothing lost passes at 10; minor losses alone pass at 8; any meaningful loss fails at 4 and leads the reason; blank items are ignored; an invalid reply (old format, unknown or missing severity) raises |
+| `test_verdict_format_schema`                          | The schema lists `lost` before `reason`, has no score, each item has `requirement` and a `minor`/`meaningful` severity, and every object forbids extra fields |
 | `test_system_prompt_politeness_is_not_a_requirement`  | The system prompt says politeness isn't a requirement                                                                                                      |
+| `test_system_prompt_states_the_pass_rule`             | The system prompt states the rule `parseVerdict` applies, and mentions no score                                                                            |
+| `test_system_prompt_lost_lists_only_requirements`     | The system prompt keeps cuts that are never requirements out of `lost`                                                                                     |
 | `test_callValidatorLLM_sends_request`                 | System prompt, both prompts, the model, low effort and the verdict schema are sent                                                                         |
 | `test_callValidatorLLM_reads_text_block`              | The verdict is read after a thinking block, and without one                                                                                                |
 | `test_callValidatorLLM_unusable_reply_raises`         | A reply cut off, refused or without text raises `ValidatorReplyError`                                                                                    |
 | `test_validatePrompt_identical_skips_llm`             | Identical prompts pass with score 10 and make no API call                                                                                                  |
-| `test_validatePrompt_uses_llm_verdict`                | A changed prompt uses the model's score, verdict, reason and trace                                                                                         |
-| `test_validatePrompt_applies_pass_score`              | A prompt type's higher pass score is applied                                                                                                               |
-| `test_validatePrompt_pass_score_never_overrides_fail` | A low score never becomes a pass                                                                                                                           |
+| `test_validatePrompt_uses_llm_verdict`                | A changed prompt uses the verdict worked out from the model's lost items, with its reason and trace                                                       |
 
 Live tests (`tests/test_validator_live.py`, run with `pytest -m live`, need `ANTHROPIC_API_KEY`): `test_filler_removal_passes`, `test_dropped_constraint_fails`.
 

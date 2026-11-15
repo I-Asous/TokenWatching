@@ -35,88 +35,109 @@ def fakeClient(monkeypatch):
         return fake.messages
     return install
 
-#A reply as the structured output returns it
-def verdict(score, reason="Fine.", lost=()):
-    return json.dumps({"lost": list(lost), "score": score, "reason": reason})
+#A reply as the structured output returns it. lost takes (requirement, severity) pairs
+def verdict(reason="Fine.", lost=()):
+    return json.dumps({"lost": [{"requirement": requirement, "severity": severity} for requirement, severity in lost],
+                       "reason": reason})
 
 #Both prompts are included, each in its own tags
 def test_buildUserMessage_labels_both_prompts():
     message = validator.buildUserMessage("Please write a poem.", "Write a poem.")
     assert message == "<original>\nPlease write a poem.\n</original>\n\n<rewrite>\nWrite a poem.\n</rewrite>"
 
-#Type rules come first, one bullet per type, with the note that weakening one is a loss
+#Type rules come first, one bullet per type, with the note that weakening one is a meaningful loss
 def test_buildUserMessage_with_type_rules():
     message = validator.buildUserMessage("Please fix my code.", "Fix my code.",
                                          typeRules="Code prompt: never change code.\nSecurity prompt: keep every rule.")
     assert "- Code prompt: never change code.\n- Security prompt: keep every rule." in message
-    assert "meaningful loss (score 3-5)" in message
+    assert "is a meaningful loss, not a phrasing difference or a minor one" in message
     assert message.index("Code prompt") < message.index("<original>") < message.index("<rewrite>")
 
 #The type rules reach the request sent to the LLM
 def test_validatePrompt_sends_type_rules(fakeClient):
-    messages = fakeClient(verdict(8))
+    messages = fakeClient(verdict())
     validator.validatePrompt("Please fix my code.", "Fix my code.", typeRules="Code prompt: never change code.")
     assert "- Code prompt: never change code." in messages.lastRequest["messages"][0]["content"]
 
-#A verdict with nothing lost and a passing score passes, and the trace says nothing was lost
+#Nothing lost passes with the top score, and the trace says nothing was lost
 def test_parseVerdict_nothing_lost():
-    score, passed, reason, trace = validator.parseVerdict(verdict(8, "Only filler was removed."))
-    assert (score, passed, reason, trace) == (8, True, "Only filler was removed.", "Nothing lost.")
+    score, passed, reason, trace = validator.parseVerdict(verdict("Only filler was removed."))
+    assert (score, passed, reason, trace) == (validator.SCORE_NOTHING_LOST, True, "Only filler was removed.",
+                                              "Nothing lost.")
 
-#What was lost is added to the reason (what the Optimizer's retry is told) and to the trace
-def test_parseVerdict_lists_losses():
-    score, passed, reason, trace = validator.parseVerdict(verdict(4, "Dropped the word limit.", ["100-word limit"]))
-    assert score == 4
+#A meaningful loss fails, and it's added to the reason (what the Optimizer's retry is told) and to the trace
+def test_parseVerdict_meaningful_loss_fails():
+    score, passed, reason, trace = validator.parseVerdict(
+        verdict("Dropped the word limit.", [("100-word limit", "meaningful")]))
+    assert score == validator.SCORE_MEANINGFUL_LOSS
     assert passed is False
     assert reason == "Dropped the word limit. Lost: 100-word limit."
-    assert trace == "Lost: 100-word limit"
+    assert trace == "Lost (meaningful): 100-word limit"
 
-#The score decides: a minor loss the model still scores 6+ passes, and the loss stays in the reason and trace
-def test_parseVerdict_score_decides():
-    _, passed, reason, trace = validator.parseVerdict(verdict(7, "Mostly kept.", ["'kind of'"]))
+#Minor losses alone pass (phase9: a rewrite failed for dropping "really" and "super"), and stay on record
+def test_parseVerdict_minor_losses_pass():
+    score, passed, reason, trace = validator.parseVerdict(
+        verdict("Same request, less emphasis.", [("'really' friendly", "minor"), ("'super' encouraging", "minor")]))
+    assert score == validator.SCORE_MINOR_LOSSES
     assert passed is True
-    assert reason == "Mostly kept. Lost: 'kind of'."
-    assert trace == "Lost: 'kind of'"
+    assert reason == "Same request, less emphasis. Minor, doesn't fail it: 'really' friendly; 'super' encouraging."
+    assert trace == "Lost (minor): 'really' friendly; 'super' encouraging"
 
-#Blank loss entries don't count as losses
+#One meaningful loss fails the rewrite whatever else is minor; the reason leads with the meaningful one
+def test_parseVerdict_any_meaningful_loss_fails():
+    score, passed, reason, trace = validator.parseVerdict(
+        verdict("Dropped the size limit.", [("'really' important", "minor"), ("reject files over 50 MB", "meaningful")]))
+    assert (score, passed) == (validator.SCORE_MEANINGFUL_LOSS, False)
+    assert reason == "Dropped the size limit. Lost: reject files over 50 MB. Minor, doesn't fail it: 'really' important."
+    assert trace == "Lost (meaningful): reject files over 50 MB | Lost (minor): 'really' important"
+
+#Items with a blank requirement don't count, whatever their severity
 def test_parseVerdict_ignores_blank_losses():
-    _, passed, _, trace = validator.parseVerdict(verdict(9, lost=["", "  "]))
-    assert passed is True
-    assert trace == "Nothing lost."
-
-#A score under 6 fails with nothing listed
-def test_parseVerdict_low_score_fails():
-    assert validator.parseVerdict(verdict(5))[1] is False
+    score, passed, _, trace = validator.parseVerdict(verdict(lost=[("", "meaningful"), ("  ", "minor")]))
+    assert (score, passed, trace) == (validator.SCORE_NOTHING_LOST, True, "Nothing lost.")
 
 #A reply that isn't a valid verdict raises instead of failing the rewrite with a made-up reason
 @pytest.mark.parametrize("reply", [
     "SCORE: 8\nPASSED: Yes\nREASON: Fine.",
-    '{"score": 8, "reason": "Fine."}',
-    '{"lost": [], "score": "high", "reason": "Fine."}',
+    '{"reason": "Fine."}',
+    '{"lost": ["100-word limit"], "reason": "Old format."}',
+    '{"lost": [{"requirement": "100-word limit", "severity": "major"}], "reason": "Unknown severity."}',
+    '{"lost": [{"requirement": "100-word limit"}], "reason": "No severity."}',
 ])
 def test_parseVerdict_invalid_raises(reply):
     with pytest.raises(validator.ValidatorReplyError):
         validator.parseVerdict(reply)
 
-#The schema keeps lost before score, so the model lists what was lost before it scores
-def test_verdict_format_order():
+#The schema keeps lost before reason, so the model lists what was lost before it explains, and has no score
+#field. Every object forbids extra properties, as structured outputs require
+def test_verdict_format_schema():
     schema = validator.VERDICT_FORMAT["schema"]
     assert validator.VERDICT_FORMAT["type"] == "json_schema"
-    assert list(schema["properties"]) == ["lost", "score", "reason"]
+    assert list(schema["properties"]) == ["lost", "reason"]
     assert schema["additionalProperties"] is False
-    assert set(schema["required"]) == {"lost", "score", "reason"}
+    assert set(schema["required"]) == {"lost", "reason"}
+    item = schema["$defs"]["LostItem"]
+    assert list(item["properties"]) == ["requirement", "severity"]
+    assert item["properties"]["severity"]["enum"] == ["minor", "meaningful"]
+    assert item["additionalProperties"] is False
+    assert set(item["required"]) == {"requirement", "severity"}
 
 #The system prompt says politeness and filler are never requirements, so cutting them isn't a loss
 def test_system_prompt_politeness_is_not_a_requirement():
     assert "Never requirements" in validator.VALIDATOR_SYSTEM_PROMPT
     assert "politeness" in validator.VALIDATOR_SYSTEM_PROMPT
 
+#The system prompt states the same pass rule parseVerdict applies, so the two can't disagree
+def test_system_prompt_states_the_pass_rule():
+    assert "passes if no item in lost is meaningful" in validator.VALIDATOR_SYSTEM_PROMPT
+    assert "score" not in validator.VALIDATOR_SYSTEM_PROMPT.lower()
+
 #LLM call sends the system prompt, both prompts, the verdict schema and low effort
 def test_callValidatorLLM_sends_request(fakeClient):
-    messages = fakeClient(verdict(7))
+    messages = fakeClient(verdict())
     result = validator.callValidatorLLM("Please write a poem.", "Write a poem.")
 
-    assert result == (7, True, "Fine.", "Nothing lost.")
+    assert result == (validator.SCORE_NOTHING_LOST, True, "Fine.", "Nothing lost.")
     request = messages.lastRequest
     assert request["system"] == validator.VALIDATOR_SYSTEM_PROMPT
     assert request["model"] == validator.VALIDATOR_MODEL
@@ -127,13 +148,13 @@ def test_callValidatorLLM_sends_request(fakeClient):
 #The verdict is read from the text block after any thinking block, and without one too
 @pytest.mark.parametrize("thinking", [True, False])
 def test_callValidatorLLM_reads_text_block(fakeClient, thinking):
-    fakeClient(verdict(8, "Only filler was removed."), thinking=thinking)
+    fakeClient(verdict("Only filler was removed."), thinking=thinking)
     assert validator.callValidatorLLM("Please write a poem.", "Write a poem.") == (
-        8, True, "Only filler was removed.", "Nothing lost.")
+        validator.SCORE_NOTHING_LOST, True, "Only filler was removed.", "Nothing lost.")
 
 #A reply cut off by max_tokens, refused, or with no text raises instead of failing the rewrite
 @pytest.mark.parametrize("reply, stopReason", [
-    ('{"lost": [], "sco', "max_tokens"),
+    ('{"lost": [], "rea', "max_tokens"),
     (None, "max_tokens"),
     (None, "refusal"),
     (None, "end_turn"),
@@ -146,18 +167,18 @@ def test_callValidatorLLM_unusable_reply_raises(fakeClient, reply, stopReason):
 
 #Identical prompts pass automatically without calling the LLM
 def test_validatePrompt_identical_skips_llm(fakeClient):
-    messages = fakeClient(verdict(1, "should not be used", ["everything"]))
+    messages = fakeClient(verdict("should not be used", [("everything", "meaningful")]))
     result = validator.validatePrompt("Write a poem.", "  Write a poem.\n")
 
     assert messages.calls == 0
     assert result.passed is True
-    assert result.qualityScore == 10.0
+    assert result.qualityScore == validator.SCORE_NOTHING_LOST
 
 #A changed prompt is sent to the LLM and its verdict is returned
 def test_validatePrompt_uses_llm_verdict(fakeClient):
     original = "Write a 100-word story about a dragon."
     optimized = "Write a story about a dragon."
-    messages = fakeClient(verdict(4, "Dropped the word limit.", ["100-word limit"]))
+    messages = fakeClient(verdict("Dropped the word limit.", [("100-word limit", "meaningful")]))
 
     result = validator.validatePrompt(original, optimized)
 
@@ -165,26 +186,10 @@ def test_validatePrompt_uses_llm_verdict(fakeClient):
     assert isinstance(result, ValidationResult)
     assert result.originalPrompt == original
     assert result.optimizedPrompt == optimized
-    assert result.qualityScore == 4
+    assert result.qualityScore == validator.SCORE_MEANINGFUL_LOSS
     assert result.passed is False
     assert result.reasoning == "Dropped the word limit. Lost: 100-word limit."
-    assert result.reactTrace == "Lost: 100-word limit"
-
-#A prompt type can ask for a higher score than the LLM's own pass mark of 6
-def test_validatePrompt_applies_pass_score(fakeClient):
-    fakeClient(verdict(7, "Mostly preserved."))
-    assert validator.validatePrompt("Please fix this code.", "Fix code.").passed is True
-
-    strict = validator.validatePrompt("Please fix this code.", "Fix code.", passScore=8) #above any type's bar today, still applied
-    assert strict.passed is False
-    assert strict.qualityScore == 7
-    assert strict.reasoning.startswith("Mostly preserved.")
-    assert "below the 8" in strict.reasoning
-
-#The pass score never turns a low score into a pass
-def test_validatePrompt_pass_score_never_overrides_fail(fakeClient):
-    fakeClient(verdict(4, "Dropped the code block.", ["the code block"]))
-    assert validator.validatePrompt("Fix this.", "Fix.", passScore=1).passed is False
+    assert result.reactTrace == "Lost (meaningful): 100-word limit"
 
 #The system prompt keeps cuts that are never requirements out of lost
 def test_system_prompt_lost_lists_only_requirements():

@@ -104,7 +104,7 @@ class ToolContext:
     #unchanged. None skips the check. 0 refuses only a rewrite that's longer
     minTokensSaved: int | None = None
     minPercentSaved: float = 0.0
-    #Validates a submission that passed every local check (the orchestrator's Validator, with its pass score and
+    #Validates a submission that passed every local check (the orchestrator's Validator, with the type's
     #type rules). A failed one is refused with the reasoning. None accepts it without validating
     validate: Callable[["Rewrite"], ValidationResult] | None = None
     validations: int = 0 #validate calls made this run, at most MAX_VALIDATIONS

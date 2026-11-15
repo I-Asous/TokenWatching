@@ -36,7 +36,6 @@ class FakeAgents:
         self.preserveCalls = []
         self.skipChecks = []
         self.typeRules = []
-        self.passScores = []
         self.validatorRules = []
         self.validatorOnCalls = []
         self.prompts = []
@@ -105,8 +104,7 @@ class FakeAgents:
             changes=["removed filler"] if rewrite != prompt else [],
         )
 
-    def validatePrompt(self, originalPrompt, optimizedPrompt, passScore=6, typeRules="", onCall=None):
-        self.passScores.append(passScore)
+    def validatePrompt(self, originalPrompt, optimizedPrompt, typeRules="", onCall=None):
         self.validatorRules.append(typeRules)
         self.validatorOnCalls.append(onCall)
         passed, reason = self.verdicts[len(self.validatorCalls)]
@@ -228,7 +226,7 @@ def test_runPipeline_all_attempts_fail_returns_original(fakeAgents):
 #A failed Validator call returns the original prompt and isn't fed back to the Optimizer as a rejection
 def test_runPipeline_validator_api_error_returns_original(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)] * 2)
-    def fail(originalPrompt, optimizedPrompt, passScore=6, typeRules="", onCall=None):
+    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None):
         raise APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
     monkeypatch.setattr(orchestrator, "validatePrompt", fail)
     result = orchestrator.runPipeline(PROMPT)
@@ -243,7 +241,7 @@ def test_runPipeline_validator_api_error_returns_original(fakeAgents, monkeypatc
 #An unusable Validator reply (cut off, no text) is handled like a failed call, not as a crash or a rejection
 def test_runPipeline_validator_reply_error_returns_original(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)] * 2)
-    def fail(originalPrompt, optimizedPrompt, passScore=6, typeRules="", onCall=None):
+    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None):
         raise ValidatorReplyError("Validator reply unusable (stop reason: max_tokens)")
     monkeypatch.setattr(orchestrator, "validatePrompt", fail)
     result = orchestrator.runPipeline(PROMPT)
@@ -533,7 +531,7 @@ CHAT_PROMPT ="Hey, could you please suggest some fun weekend plans for me? Thank
 CODE_PROMPT = "Hey, could you please fix this, thanks so much!\n```python\ndef add(a, b): return a - b\n```"
 CODE_REWRITE = "Fix this:\n```python\ndef add(a, b): return a - b\n```"
 
-#The prompt's type profile reaches every agent: skipped checks, type rules (Optimizer and Validator) and the pass score
+#The prompt's type profile reaches every agent: skipped checks, and type rules (Optimizer and Validator)
 def test_runPipeline_passes_type_profile(fakeAgents):
     fake = fakeAgents(issues=["filler"], rewrites=[(CODE_REWRITE, 8)], verdicts=[(True, "Only filler removed.")])
     result = orchestrator.runPipeline(CODE_PROMPT)
@@ -541,7 +539,6 @@ def test_runPipeline_passes_type_profile(fakeAgents):
     assert result.promptTypes == ["code"]
     assert fake.skipChecks == [PROFILES["code"].skipChecks]
     assert fake.typeRules == [PROFILES["code"].optimizerRules]
-    assert fake.passScores == [PROFILES["code"].passScore]
     assert fake.validatorRules == [PROFILES["code"].optimizerRules]
 
 #A prompt with several types gets the strictest settings of all of them
@@ -551,7 +548,7 @@ def test_runPipeline_combines_several_types(fakeAgents):
     result = orchestrator.runPipeline(prompt)
 
     assert result.promptTypes == ["security", "code"]
-    assert fake.passScores == [] #saved nothing, so the Validator wasn't called
+    assert fake.validatorCalls == [] #saved nothing, so the Validator wasn't called
     assert PROFILES["security"].optimizerRules in fake.typeRules[0]
     assert PROFILES["code"].optimizerRules in fake.typeRules[0]
 
@@ -870,7 +867,7 @@ def test_runPipeline_reports_llm_calls_from_optimizer_loop(fakeAgents, monkeypat
 def test_submission_validator_records_rejections(fakeAgents):
     fakeAgents(issues=["filler"], verdicts=[(False, "Dropped the dragon.")])
     attempts = []
-    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", 6, "", RecordingHooks(), attempts)
+    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", "", RecordingHooks(), attempts)
     rewrite = orchestrator.Rewrite(preservedConstraints=[], unchanged=False, optimizedPrompt="Write a story.",
                                    changes=[])
     assert validate(rewrite).passed is False
@@ -880,7 +877,7 @@ def test_submission_validator_records_rejections(fakeAgents):
 def test_submission_validator_skips_filler_only_edits(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"])
     monkeypatch.setattr(orchestrator, "isFillerOnlyEdit", realIsFillerOnlyEdit)
-    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", 6, "", RecordingHooks(), [])
+    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", "", RecordingHooks(), [])
     rewrite = orchestrator.Rewrite(preservedConstraints=[], unchanged=False, optimizedPrompt=REWRITE, changes=[])
     assert validate(rewrite).passed is True
     assert fake.validatorCalls == []
@@ -889,7 +886,7 @@ def test_submission_validator_skips_filler_only_edits(fakeAgents, monkeypatch):
 def test_submission_validator_reviews_drafts_with_warnings(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], verdicts=[(True, "Fine.")])
     monkeypatch.setattr(orchestrator, "isFillerOnlyEdit", realIsFillerOnlyEdit)
-    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", 6, "", RecordingHooks(), [])
+    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", "", RecordingHooks(), [])
     rewrite = orchestrator.Rewrite(REWRITE, warnings=['constraint dropped: "keep it short"'])
     assert validate(rewrite).passed is True
     assert fake.validatorCalls == [REWRITE]
@@ -900,7 +897,7 @@ def test_submission_validator_reviews_drafts_with_warnings(fakeAgents, monkeypat
 def test_submission_validator_skips_covered_deletions(fakeAgents, monkeypatch, skip, validatorCalls):
     fake = fakeAgents(issues=["filler"], verdicts=[(True, "Fine.")])
     monkeypatch.setattr(orchestrator, "SKIP_REVIEW_FOR_COVERED_DELETIONS", skip)
-    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", 6, "", RecordingHooks(), [])
+    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", "", RecordingHooks(), [])
     rewrite = orchestrator.Rewrite("Write a story.", coveredDeletions=True)
     assert validate(rewrite).passed is True
     assert fake.validatorCalls == validatorCalls

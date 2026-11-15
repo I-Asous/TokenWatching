@@ -120,7 +120,7 @@ def test_createMessage_without_onCall():
 
 #The Validator reports its request through validatePrompt's onCall
 def test_validatePrompt_reports_its_call(monkeypatch):
-    reply = SimpleNamespace(type="text", text='{"lost": [], "score": 9, "reason": "Same request."}')
+    reply = SimpleNamespace(type="text", text='{"lost": [], "reason": "Same request."}')
     response = SimpleNamespace(stop_reason="end_turn", content=[reply], usage=usage(200, 30))
     client, _ = fakeClient(response)
     monkeypatch.setattr(validator, "client", client)

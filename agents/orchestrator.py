@@ -68,7 +68,7 @@ class OrchestrationResult:
     #fills these gaps itself, since any guess changes the request
     vagueness: VaguenessReport = field(default_factory=VaguenessReport)
     #Every type the prompt was detected as, strictest first (prompt_types.py). Their combined profile
-    #decided which audit checks ran, the Optimizer's type rules and the Validator's pass score
+    #decided which audit checks ran, and the type rules the Optimizer and the Validator work from
     promptTypes: list[str] = field(default_factory=lambda: [DEFAULT_TYPE])
     #Set when an Optimizer or Validator API call failed and no LLM rewrite was used because of it
     #(the original or the local rewrite was returned), so a fallback from an outage can be told apart
@@ -230,18 +230,17 @@ def localIsFinished(localResult: OptimizationResult, skipChecks: frozenset[str])
 * 2. A filler-only edit passes without a Validator call (fillerOnlyValidation), and so does one whose edits only
 *    deleted words the rewrite still says (rewrite.coveredDeletions, while SKIP_REVIEW_FOR_COVERED_DELETIONS),
 *    unless the local checks left warnings on it (optimizer.REVIEWABLE_PROBLEMS). Anything else goes to the
-*    Validator with the prompt type's pass score and rules.
+*    Validator with the prompt type's rules.
 * 3. Every validation is added to attempts, and a passed one to accepted (by rewrite text): runPipeline returns
 *    a rewrite only if it's there. A failed one goes back to the Optimizer as the refusal, in the same conversation.
 * 4. A failed Validator call (or an unusable reply, ValidatorReplyError) sets apiFailed and is raised, so the
 *    run's error says the Validator failed.
 """
 class SubmissionValidator:
-    def __init__(self, clarified: str, target: str, passScore: int, typeRules: str, hook: OrchestrationHooks,
+    def __init__(self, clarified: str, target: str, typeRules: str, hook: OrchestrationHooks,
                  attempts: list[ValidationResult]):
         self.clarified = clarified
         self.target = target
-        self.passScore = passScore
         self.typeRules = typeRules
         self.hook = hook
         self.attempts = attempts
@@ -261,7 +260,7 @@ class SubmissionValidator:
         else:
             try:
                 validation = validatePrompt(self.clarified, draft.optimizedPrompt,
-                                            passScore=self.passScore, typeRules=self.typeRules,
+                                            typeRules=self.typeRules,
                                             onCall=self.hook.saveLLMCall)
             except (APIError, ValidatorReplyError):
                 self.apiFailed = True
@@ -325,7 +324,7 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 * @post
 * 0. The prompt's types are detected first (prompt_types.py) and their profiles combined, strictest
 *    setting winning. The profile is passed on: skipChecks to the Auditor, optimizerRules to the
-*    Optimizer and the Validator (so both work from the same rules), passScore to the Validator.
+*    Optimizer and the Validator (so both work from the same rules; weakening one is a meaningful loss to the Validator).
 *    A type with optimize=False skips optimization.
 * 0b. If the person answered clarifying questions (answers, from an earlier ask_user or the vagueness
 *    report), the answers are added to the prompt (clarifyPrompt) and the whole pipeline runs on that.
@@ -358,7 +357,7 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    instead, optimizer.REVIEWABLE_PROBLEMS), the minimum saving (MIN_TOKENS_SAVED and
 *    MIN_PERCENT_SAVED; with answers, only a longer rewrite is refused), then SubmissionValidator, which
 *    passes a filler-only edit or covered deletions without a Validator call and sends anything else to the
-*    Validator with the type's rules and pass score. A refusal goes back into the same conversation with
+*    Validator with the type's rules. A refusal goes back into the same conversation with
 *    every problem listed, so the Optimizer revises there (up to optimizer.MAX_TOOL_TURNS turns and
 *    MAX_VALIDATIONS reviews). There is no second Optimizer call from here.
 * 2b. The Optimizer may instead choose one of two other tools:
@@ -484,8 +483,7 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
     error = None
     #Validates each submission inside the Optimizer's own tool loop, so a rejection goes back into the same
     #conversation and the Optimizer revises there (up to optimizer.MAX_VALIDATIONS reviews, MAX_TOOL_TURNS turns)
-    submissionValidator = SubmissionValidator(clarified, target, profile.passScore, profile.optimizerRules, hook,
-                                              attempts)
+    submissionValidator = SubmissionValidator(clarified, target, profile.optimizerRules, hook, attempts)
 
     hook.updateStage("optimizing")
     try:
