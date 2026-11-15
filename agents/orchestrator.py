@@ -58,6 +58,14 @@ MAX_ANSWERED_QUESTIONS = 4
 #question or qualifier among them) passes without a Validator call, like a filler-only edit. Set False to send
 #those to the Validator too, if an eval finds one it should have caught
 SKIP_REVIEW_FOR_COVERED_DELETIONS = True
+#Why the Optimizer wasn't called for a prompt (OrchestrationResult.optimizerSkipped). The first two are safety rules
+#forceOptimizer never bypasses; the last three are the gate's judgment that a call isn't worth it
+SKIP_TYPE = "type" #the prompt's type may not be optimized (profile.optimize, e.g. an injection attempt)
+SKIP_NOT_ENGLISH = "notEnglish" #the local checks can't read it, so nothing would catch a rewrite that dropped a task
+SKIP_TOO_SHORT = "tooShort" #under MIN_TOKENS_FOR_OPTIMIZER
+SKIP_NOTHING_CUTTABLE = "nothingCuttable" #no cuttable issue, and under MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
+SKIP_LOCAL_FINISHED = "localFinished" #the free local rewrite left nothing for the Optimizer (localIsFinished)
+GATE_SKIPS = (SKIP_TOO_SHORT, SKIP_NOTHING_CUTTABLE, SKIP_LOCAL_FINISHED)
 
 @dataclass
 class OrchestrationResult:
@@ -86,6 +94,10 @@ class OrchestrationResult:
     #Set on a run made without the LLM (runPipeline's llm=False) when the full pipeline would call the Optimizer
     #for this prompt, so the extension can offer "Optimize further". False whenever there's nothing more to do
     canOptimizeFurther: bool = False
+    #Why the Optimizer wasn't called (one of the SKIP_ constants), or None when it was called, when the person's
+    #answers sent the prompt to it, or when llm=False stopped the run first (canOptimizeFurther says whether it would
+    #have been). scripts/eval_gate.py uses it to measure what the gate's skips (GATE_SKIPS) leave behind
+    optimizerSkipped: str | None = None
 
 """
 * @brief Lists what a rewrite of this prompt must keep, for the Optimizer's message.
@@ -310,6 +322,18 @@ def acceptedResult(prompt: str, optimizationResult: OptimizationResult, auditRes
         error=error,
     )
 
+#Why the gate keeps a prompt from the Optimizer on its audit alone (SKIP_TOO_SHORT or SKIP_NOTHING_CUTTABLE), or
+#None if it doesn't. A short prompt goes to the Optimizer only for an issue naming words it can cut; a long prompt gets
+#its own look even with none (see MIN_TOKENS_TO_LET_OPTIMIZER_LOOK). Both length gates use the local count they were
+#tuned on, so a Claude prompt (counted ~1.48x higher) isn't sent to the Optimizer at a shorter length than the same
+#ChatGPT prompt
+def auditGate(auditResult: AuditResult) -> str | None:
+    if auditResult.localTokenCount < MIN_TOKENS_FOR_OPTIMIZER:
+        return SKIP_TOO_SHORT
+    if not cuttableIssues(auditResult.issues) and auditResult.localTokenCount < MIN_TOKENS_TO_LET_OPTIMIZER_LOOK:
+        return SKIP_NOTHING_CUTTABLE
+    return None
+
 #Records a local rewrite's pass (no Validator call) and returns it as the accepted result
 def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, auditResult: AuditResult,
                 attempts: list[ValidationResult], vagueness: VaguenessReport, promptTypes: list[str],
@@ -393,20 +417,27 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    the files exist (it never sees their contents).
 * 6. An OrchestrationResult capturing every attempt, the audit findings,
 *    the final token/cost savings (if any), and the Optimizer's list of
-*    changes for the accepted rewrite is returned.
+*    changes for the accepted rewrite is returned. When the Optimizer wasn't called, optimizerSkipped says why
+*    (the SKIP_ constants).
+* 7. With forceOptimizer (evals only, scripts/eval_gate.py), the gate's judgment is bypassed: the Optimizer is called
+*    whatever the prompt's length or audit issues (auditGate), and even when the local rewrite looks finished
+*    (localIsFinished), on the same turn budget a prompt sent for a look gets when nothing cuttable was flagged.
+*    The safety rules still apply: a type that may not be optimized or a prompt that isn't English never reaches it.
 """
 @traceable(name="runPipeline", process_inputs=withoutInputs("hook"))
 def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHooks | None = None,
                 answers: list[Answer] | None = None, llm: bool = True,
                 inputTokenRate: float | None = None,
                 attachments: list[str] | None = None,
-                freeResultShown: bool = False) -> OrchestrationResult:
+                freeResultShown: bool = False,
+                forceOptimizer: bool = False) -> OrchestrationResult:
 
     # we do this so if we want to run it without hooks, we can!
     hook = hook or OrchestrationHooks()
     #With LangSmith tracing on (dev and evals only, see agents/tracing.py), the backend's run_id links the trace to
     #its orchestration row in the DB
-    addMetadata(target=target, llm=llm, freeResultShown=freeResultShown, dbRunId=getattr(hook, "run_id", None))
+    addMetadata(target=target, llm=llm, freeResultShown=freeResultShown, forceOptimizer=forceOptimizer,
+                dbRunId=getattr(hook, "run_id", None))
 
     answers = [answer for answer in answers or [] if answer.answer.strip()]
     clarified = clarifyPrompt(prompt, answers)
@@ -426,6 +457,7 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
 
     if not profile.optimize:
         orchestrationResult = unchangedResult(prompt, clarified, auditResult, vagueness, promptTypes)
+        orchestrationResult.optimizerSkipped = SKIP_TYPE
         hook.finishJob(orchestrationResult)
         return orchestrationResult
 
@@ -441,28 +473,29 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
     #talk it out of looking for more
     offeredLocal = localResult if localResult and (answers or localSavesEnough(localResult)) else None
 
-    #A short prompt goes to the Optimizer only for an issue naming words it can cut; a long prompt gets its own look
-    #even with none (see MIN_TOKENS_TO_LET_OPTIMIZER_LOOK), on a shorter turn budget (MAX_TURNS_FOR_A_LOOK).
-    #Both length gates use the local count they were tuned on, so a Claude prompt (counted ~1.48x higher) isn't sent
-    #to the Optimizer at a shorter length than the same ChatGPT prompt
-    givesOptimizerAChance = (cuttableIssues(auditResult.issues)
-                             or auditResult.localTokenCount >= MIN_TOKENS_TO_LET_OPTIMIZER_LOOK)
+    #The gate (auditGate) is passed by answers, which the Optimizer is always called to work in, and by forceOptimizer.
+    #A prompt sent only for a look (nothing cuttable flagged) gets a shorter turn budget (MAX_TURNS_FOR_A_LOOK)
     onlyForALook = not answers and not cuttableIssues(auditResult.issues)
-    optimizerRuns = ((answers or givesOptimizerAChance and auditResult.localTokenCount >= MIN_TOKENS_FOR_OPTIMIZER)
-                     and isEnglish(prompt))
+    skipped = None if answers or forceOptimizer else auditGate(auditResult)
+    if skipped is None and not isEnglish(prompt):
+        skipped = SKIP_NOT_ENGLISH
+    optimizerRuns = skipped is None
 
     #The local rewrite is the whole rewrite, with no Optimizer or Validator call, when the Optimizer won't run, or when
     #it's finished (localIsFinished: nothing left that a rewrite can cut), however little it saved. One that leaves
     #cuttable issues is offered to the Optimizer when it saves enough, and is the fallback if no LLM rewrite passes
-    if localResult and not answers and (not optimizerRuns or localIsFinished(localResult, profile.skipChecks)):
+    if localResult and not answers and (not optimizerRuns
+                                        or not forceOptimizer and localIsFinished(localResult, profile.skipChecks)):
         hook.updateStage("optimizing")
         hook.saveOptimization(localResult)
         orchestrationResult = acceptLocal(prompt, clarified, localResult, auditResult, [], vagueness, promptTypes, hook)
+        orchestrationResult.optimizerSkipped = skipped or SKIP_LOCAL_FINISHED
         hook.finishJob(orchestrationResult)
         return orchestrationResult
 
     if not optimizerRuns:
         orchestrationResult = unchangedResult(prompt, clarified, auditResult, vagueness, promptTypes)
+        orchestrationResult.optimizerSkipped = skipped
         hook.finishJob(orchestrationResult)
         return orchestrationResult
 

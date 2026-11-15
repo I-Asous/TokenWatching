@@ -1051,3 +1051,88 @@ def test_runPipeline_look_stops_after_its_turns(fakeAgents, monkeypatch):
     assert fake.validatorCalls == []
     assert result.finalPrompt == prompt
     assert result.wasOptimized is False
+
+#An AuditResult for a prompt of this many local tokens with these issues, for the gate tests below
+def auditOf(localTokens, issues):
+    return lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None: AuditResult(
+        token_count=localTokens, localTokenCount=localTokens, estimatedCost=0.0, issues=issues, severity="Medium")
+
+#Every run the Optimizer isn't called on says why: the audit's gate, the local rewrite, the type or the language.
+#One it's called on says nothing
+@pytest.mark.parametrize("issues, localTokens, expected", [
+    pytest.param(["filler"], orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1, orchestrator.SKIP_TOO_SHORT, id="too-short"),
+    pytest.param([], 30, orchestrator.SKIP_NOTHING_CUTTABLE, id="nothing-cuttable"),
+    pytest.param([TOKEN_RATIO_ISSUE], 30, orchestrator.SKIP_NOTHING_CUTTABLE, id="style-only"),
+    pytest.param(["filler"], 30, None, id="optimizer-runs"),
+    pytest.param([], orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK, None, id="long-gets-a-look"),
+])
+def test_runPipeline_says_why_the_optimizer_was_skipped(fakeAgents, monkeypatch, issues, localTokens, expected):
+    fake = fakeAgents(issues=issues, rewrites=[(PROMPT, 0)])
+    monkeypatch.setattr(orchestrator, "auditPrompt", auditOf(localTokens, issues))
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert result.optimizerSkipped == expected
+    assert bool(fake.optimizerCalls) is (expected is None)
+
+def test_runPipeline_says_the_local_rewrite_finished_it(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"])
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    monkeypatch.setattr(orchestrator, "runRuleCheck", lambda *args: [])
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert fake.optimizerCalls == []
+    assert result.optimizerSkipped == orchestrator.SKIP_LOCAL_FINISHED
+    assert result.finalPrompt == REWRITE
+
+#A short prompt the gate would keep from the Optimizer still gets the local rewrite, and the skip names the gate
+def test_runPipeline_gate_skip_with_a_local_rewrite(fakeAgents, monkeypatch):
+    fakeAgents(issues=["filler"])
+    monkeypatch.setattr(orchestrator, "auditPrompt", auditOf(orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1, ["filler"]))
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert result.optimizerSkipped == orchestrator.SKIP_TOO_SHORT
+    assert result.finalPrompt == REWRITE
+
+def test_runPipeline_says_type_and_language_skips(fakeAgents, monkeypatch):
+    fakeAgents(issues=["filler"])
+    german = "Könntest du mir bitte freundlicherweise erklären, wie Photosynthese funktioniert? Vielen herzlichen Dank!"
+    assert orchestrator.runPipeline(german).optimizerSkipped == orchestrator.SKIP_NOT_ENGLISH
+    monkeypatch.setitem(PROFILES, "conversational", replace(PROFILES["conversational"], optimize=False))
+    assert orchestrator.runPipeline(CHAT_PROMPT).optimizerSkipped == orchestrator.SKIP_TYPE
+
+#forceOptimizer (evals only) sends a prompt the gate would skip to the Optimizer, on a look's turn budget when nothing
+#cuttable was flagged
+@pytest.mark.parametrize("issues, localTokens, maxTurns", [
+    pytest.param(["filler"], 3, MAX_TOOL_TURNS, id="too-short"),
+    pytest.param([], 30, orchestrator.MAX_TURNS_FOR_A_LOOK, id="nothing-cuttable"),
+])
+def test_runPipeline_forceOptimizer_bypasses_the_gate(fakeAgents, monkeypatch, issues, localTokens, maxTurns):
+    fake = fakeAgents(issues=issues, rewrites=[(REWRITE, 12)], verdicts=[(True, "Same request.")])
+    monkeypatch.setattr(orchestrator, "auditPrompt", auditOf(localTokens, issues))
+    result = orchestrator.runPipeline(PROMPT, forceOptimizer=True)
+
+    assert [offers["maxTurns"] for offers in fake.offers] == [maxTurns]
+    assert result.optimizerSkipped is None
+    assert result.finalPrompt == REWRITE
+
+#forceOptimizer calls the Optimizer even when the local rewrite looks finished, and the local rewrite is still the
+#fallback when the Optimizer finds nothing more
+def test_runPipeline_forceOptimizer_looks_past_a_finished_local_rewrite(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"], rewrites=[(PROMPT, 0)])
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    monkeypatch.setattr(orchestrator, "runRuleCheck", lambda *args: [])
+    result = orchestrator.runPipeline(PROMPT, forceOptimizer=True)
+
+    assert len(fake.optimizerCalls) == 1
+    assert result.optimizerSkipped is None
+    assert result.finalPrompt == REWRITE
+
+#forceOptimizer never bypasses the safety rules: a type that may not be optimized, or a prompt that isn't English
+def test_runPipeline_forceOptimizer_keeps_the_safety_rules(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"])
+    german = "Könntest du mir bitte freundlicherweise erklären, wie Photosynthese funktioniert? Vielen herzlichen Dank!"
+    assert orchestrator.runPipeline(german, forceOptimizer=True).optimizerSkipped == orchestrator.SKIP_NOT_ENGLISH
+    monkeypatch.setitem(PROFILES, "conversational", replace(PROFILES["conversational"], optimize=False))
+    assert orchestrator.runPipeline(CHAT_PROMPT, forceOptimizer=True).optimizerSkipped == orchestrator.SKIP_TYPE
+    assert fake.optimizerCalls == []
