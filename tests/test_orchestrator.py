@@ -665,6 +665,24 @@ def test_runPipeline_low_saving_local_rewrite_not_offered(fakeAgents, monkeypatc
     orchestrator.runPipeline(PROMPT)
     assert fake.offers[0]["localResult"] is None
 
+#After the free pass ("Make it clearer"), the person already has the local rewrite: it isn't offered back, a rewrite
+#has to save MIN_TOKENS_SAVED more than it did, and it stays the fallback. A rewrite that clears the raised bar is used
+@pytest.mark.parametrize("extraSaved, used", [(orchestrator.MIN_TOKENS_SAVED - 1, False),
+                                              (orchestrator.MIN_TOKENS_SAVED, True)])
+def test_runPipeline_after_the_free_pass_has_to_beat_the_local_rewrite(fakeAgents, monkeypatch, extraSaved, used):
+    localSaved = orchestrator.localSaving(PROMPT, REWRITE)[0]
+    better = "Write a short dragon story."
+    fake = fakeAgents(issues=["filler", "long sentences"], rewrites=[(better, localSaved + extraSaved)],
+                      verdicts=[(True, "ok")])
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    monkeypatch.setattr(orchestrator, "runRuleCheck", lambda *args: ["long sentences"])
+    result = orchestrator.runPipeline(PROMPT, freeResultShown=True)
+
+    assert fake.offers[0]["localResult"] is None
+    assert fake.offers[0]["minTokensSaved"] == orchestrator.MIN_TOKENS_SAVED + localSaved
+    assert result.wasOptimized is True
+    assert result.finalPrompt == (better if used else REWRITE)
+
 #A local rewrite that leaves no politeness at all is the whole answer, however little it saves: the Optimizer would
 #only be called to look for what the checks already say isn't there. One that leaves some, under the Auditor's bar,
 #still goes to the Optimizer (test_runPipeline_low_saving_local_rewrite_goes_to_optimizer)

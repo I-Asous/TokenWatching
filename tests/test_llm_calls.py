@@ -131,10 +131,12 @@ def test_validatePrompt_reports_its_call(monkeypatch):
     assert [(call.agent, call.model, call.inputTokens) for call in calls] == [
         ("validator", validator.VALIDATOR_MODEL, 200)]
 
-#The Optimizer reports every turn of its tool loop, not just the last
+#The Optimizer reports every turn of its tool loop, not just the last. Each turn here submits an edit that can't be
+#applied, so it's refused and the loop runs every turn
 def test_optimizePrompt_reports_each_turn(monkeypatch):
-    text = SimpleNamespace(type="text", text="Here is my rewrite.")
-    response = SimpleNamespace(stop_reason="end_turn", content=[text], usage=usage(50, 10))
+    unusable = SimpleNamespace(type="tool_use", id="toolu_1", name=optimizer.SUBMIT_TOOL,
+                               input={"edits": [{"sentence": 9, "op": "delete", "find": "", "replaceWith": ""}]})
+    response = SimpleNamespace(stop_reason="tool_use", content=[unusable], usage=usage(50, 10))
     client, requests = fakeClient(response)
     monkeypatch.setattr(optimizer, "client", client)
     calls = []

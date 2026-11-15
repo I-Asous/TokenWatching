@@ -145,7 +145,9 @@ def test_callOptimizerLLM_sends_system_prompt(fakeClient):
         "cache_control": {"type": "ephemeral", "ttl": optimizer.OPTIMIZER_CACHE_TTL},
     }]
     assert messages.lastRequest["tools"] is optimizer.OPTIMIZER_TOOLS
-    assert messages.lastRequest["cache_control"] == {"type": "ephemeral"}
+    assert messages.lastRequest["tool_choice"] == optimizer.OPTIMIZER_TOOL_CHOICE == {"type": "any"}
+    #A one-turn run doesn't write the conversation to the cache: nothing would read it
+    assert "cache_control" not in messages.lastRequest
     assert messages.lastRequest["output_config"] == {"effort": optimizer.OPTIMIZER_EFFORT}
     assert messages.lastRequest["thinking"] == optimizer.OPTIMIZER_THINKING
     assert messages.lastRequest["model"] == optimizer.OPTIMIZER_MODEL
@@ -454,13 +456,23 @@ def test_callOptimizerLLM_stops_at_turn_cap(fakeClient):
     assert optimizer.callOptimizerLLM(original, []) is None
     assert len(messages.requests) == optimizer.MAX_TOOL_TURNS
 
-#A turn with no tool call is answered with a reminder to submit
-def test_callOptimizerLLM_reminds_to_submit(fakeClient):
+#Every turn has to call a tool, so a turn without one (only possible with tool_choice "auto") ends the run
+#instead of paying for a reminder turn
+def test_callOptimizerLLM_without_a_tool_call_stops(fakeClient):
     messages = fakeClient([TEXT_TURN, submitTurn(editsTo("Please write a poem.", "Write a poem."))])
-    result = optimizer.callOptimizerLLM("Please write a poem.", [])
+    assert optimizer.callOptimizerLLM("Please write a poem.", []) is None
+    assert len(messages.requests) == 1
 
-    assert result.optimizedPrompt == "Write a poem."
-    assert optimizer.SUBMIT_TOOL in messages.lastRequest["messages"][2]["content"]
+#From the second turn on, the conversation is cached for the turn after it
+def test_conversation_is_cached_only_after_the_first_turn(fakeClient):
+    original = "Could you please write a bio for our CEO in under 300 words? Thanks!"
+    messages = fakeClient([
+        submitTurn(editsTo(original, "Write a bio for our CEO."), "toolu_1"),
+        submitTurn(editsTo(original, "Write a bio for our CEO in under 300 words."), "toolu_2"),
+    ])
+    assert optimizer.callOptimizerLLM(original, []) is not None
+    first, second = messages.requests
+    assert "cache_control" not in first and second["cache_control"] == {"type": "ephemeral"}
 
 #A submission with no edits isn't checked, since it is the original
 def test_runTool_unchanged_submission_skips_check():

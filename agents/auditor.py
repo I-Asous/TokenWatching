@@ -139,16 +139,10 @@ MAX_ADVERB_RATIO = 0.12 #more than ~1 in 8 words being an adverb ("very", "reall
 REPEAT_SIMILARITY = 0.7
 MIN_CONTENT_WORDS = 3 #sentences shorter than this ("Thanks!") are too short to compare
 
-#A sentence asking for brevity ("quick", "short") and one asking for thoroughness ("long", "detailed") read
-#as two different requests about two different things ("a short intro and a detailed conclusion"). But two or
-#more sentences on the SAME side, each using a different word for it, are one instruction repeated, not two:
-#"Give me a quick summary... Make it short... nothing too long or detailed" asks for brevity three times.
-#countRepeatedSentences' lemma overlap can't see this (these sentences share no words at all), so it's checked
-#separately, by word family instead of by shared wording
+#Words asking for brevity and for thoroughness. style.py reads them as one length requirement ("It shouldn't be
+#long." asks for the same as "Keep it short."), which findRepeatedRequirements uses to catch a length asked twice
 BREVITY_WORDS = frozenset({"short", "brief", "briefly", "quick", "quickly", "concise", "concisely"})
 THOROUGH_WORDS = frozenset({"long", "detailed", "lengthy", "thorough", "comprehensive"})
-LENGTH_FAMILY_RE = re.compile(r"\b(?:" + "|".join(map(re.escape, BREVITY_WORDS | THOROUGH_WORDS)) + r")\b",
-                              re.IGNORECASE)
 
 @dataclass
 class AuditResult:
@@ -285,33 +279,27 @@ def shortFormOf(phrase: str) -> str:
     return WORDY_PHRASES[" ".join(phrase.lower().split())]
 
 """
-* @brief Flags a prompt that asks for the same length or thoroughness more than once, in different words.
+* @brief Flags a prompt that asks for the same tone, wording, length, format or audience in more than one sentence.
 * @post
-* 1. Code blocks, quoted text and optional sentences are skipped (maskProtected), same as the other local checks.
-* 2. Each sentence is sorted into "brevity" (BREVITY_WORDS) or "thorough" (THOROUGH_WORDS); a sentence that
-*    uses both ("a short intro and a detailed conclusion") is dropped, since that reads as two different
-*    things, not one instruction repeated.
-* 3. Flagged when either side has 2 or more sentences: "Give me a quick summary... Make it short..." asks
-*    for brevity twice, with no word in common for countRepeatedSentences' lemma overlap to catch.
-* 4. Returns the issue naming every sentence's matched word, or None.
+* 1. The requirements come from style.findStyle, the check findRewriteProblems holds every rewrite to, so the gate
+*    and the rewrite check agree on what a requirement is. Words of one group are one requirement: "Keep the tone
+*    professional. Make sure it sounds polished." asks for one tone twice, and "Keep it brief. Don't make it too
+*    long." one length twice. Different groups ("a short intro and a detailed conclusion") aren't a repeat.
+* 2. These sentences share few or no words, so countRepeatedSentences' lemma overlap misses them. Before 11/15/2026
+*    only length was checked here, and "not too long" counted as the opposite of "brief": on evals/prompts.jsonl,
+*    53 of 57 "duplicates" prompts never reached the Optimizer; this check flags 49 of them and no prompt expected
+*    to stay unchanged.
+* 3. Code, quoted and pasted text are left out (findStyle reads vagueness.proseOf), and so is a non-English prompt.
+* 4. The import is done here, not at the top: style.py imports this module (for loadNlp and the length words).
+* 5. Returns one issue naming every repeated requirement, or None.
 """
-def findRepeatedLengthWording(text: str) -> str | None:
-    from agents.locks import splitSentences  # pylint: disable=import-outside-toplevel
-    masked = maskProtected(text)
-    brevityHits, thoroughHits = [], []
-    for sentence in splitSentences(masked):
-        words = {match.group(0).lower() for match in LENGTH_FAMILY_RE.finditer(sentence)}
-        inBrevity, inThorough = bool(words & BREVITY_WORDS), bool(words & THOROUGH_WORDS)
-        if inBrevity and not inThorough:
-            brevityHits.append(words)
-        elif inThorough and not inBrevity:
-            thoroughHits.append(words)
-
-    for hits in (brevityHits, thoroughHits):
-        if len(hits) >= 2:
-            words = ", ".join(dict.fromkeys(word for matched in hits for word in matched))
-            return f"{len(hits)} sentences each ask for the same length in different words ({words}); say it once"
-    return None
+def findRepeatedRequirements(text: str) -> str | None:
+    from agents.style import findStyle, describeRequirement  # pylint: disable=import-outside-toplevel
+    repeated = [f"{requirement.family}: {describeRequirement(requirement)}"
+                for requirement in findStyle(text) if requirement.sentences > 1]
+    if not repeated:
+        return None
+    return "Requirements asked more than once in different words, say each once: " + "; ".join(repeated)
 
 """
 * @brief Flags a prompt when shortening its wordy phrases saves enough tokens to be worth a rewrite.
@@ -340,7 +328,7 @@ def findWordyPhrases(text: str) -> str | None:
 * 2. Politeness, hedging and filler are flagged when enough tokens could be cut (findRemovableFiller).
 *    Words that make a request optional ("Maybe add tests") aren't counted, since cutting them changes the request.
 *    So are wordy phrases with a shorter form, when enough tokens could be saved (findWordyPhrases), and a
-*    length or thoroughness instruction repeated in different words (findRepeatedLengthWording).
+*    tone, wording, length, format or audience asked for in more than one sentence (findRepeatedRequirements).
 * 3. Excessive blank lines/whitespace are detected.
 * 4. Readability (textstat) and grammar-based (spaCy) checks are added on.
 * 5. Checks named in skipChecks (prompt_types.py) are left out, since they misfire on that kind of
@@ -362,9 +350,9 @@ def runRuleCheck(text: str, skipChecks: frozenset[str] = frozenset()) -> list[st
     if wordy:
         issues.append(wordy)
 
-    repeatedLength = findRepeatedLengthWording(text)
-    if repeatedLength:
-        issues.append(repeatedLength)
+    repeated = findRepeatedRequirements(text)
+    if repeated:
+        issues.append(repeated)
 
     if "\n\n\n" in text:
         issues.append(BLANK_LINES_ISSUE)

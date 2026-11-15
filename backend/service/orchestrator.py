@@ -2,6 +2,8 @@
 
 # from agents.orchestrator import runPipeline 
 # from schema.orchestrator import OrchestrationResult
+import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -36,6 +38,8 @@ from schema.validation import ValidationInsert
 # longest attachment name passed on to the pipeline (it goes in the Optimizer's message)
 MAX_ATTACHMENT_NAME = 255
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class RunOrchestrator(OrchestrationHooks):
@@ -60,6 +64,8 @@ class RunOrchestrator(OrchestrationHooks):
     final_optimized_prompt_id: int | None = field(default=None, init=False)
     # the validator call made since the last saved optimization, so the validation saved next links to it
     last_validator_call_id: int | None = field(default=None, init=False)
+    # rows this run couldn't save (see trySave)
+    failed_saves: int = field(default=0, init=False)
 
     # before we can run the pipeline, we save anything necessary beforehand and then we can continue (and actually run it!)
     def execute(self) -> OrchestrationResult:
@@ -101,13 +107,16 @@ class RunOrchestrator(OrchestrationHooks):
 
         keyToken = runApiKey.set(self.api_key)
         try:
+            # llm is only asked for by "Make it clearer", after the person already got the free result
             return runPipeline(self.prompt, self.target, hook=self, answers=self.answers, llm=self.llm,
-                               inputTokenRate=self.input_token_rate, attachments=self.attachmentNames())
+                               inputTokenRate=self.input_token_rate, attachments=self.attachmentNames(),
+                               freeResultShown=self.llm)
         except Exception as e:
-            update_orchestration(self.db, self.run_id, OrchestrationUpdate(
+            # a failed save here would hide the error that ended the run, so it's only logged
+            self.trySave("failed run", lambda: update_orchestration(self.db, self.run_id, OrchestrationUpdate(
                 status="failed",
                 error_stage=self.status if self.status != "pending" else "other",
-                error_message=str(e)))
+                error_message=str(e))))
             raise RuntimeError(f"Orchestration error: {str(e)}") from e
         finally:
             # the key only applies to this run
@@ -123,24 +132,46 @@ class RunOrchestrator(OrchestrationHooks):
             names.append(name.strip()[:MAX_ATTACHMENT_NAME])
         return names
 
+    # saves one row of the run's history. the history is a record, not the result: a save that fails (the
+    # database is down, a row doesn't fit the schema) is logged and counted, and the run goes on, so the person
+    # still gets their prompt back. before this, a failed llm_call insert after a rewrite passed failed the whole run
+    # each save's time is logged at debug level, to see how much of the person's wait is the database
+    def trySave(self, what: str, save: Callable[[], list[dict] | None]) -> list[dict] | None:
+        started = time.monotonic()
+        try:
+            return save()
+        except Exception:  # pylint: disable=broad-except
+            self.failed_saves += 1
+            logger.exception("couldn't save the %s for run %s", what, self.run_id)
+            return None
+        finally:
+            logger.debug("saving the %s for run %s took %d ms", what, self.run_id,
+                         round((time.monotonic() - started) * 1000))
+
     # allows something else (ex. orchestrator, agent) to update what stage they're currently at
     # this is done bc the other functions here (saveAudit, etc), don't necessarily mean they went
     # to the next stage. it is only the function that calls the agent in orchestrator that does it
     def updateStage(self, status: str):
         self.status = status
-        update_orchestration_status(self.db, self.run_id, status)
+        # the person hears about the stage first, so they never wait on the database for it. on_stage raising
+        # (they closed the socket) still stops the run, so a cancelled run doesn't keep spending their API key
         if self.on_stage:
             self.on_stage(status)
+        self.trySave(f"{status} status", lambda: update_orchestration_status(self.db, self.run_id, status))
 
     # calls repository to save an audit
     def saveAudit(self, audit: AuditResult):
-        save_audit(self.db, self.user_id, self.run_id, audit)
+        self.trySave("audit", lambda: save_audit(self.db, self.user_id, self.run_id, audit))
 
     # calls repository to save an optimization
     def saveOptimization(self, optimization: OptimizationResult):
-        optimizationFormatted : OptimizedPromptInsert = structure_response(optimization, self.user_id, run_id=self.run_id, feedback_validation_id=self.last_rejected_validation_id)
-        savedOptimization = create_optimized_prompt(self.db, optimizationFormatted)
-        self.last_optimized_prompt_id = savedOptimization[0]["optimized_prompt_id"]
+        def save():
+            optimizationFormatted : OptimizedPromptInsert = structure_response(optimization, self.user_id, run_id=self.run_id, feedback_validation_id=self.last_rejected_validation_id)
+            return create_optimized_prompt(self.db, optimizationFormatted)
+        savedOptimization = self.trySave("optimization", save)
+        # the validation saved next links to this row, so if it wasn't saved that links to nothing,
+        # not to the draft saved before it
+        self.last_optimized_prompt_id = savedOptimization[0]["optimized_prompt_id"] if savedOptimization else None
         # every validation comes after its optimization is saved, so a validator call from before this one
         # (a reply that couldn't be parsed, say) never gets linked to a validation it didn't make
         self.last_validator_call_id = None
@@ -148,29 +179,36 @@ class RunOrchestrator(OrchestrationHooks):
     # calls repository to save a validation
     def saveValidation(self, validation: ValidationResult):
         # a filler-only or lock-check validation has no validator call, so this stays None for those
-        validationFormated : ValidationInsert = structure_response(validation, self.user_id, optimized_prompt_id=self.last_optimized_prompt_id,
-                                                                   llm_call_id=self.last_validator_call_id)
-        savedValidation = create_validation(self.db, validationFormated)
+        def save():
+            validationFormated : ValidationInsert = structure_response(validation, self.user_id, optimized_prompt_id=self.last_optimized_prompt_id,
+                                                                       llm_call_id=self.last_validator_call_id)
+            return create_validation(self.db, validationFormated)
+        savedValidation = self.trySave("validation", save)
         self.last_validator_call_id = None
 
         if validation.passed:
             self.final_optimized_prompt_id = self.last_optimized_prompt_id
         else:
-            self.last_rejected_validation_id = savedValidation[0]["validation_id"]
+            self.last_rejected_validation_id = savedValidation[0]["validation_id"] if savedValidation else None
 
     # saves one api request an agent made (optimizer turns and validator calls, failed ones too)
     def saveLLMCall(self, call: LLMCall):
-        savedCall = create_llm_call(self.db, structure_response(call, self.user_id, run_id=self.run_id))
+        savedCall = self.trySave(f"{call.agent} call",
+                                 lambda: create_llm_call(self.db, structure_response(call, self.user_id, run_id=self.run_id)))
         # the validation saved next is this call's verdict. a failed call raises before any validation is saved
         if call.agent == "validator" and call.succeeded and savedCall:
             self.last_validator_call_id = savedCall[0]["call_id"]
 
     # orchestrator is done with it's job and we can update it with any necessary information
     def finishJob(self, result: OrchestrationResult):
-        orchestrationFormated : OrchestrationUpdate = structure_response(result, self.user_id, final_optimized_prompt_id=self.final_optimized_prompt_id)
-        # an agent's api call failed and the original prompt was returned, so the run is still done
-        # but we keep which stage failed and why (the stage is still the one that was running)
-        if result.error:
-            orchestrationFormated.error_stage = self.status
-            orchestrationFormated.error_message = result.error
-        update_orchestration(self.db, self.run_id, orchestrationFormated)
+        def save():
+            orchestrationFormated : OrchestrationUpdate = structure_response(result, self.user_id, final_optimized_prompt_id=self.final_optimized_prompt_id)
+            # an agent's api call failed and the original prompt was returned, so the run is still done
+            # but we keep which stage failed and why (the stage is still the one that was running)
+            if result.error:
+                orchestrationFormated.error_stage = self.status
+                orchestrationFormated.error_message = result.error
+            return update_orchestration(self.db, self.run_id, orchestrationFormated)
+        if self.failed_saves:
+            logger.warning("run %s finished with %s rows of its history unsaved", self.run_id, self.failed_saves)
+        self.trySave("finished run", save)

@@ -196,6 +196,25 @@ def expectMet(expect: str | None, outcome: str, result) -> bool | None:
 
 
 """
+* @brief The flow a person goes through in the extension: the free pass, then the LLM pass only where the free
+* result offers "Make it clearer", as a second run told the free result was already shown.
+* @post
+* 1. record gets buttonOffered (the free result's canOptimizeFurther) and llmImproved: None when the button isn't
+*    offered, otherwise whether the LLM pass returned a passed rewrite that differs from the free result.
+* 2. Returns the result the person ends up with: the LLM pass's when it ran, otherwise the free one.
+"""
+def runOptInFlow(prompt: str, target: str, hooks: RecordingHooks, record: dict):
+    free = runPipeline(prompt, target, hook=hooks, llm=False)
+    record["buttonOffered"] = free.canOptimizeFurther
+    if not free.canOptimizeFurther:
+        record["llmImproved"] = None
+        return free
+    result = runPipeline(prompt, target, hook=hooks, llm=True, freeResultShown=True)
+    record["llmImproved"] = bool(result.wasOptimized and not result.error and result.finalPrompt != free.finalPrompt)
+    return result
+
+
+"""
 * @brief Runs one eval case through runPipeline and builds its record.
 * @post
 * 1. The token caches and the local checks' parse caches are cleared first (LOCAL_CACHES), so every run pays
@@ -205,8 +224,11 @@ def expectMet(expect: str | None, outcome: str, result) -> bool | None:
 *    string missing from the final prompt (case-insensitive), what findRewriteProblems finds in an
 *    optimized prompt, every attempt's score and verdict (Validator, lock check or filler-only check),
 *    LLM calls per agent and API tokens per model, and latency.
+* 4. With optInFlow, the case runs as the extension runs it (runOptInFlow) instead of one LLM pass from scratch, and
+*    the record also says whether the button was offered and whether the LLM pass improved on the free result.
 """
-def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, label: str | None = None) -> dict:
+def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, label: str | None = None,
+            optInFlow: bool = False) -> dict:
     for cached in LOCAL_CACHES:
         cached.cache_clear()
     recorder.calls = []
@@ -220,7 +242,10 @@ def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, la
                      "expect": case["expect"], "repeat": repeat}
     try:
         with traceContext(tags=traceTags, metadata=traceMetadata):
-            result = runPipeline(case["prompt"], target, hook=hooks)
+            if optInFlow:
+                result = runOptInFlow(case["prompt"], target, hooks, record)
+            else:
+                result = runPipeline(case["prompt"], target, hook=hooks)
     except Exception as error:  # pylint: disable=broad-except
         result = None
         record["crash"] = f"{type(error).__name__}: {error}"
@@ -500,6 +525,9 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
     optimizerRan = [record for record in records if record["optimizerTurns"]]
     llmLatencies = [record["latencyMs"] for record in records if record["llmCalls"]]
     outcomes = Counter(record["outcome"] for record in records)
+    #--opt-in-flow only: the cases offered "Make it clearer", and of those, the ones where clicking it changed the result
+    optInFlow = any("buttonOffered" in record for record in records)
+    clicked = [record for record in records if record.get("llmImproved") is not None]
 
     byCategory = defaultdict(list)
     for record in withExpect:
@@ -539,6 +567,8 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
                                          for record in optimizerRan),
                                      sum(bool(record["attemptPassed"]) for record in optimizerRan)),
         "optimizerRuns": len(optimizerRan),
+        "buttonOffered": sum(bool(record.get("buttonOffered")) for record in records) if optInFlow else None,
+        "clickYield": rate(sum(record["llmImproved"] for record in clicked), len(clicked)) if clicked else None,
         "optimizerTurnsMean": mean([record["optimizerTurns"] for record in optimizerRan]),
         "optimizerTurnsMax": max((record["optimizerTurns"] for record in optimizerRan), default=None),
         "optimizerTurnsDistribution": dict(sorted(Counter(record["optimizerTurns"] for record in optimizerRan).items())),
@@ -604,6 +634,9 @@ def main():
     parser.add_argument("--answers", type=int, default=0, metavar="N",
                         help="send N rewritten prompts, their originals and the originals again to that model, to "
                              "measure what a rewrite does to the answer's length and cost (3 API calls each)")
+    parser.add_argument("--opt-in-flow", action="store_true",
+                        help="run each case as the extension does: the free pass, then the LLM pass only where the "
+                             "free result offers 'Make it clearer' (reports buttonOffered and clickYield)")
     parser.add_argument("--judge", type=int, default=0, metavar="N",
                         help=f"ask the independent judge ({JUDGE_MODEL}) whether N rewritten prompts still ask for "
                              "everything their original did (1 API call each)")
@@ -638,7 +671,7 @@ def main():
     with recordsPath.open("w", encoding="utf-8") as out:
         for repeat in range(args.repeat):
             for index, case in enumerate(cases, start=1):
-                record = runCase(case, args.target, recorder, repeat, args.label)
+                record = runCase(case, args.target, recorder, repeat, args.label, optInFlow=args.opt_in_flow)
                 records.append(record)
                 out.write(json.dumps(record, ensure_ascii=False) + "\n")
                 out.flush()

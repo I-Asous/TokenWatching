@@ -53,6 +53,12 @@ OPTIMIZER_EFFORT = "low"
 #message instead (the orchestrator's buildMustPreserve). Haiku 5.5 accepts "disabled" only at effort "high" or
 #below. Go back to {"type": "adaptive"} if the eval shows worse rewrites
 OPTIMIZER_THINKING = {"type": "disabled"}
+#Every reply must be a tool call (11/15/2026). With thinking off, the model wrote its reasoning as a visible text block
+#before the call instead: 142-306 output tokens a turn on six phase8 prompts, where the tool input is 30-150, and
+#~150 of them just to accept the local rewrite. Haiku 5.5 accepts a forced tool_choice (forced calls skip thinking,
+#which is off here anyway) and the reply then starts with the tool call. Back to {"type": "auto"} if the eval shows
+#worse rewrites without that text; with "auto" a reply without a tool call ends the run (callOptimizerLLM)
+OPTIMIZER_TOOL_CHOICE = {"type": "any"}
 
  
 @dataclass
@@ -304,7 +310,7 @@ The message may list issues an automatic check found. They are hints from patter
  
 How to work:
 You have three tools: ask_user, use_local_rewrite and submit_rewrite. Each one ends the task once it's accepted. Every reply costs the person time, so call one in your first reply.
-First, work out every requirement the rewrite must keep. Then take the first of these that applies:
+Take the first of these that applies:
 1. Ask. The message lists suggested clarifying questions, and the prompt is too vague to answer well (nothing attached to fix, no subject, no idea who it's for): call ask_user. Ask only what would change the answer most, in your own words if that's clearer, and never what the person already answered. If the prompt is usable as it is, don't ask: a sensible default beats an interruption.
 2. Use the local rewrite. The message shows one, and a rewrite of your own wouldn't save meaningfully more, or would risk changing the request: call use_local_rewrite.
 3. Leave it. The prompt is already direct, or your edits would save less than the minimum the message gives: call submit_rewrite with no edits. Edits that only swap a synonym or drop a lone "please" fall here; changing the first word can even make a prompt longer in tokens.
@@ -563,17 +569,17 @@ def runTool(name: str, toolInput: dict, prompt: str,
 * @brief Lets Claude submit a rewrite, and revise it after any refusal, until it
 * submits one that passes the local checks, saves enough and, when the caller validates, passes the Validator.
 * @post
-* 1. Each turn sends the conversation so far with the cached system prompt and
-*    the submit tool, at OPTIMIZER_EFFORT with OPTIMIZER_THINKING; the conversation itself is cached too, so a turn only pays
-*    full price for what's new. Cache reads and writes are logged.
+* 1. Each turn sends the conversation so far with the cached system prompt and the tools, at OPTIMIZER_EFFORT with
+*    OPTIMIZER_THINKING, and must call a tool (OPTIMIZER_TOOL_CHOICE). From the second turn on, the conversation is
+*    cached too, so a later turn only pays full price for what's new. The first turn doesn't write it: 149 of 157
+*    phase8 runs ended after one turn, so that write was paid (1.25x) and never read. Cache reads and writes are logged.
 * 2. Every tool call in a turn is run, up to the first accepted one, and all results go back in one message.
 * 3. The first accepted tool call ends the loop. submit_rewrite returns its Rewrite, so a changed
 *    rewrite returned here always passes findSubmissionProblems; use_local_rewrite and ask_user return
 *    their Choice.
 * 3b. Once every validation is used and the last one failed, the loop stops: no submission could pass.
-* 4. A turn with no tool call gets one reminder to submit (tool choice can't be
-*    forced on this model), which counts as a turn.
-* 5. If the model refused, was cut off, or used MAX_TOOL_TURNS turns without an
+* 4. A turn with no tool call (only possible if OPTIMIZER_TOOL_CHOICE is set back to "auto") ends the run.
+* 5. If the model refused, was cut off, made no tool call, or used MAX_TOOL_TURNS turns without an
 *    accepted submission, None is returned so the caller keeps the original prompt.
 *    API errors are raised, so the orchestrator can record them.
 * 6. With onCall, every API request (each turn, failed ones too) is reported to it (llm_calls.py).
@@ -604,11 +610,12 @@ def callOptimizerLLM(prompt: str, issues: list[str],
                 "cache_control": {"type": "ephemeral", "ttl": OPTIMIZER_CACHE_TTL},
             }],
             tools=OPTIMIZER_TOOLS,
+            tool_choice=OPTIMIZER_TOOL_CHOICE,
             thinking=OPTIMIZER_THINKING,
             output_config={"effort": OPTIMIZER_EFFORT},
             #The conversation tail, for the next turn of this run (seconds away), so the default 5-minute TTL.
-            #A 1-hour entry may come before a 5-minute one, not after
-            cache_control={"type": "ephemeral"},
+            #A 1-hour entry may come before a 5-minute one, not after. Only once a run has gone past one turn
+            **({"cache_control": {"type": "ephemeral"}} if turn > 1 else {}),
             messages=messages,
         )
         logger.info("Optimizer turn %s cache: %s tokens read, %s tokens written", turn,
@@ -620,8 +627,8 @@ def callOptimizerLLM(prompt: str, issues: list[str],
         messages.append({"role": "assistant", "content": response.content})
         toolUses = [block for block in response.content if block.type == "tool_use"]
         if not toolUses:
-            messages.append({"role": "user", "content": f"Call {SUBMIT_TOOL} with your final answer."})
-            continue
+            logger.warning("Optimizer replied without a tool call (stop reason: %s)", response.stop_reason)
+            return None
 
         results = []
         for block in toolUses:

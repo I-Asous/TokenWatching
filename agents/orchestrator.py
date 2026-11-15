@@ -365,6 +365,11 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    - use_local_rewrite, offered when the local edits save enough but leave other
 *      issues. That rewrite is accepted with no Validator call. A local rewrite that saves less isn't
 *      offered, but is still the fallback when no LLM rewrite passes.
+*      With freeResultShown (the person already has the free result and asked for more: the extension's
+*      "Make it clearer"), it's never offered, since choosing it paid for a reply that changed nothing
+*      (29 of 157 phase8 Optimizer runs). A changed rewrite then has to save MIN_TOKENS_SAVED more than the
+*      local rewrite did, so it never replaces what the person has with something that saves less. The local
+*      rewrite stays the fallback.
 *    - ask_user, offered when the vagueness report has questions and fewer than MAX_ANSWERED_QUESTIONS
 *      have been answered. No rewrite is made: the result has needsClarification set and the
 *      Optimizer's questions, for the extension to ask.
@@ -388,13 +393,14 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHooks | None = None,
                 answers: list[Answer] | None = None, llm: bool = True,
                 inputTokenRate: float | None = None,
-                attachments: list[str] | None = None) -> OrchestrationResult:
+                attachments: list[str] | None = None,
+                freeResultShown: bool = False) -> OrchestrationResult:
 
     # we do this so if we want to run it without hooks, we can!
     hook = hook or OrchestrationHooks()
     #With LangSmith tracing on (dev and evals only, see agents/tracing.py), the backend's run_id links the trace to
     #its orchestration row in the DB
-    addMetadata(target=target, llm=llm, dbRunId=getattr(hook, "run_id", None))
+    addMetadata(target=target, llm=llm, freeResultShown=freeResultShown, dbRunId=getattr(hook, "run_id", None))
 
     answers = [answer for answer in answers or [] if answer.answer.strip()]
     clarified = clarifyPrompt(prompt, answers)
@@ -466,6 +472,14 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
         hook.finishJob(orchestrationResult)
         return orchestrationResult
 
+    #The bar a changed submission has to clear, the same as savesEnough; with answers only a longer rewrite is refused.
+    #After the free pass, it's counted on top of what the local rewrite already saved (step 2b)
+    minTokensSaved = 0 if answers else MIN_TOKENS_SAVED
+    if freeResultShown and not answers:
+        offeredLocal = None
+        if localResult:
+            minTokensSaved += localSaving(localResult.originalPrompt, localResult.optimizedPrompt)[0]
+
     attempts: list[ValidationResult] = []
     error = None
     #Validates each submission inside the Optimizer's own tool loop, so a rejection goes back into the same
@@ -483,8 +497,7 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
                                             maxQuestions=max(MAX_ANSWERED_QUESTIONS - len(answers), 0),
                                             answers=answers,
                                             checkAgainst=reference if answers else None,
-                                            #The same bar as savesEnough; with answers only a longer rewrite is refused
-                                            minTokensSaved=0 if answers else MIN_TOKENS_SAVED,
+                                            minTokensSaved=minTokensSaved,
                                             minPercentSaved=0.0 if answers else MIN_PERCENT_SAVED,
                                             validate=submissionValidator,
                                             onCall=hook.saveLLMCall,

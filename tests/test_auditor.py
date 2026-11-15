@@ -197,17 +197,34 @@ def test_auditPrompt_has_no_llm_call(monkeypatch):
     monkeypatch.setattr(auditor, "runRuleCheck", lambda text, skipChecks: ["an issue"])
     assert auditor.auditPrompt("Write a long report." * 50).issues == ["an issue"]
 
-#Two or more sentences asking for the same length in different words are flagged as one repeated instruction
-def test_findRepeatedLengthWording_flags_different_words_for_the_same_length():
-    text = "Give me a quick summary of the French Revolution. Make it short. Just the main points, nothing too long or detailed."
-    issue = auditor.findRepeatedLengthWording(text)
-    assert issue is not None and "quick" in issue and "short" in issue
+#A tone, wording or length asked for in two sentences, in different words, is one requirement repeated
+#(dup-tone, duplicates-bash-jpeg and duplicates-binary-search-log in evals/prompts.jsonl, which never reached the
+#Optimizer before), and the issue counts as cuttable, so the prompt gets the Optimizer's look
+@needsSpacyModel
+@pytest.mark.parametrize("prompt, words", [
+    ("Write a cover letter for a marketing role. Keep the tone professional. Make sure it sounds polished and "
+     "businesslike. Don't be too casual.", "professional / polished / businesslike"),
+    ("Write a bash script to rename every .jpeg file in the current folder to .jpg. Keep it brief. Don't make it "
+     "too long either.", "brief / not long"),
+    ("Explain the time complexity of binary search and why it's O(log n). Make it easy to follow. It should be "
+     "clear and easy to understand.", "easy / clear"),
+])
+def test_findRepeatedRequirements_flags_a_requirement_asked_twice(prompt, words):
+    issue = auditor.findRepeatedRequirements(prompt)
+    assert issue is not None and words in issue and "asked 2 times" in issue
+    assert issue in auditor.cuttableIssues(runRuleCheck(prompt))
 
-#Two different sentences each asking for a different length, about different things, aren't a repeat
-def test_findRepeatedLengthWording_ignores_different_targets():
-    assert auditor.findRepeatedLengthWording("Write a short intro. Make the conclusion detailed.") is None
-    assert auditor.findRepeatedLengthWording("Write a short intro and a detailed conclusion.") is None
-    assert auditor.findRepeatedLengthWording("Write a short story about a dragon.") is None
+#Different requirements, or one asked once, aren't a repeat
+@needsSpacyModel
+@pytest.mark.parametrize("prompt", [
+    "Write a short intro. Make the conclusion detailed.",
+    "Write a short intro and a detailed conclusion.",
+    "Write a short story about a dragon.",
+    "Write a friendly but professional email to my landlord.",
+    "Keep the tone professional. Use bullet points.",
+])
+def test_findRepeatedRequirements_ignores_different_or_single_requirements(prompt):
+    assert auditor.findRepeatedRequirements(prompt) is None
 
 #Sentences that repeat the same length word via different lemmas (e.g. "reverses" and "reverse") are
 #caught by the lower REPEAT_SIMILARITY bar (0.7), tuned from a real near-miss at 0.75 overlap
