@@ -10,3 +10,4 @@ supabase==2.31.0
 email-validator
 pyjwt[crypto]
 preshed<3.0.14
+mcp>=2.3,<3

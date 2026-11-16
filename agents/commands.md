@@ -45,6 +45,18 @@ Each agent can also be run on its own built-in samples, for a quick look at one 
 
 ---
 
+## 2b. Use the pipeline from an MCP client
+
+Setup for Claude Code, Claude Desktop, VS Code / Copilot and Cursor: [mcp_server/README.md](../mcp_server/README.md).
+
+| Command | Purpose | Calls Claude |
+|---|---|---|
+| `python -m mcp_server` | Runs the MCP server over stdio (clients start it themselves; this is for checking it starts) | Only `clarify_prompt`, and Claude token counts |
+| `npx @modelcontextprotocol/inspector .venv/bin/python mcp_server/server.py` | Opens the MCP Inspector on the server, to list the tools and call them by hand | Only `clarify_prompt`, and Claude token counts |
+| `python -m pytest tests/test_mcp_server.py` | The server's offline tests, through an in-process MCP client | No |
+
+---
+
 ## 3. Tests
 
 | Command | Purpose | Calls Claude |

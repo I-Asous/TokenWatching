@@ -30,6 +30,8 @@ Token Watching sits on top of the AI tools people already use (ChatGPT, Claude.a
 3. On request ("Make it clearer"), rewrites the prompt with an AI pass for a clearer, more direct prompt, and checks the rewrite still asks for the same thing (free local checks, then an AI Validator)
 4. Optionally puts the result back into the chat box for you to review and send (off by default, in Settings)
 
+The same tools work outside the browser too: an [MCP server](mcp_server/README.md) exposes token counting, the audit, the free cleanup and "Make it clearer" to Claude Desktop, Claude Code, VS Code / GitHub Copilot, Cursor and any other MCP client.
+
 ### What saves money, and what doesn't
 
 The free cleanup is the cost feature. On the 1,000-prompt eval set it changes 373 prompts and cuts 8% of all prompt tokens, in about 16 ms of server time per prompt (41 ms at p95), with no LLM call.
@@ -149,6 +151,7 @@ TokenWatching/
 │   │   └── validator-live.yml  # Live Validator tests against the real Claude API (manual / on main)
 │   └── dependabot.yml          # Weekly dependency update PRs (pip, npm, Actions)
 │
+├── mcp_server/                 # MCP server (stdio): count_tokens, audit_prompt, clean_prompt, clarify_prompt
 ├── agents/                     # Agent pipeline (Python)
 │   ├── orchestrator.py         # runPipeline(): types → Auditor → local rewrite → Optimizer (+ Validator) → result
 │   ├── auditor.py              # Agent 1: token count, rule checks (filler, wordy phrases, textstat, spaCy), severity
@@ -255,6 +258,14 @@ cd backend && PYTHONPATH=.. uvicorn main:app --reload
 docker build -t tokenwatching . && docker run -p 8000:8000 --env-file .env tokenwatching
 ```
 
+### MCP server
+
+```bash
+claude mcp add token-watching -- "$PWD/.venv/bin/python" "$PWD/mcp_server/server.py"   # Claude Code, from the repo root
+```
+
+VS Code picks it up from `.vscode/mcp.json`. Claude Desktop and Cursor configs, the tools, and what each one costs: [mcp_server/README.md](mcp_server/README.md).
+
 ### Extension
 
 ```bash
@@ -278,6 +289,7 @@ Configured in [`.github/dependabot.yml`](.github/dependabot.yml). Review and mer
 ## Tech Stack
 
 - **Agents:** Python 3.12+, Anthropic SDK (Claude Haiku 5.5 for the Optimizer and the Validator), `tiktoken` and Claude's `count_tokens` for token counting, spaCy and textstat for the local checks, LangSmith tracing (dev and evals only)
+- **MCP:** Model Context Protocol server (official `mcp` Python SDK, stdio) exposing the pipeline as tools
 - **Backend:** FastAPI (REST + WebSocket) serving the agent pipeline, Supabase (Postgres, row-level security), Clerk token verification
 - **Extension:** Chrome Manifest V3, React 19 + TypeScript popup, Chart.js, built with Vite + `@crxjs/vite-plugin`
 - **Auth:** Clerk (`@clerk/chrome-extension` in the extension, `@clerk/react` in the dashboard)

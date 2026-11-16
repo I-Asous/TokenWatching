@@ -50,21 +50,29 @@ def localSaving(original: str, rewritten: str) -> tuple[int, float]:
 * 2. Empty text returns 0 without any API call.
 * 3. ChatGPT text is encoded locally with the o200k_base tokenizer.
 * 4. Claude text is counted by Anthropic's count_tokens endpoint; if that
-*    call fails, estimateTokens is used instead.
+*    call fails, or there's no ANTHROPIC_API_KEY to make it with, estimateTokens is used instead.
 * 5. Exact Claude counts are cached, so counting the same prompt twice (Auditor then
 *    Optimizer) costs only one API call. A failed call isn't, so the next count tries again.
 * 6. Use this for counts the user sees. Decisions use localTokenCount / localSaving.
 """
 def countTokens(text: str, target: str = DEFAULT_TARGET) -> int:
+    return countTokensWithSource(text, target)[0]
+
+#countTokens, plus whether the count is exact: False when a Claude count is the local estimate (estimateTokens)
+def countTokensWithSource(text: str, target: str = DEFAULT_TARGET) -> tuple[int, bool]:
     checkTarget(target)
     if not text:
-        return 0
+        return 0, True
     if target == CLAUDE:
+        #Without a key the SDK raises TypeError (not an APIError) before sending anything
+        if not getattr(client, "api_key", None):
+            return estimateTokens(text, target), False
         try:
-            return countClaudeTokens(text)
+            return countClaudeTokens(text), True
         except APIError as error:
             logger.warning("Claude token count failed, using the local estimate: %s", error)
-    return estimateTokens(text, target)
+            return estimateTokens(text, target), False
+    return estimateTokens(text, target), True
 
 """
 * @brief Estimates tokens locally, for when the exact count isn't available.

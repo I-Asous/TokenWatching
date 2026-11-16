@@ -42,7 +42,7 @@ def clearCaches():
 @pytest.fixture
 def fakeClient(monkeypatch):
     def install(fail=False):
-        fake = SimpleNamespace(messages=FakeMessages(fail))
+        fake = SimpleNamespace(messages=FakeMessages(fail), api_key="fake-key")
         monkeypatch.setattr(tokens, "client", fake)
         return fake.messages
     return install
@@ -79,6 +79,22 @@ def test_countTokens_claude_falls_back_on_api_error(fakeClient):
     fakeClient(fail=True)
     text = "Write a short story about a dragon."
     assert tokens.countTokens(text, tokens.CLAUDE) == tokens.estimateTokens(text, tokens.CLAUDE)
+
+#No ANTHROPIC_API_KEY: the SDK would raise TypeError (not an APIError), so the estimate is used without a call
+def test_countTokens_claude_without_key_uses_estimate(fakeClient):
+    messages = fakeClient()
+    tokens.client.api_key = None
+    text = "Write a short story about a dragon."
+    assert tokens.countTokensWithSource(text, tokens.CLAUDE) == (tokens.estimateTokens(text, tokens.CLAUDE), False)
+    assert messages.calls == []
+
+#countTokensWithSource says when a count is the local estimate instead of the target's own
+def test_countTokensWithSource_marks_estimates(fakeClient):
+    assert tokens.countTokensWithSource("Write a poem", tokens.CHATGPT)[1] is True
+    fakeClient()
+    assert tokens.countTokensWithSource("Write a short story", tokens.CLAUDE) == (4, True)
+    fakeClient(fail=True)
+    assert tokens.countTokensWithSource("Write a long story", tokens.CLAUDE)[1] is False
 
 #ChatGPT estimates are exact, the same o200k_base count as countTokens
 def test_estimateTokens_chatgpt_is_exact():

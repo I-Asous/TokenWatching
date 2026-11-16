@@ -27,20 +27,10 @@ sys.path.insert(0, str(REPO))
 #Before the agents are imported: their clients read ANTHROPIC_API_KEY at import, and LANGSMITH_* turns on tracing
 load_dotenv(REPO / ".env")
 
-from agents.hooks.orchestrator import OrchestrationHooks  # noqa: E402
-from agents.llm_calls import LLMCall  # noqa: E402
+from agents.hooks.orchestrator import CallCollector  # noqa: E402
 from agents.orchestrator import runPipeline  # noqa: E402
 from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
 from agents.tracing import traceContext  # noqa: E402
-
-
-#Keeps every API request the agents make, so the run's token use and cost can be printed
-class CallCollector(OrchestrationHooks):
-    def __init__(self):
-        self.calls: list[LLMCall] = []
-
-    def saveLLMCall(self, call: LLMCall):
-        self.calls.append(call)
 
 
 def readPrompt(args) -> str:
