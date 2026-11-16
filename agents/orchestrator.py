@@ -379,8 +379,8 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 * 1e. With llm=False, the run stops where the Optimizer would be called: the local rewrite from 1b is
 *    returned if there is one, otherwise the prompt unchanged, with canOptimizeFurther set. No API call is
 *    made at all, so the person gets an answer at once and can ask for the full pass, which runs again with llm=True.
-* 2. The Optimizer is called once, with the Auditor's issues, the type's rules and the list of what this
-*    prompt must keep (buildMustPreserve). It submits edits through submit_rewrite, and each submission
+* 2. The Optimizer is called once, with the Auditor's issues (as findings placed on the prompt's sentence numbers),
+*    the type's rules and the list of what this prompt must keep (buildMustPreserve). It submits edits through submit_rewrite, and each submission
 *    is checked inside its own tool loop (optimizer.py's findSubmissionProblems): the local checks
 *    (findRewriteProblems, against referencePrompt; a dropped rule or reworded task is left to the Validator
 *    instead, optimizer.REVIEWABLE_PROBLEMS), the minimum saving (MIN_TOKENS_SAVED and
@@ -541,7 +541,8 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
                                             validate=submissionValidator,
                                             onCall=hook.saveLLMCall,
                                             attachments=attachments,
-                                            maxTurns=MAX_TURNS_FOR_A_LOOK if onlyForALook else MAX_TOOL_TURNS)
+                                            maxTurns=MAX_TURNS_FOR_A_LOOK if onlyForALook else MAX_TOOL_TURNS,
+                                            findings=auditResult.findings)
     except (APIError, ValidatorReplyError) as apiError:
         agent = "Validator" if submissionValidator.apiFailed else "Optimizer"
         error = f"{agent} call failed: {apiError}"

@@ -75,6 +75,9 @@ The eval set is `evals/prompts.jsonl`. Each run writes `evals/results/<label>.js
 | `python3 scripts/eval_baseline.py --label phase10 --answers 50` | Also sends 50 rewrites and their originals to the answering model, to check a shorter prompt doesn't make the answer cost more | Yes (extra calls) |
 | `python3 scripts/eval_baseline.py --label phase10 --judge 100` | Also asks the independent Opus judge whether 100 rewrites still ask for everything. Lists the ones that got past the pipeline's checks | Yes (extra calls) |
 | `python3 scripts/eval_baseline.py --summarize phase10 --judge 100` | Adds judge (or `--answers`) results to a saved run instead of rerunning it | Yes |
+| `python3 scripts/eval_gate.py --label gate` | What the Optimizer gate leaves behind: runs the free pass, then forces the LLM pass on every prompt the gate skipped, and reports how often that improved on the free result, the extra tokens, cost and break-even, by skip reason, category and expect | Yes (gate skips only) |
+| `python3 scripts/eval_gate.py --label gate-smoke --only hedging --limit 12` | Same, on a slice | Yes |
+| `python3 scripts/eval_gate.py --summarize gate --judge 131` | Asks the Opus judge whether the improved rewrites still ask for everything, and rebuilds the summary | Yes (judge only) |
 
 Building the eval set:
 

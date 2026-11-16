@@ -760,3 +760,43 @@ def test_clients_are_set_for_a_waiting_person():
     assert optimizer.client.max_retries == optimizer.OPTIMIZER_MAX_RETRIES == 1
     assert optimizer_validator.client.timeout == optimizer_validator.VALIDATOR_TIMEOUT_SECONDS
     assert optimizer_validator.client.max_retries == optimizer_validator.VALIDATOR_MAX_RETRIES == 1
+
+#The Auditor's findings are listed with the sentence numbers the prompt is shown with, in place of the plain issues
+def test_buildUserMessage_lists_findings_with_sentence_numbers():
+    from agents.auditor import AuditFinding, FindingSpan, FINDING_FILLER, FINDING_WORDY_PHRASES, FINDING_ADVERBS
+    findings = [
+        AuditFinding(FINDING_FILLER, "About 6 of 20 tokens are filler: 'Hi!'", True, "About 6 of 20 tokens are filler",
+                     (FindingSpan("Hi!", (1,)), FindingSpan("just", (2,)), FindingSpan("just", (2,)))),
+        AuditFinding(FINDING_WORDY_PHRASES, "wordy", True, "About 5 tokens are wordy phrases",
+                     (FindingSpan("in order to", (2,), "to"), FindingSpan("prior to", ()))),
+        AuditFinding(FINDING_ADVERBS, "Lots of adverbs (4 of 20 words)", False, "Lots of adverbs (4 of 20 words)"),
+    ]
+    message = optimizer.buildUserMessage("Hi! Write it just in order to test.", ["plain issue"], findings=findings)
+    assert message.startswith("Known issues found in prompt ([n] is the sentence number below):\n")
+    assert "- About 6 of 20 tokens are filler: [1] 'Hi!'; [2] 'just'\n" in message
+    assert "- About 5 tokens are wordy phrases: [2] 'in order to' -> 'to'; 'prior to'\n" in message
+    assert "- Lots of adverbs (4 of 20 words)\n" in message
+    assert "plain issue" not in message
+
+#Past MAX_SPANS_PER_FINDING the rest of a finding's spans are counted, not listed
+def test_renderFinding_caps_spans():
+    from agents.auditor import AuditFinding, FindingSpan, FINDING_FILLER
+    spans = tuple(FindingSpan(f"word{n}", (n,)) for n in range(1, optimizer.MAX_SPANS_PER_FINDING + 3))
+    line = optimizer.renderFinding(AuditFinding(FINDING_FILLER, "m", True, "Filler", spans))
+    assert line.endswith("; and 2 more")
+    assert f"word{optimizer.MAX_SPANS_PER_FINDING}'" in line and f"word{optimizer.MAX_SPANS_PER_FINDING + 1}'" not in line
+
+#A real audit's findings reach the LLM request, numbered like the prompt below them
+def test_optimizePrompt_sends_findings(monkeypatch):
+    from agents.auditor import auditPrompt
+    prompt = "Hi there! Could you please write a short poem about the sea? Thanks so much!"
+    captured = {}
+    def fakeCall(*args, **kwargs):
+        captured["findings"] = args[-1] if len(args) > 10 else kwargs.get("findings")
+        return None
+    monkeypatch.setattr(optimizer, "callOptimizerLLM", fakeCall)
+    audit = auditPrompt(prompt)
+    optimizer.optimizePrompt(prompt, audit.issues, findings=audit.findings)
+    assert captured["findings"] == audit.findings
+    message = optimizer.buildUserMessage(prompt, audit.issues, findings=audit.findings)
+    assert "[1] 'Hi there!'" in message and "[3] 'Thanks so much!'" in message

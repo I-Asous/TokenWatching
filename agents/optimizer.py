@@ -6,11 +6,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from anthropic import Anthropic
 from pydantic import ValidationError
-from agents.auditor import estimateCost
+from agents.auditor import estimateCost, AuditFinding, FINDING_REPEATED_REQUIREMENTS
 from agents.edits import (Edit, EditSubmission, EDIT_SUBMISSION_SCHEMA, applyEdits, deletionsAreCovered,
                           numberSentences)
 from agents.tokens import countTokens, localTokenCount, localSaving, DEFAULT_TARGET
-from agents.locks import findBrokenLocks
+from agents.locks import findBrokenLocks, shorten
 from agents.intent import findIntentChanges
 from agents.vagueness import findDroppedOptions
 from agents.style import findDroppedStyle
@@ -363,13 +363,41 @@ In the examples below, each output is what you'd pass to submit_rewrite, and eac
 {renderExamples(OPTIMIZER_EXAMPLES)}
 """
 
+#Most spans listed for one finding in the Optimizer's message; the rest are counted. Each costs a few tokens on every
+#turn, and past a handful the model has what it needs to find the rest
+MAX_SPANS_PER_FINDING = 8
+
+#One span as the Optimizer reads it: its sentence numbers first, then the words (or the requirement) and any shorter form
+def renderSpan(kind: str, span) -> str:
+    where = f"[{', '.join(map(str, span.sentences))}] " if span.sentences else ""
+    if kind == FINDING_REPEATED_REQUIREMENTS:
+        return f"{where}{span.text}"
+    shorter = f" -> '{span.replaceWith}'" if span.replaceWith is not None else ""
+    return f"{where}'{shorten(span.text)}'{shorter}"
+
+"""
+* @brief One Auditor finding as a line of the Optimizer's message.
+* @post
+* 1. A finding without spans (a style note) is its message as the person sees it.
+* 2. Otherwise it's the finding's summary, then each span with the numbers of the sentences it's in ("[3] 'Could you
+*    please'"), the same numbers the prompt is shown with, so the model can name them in its edits without searching.
+*    A wordy phrase carries its shorter form. Repeats are listed once, and past MAX_SPANS_PER_FINDING the rest are counted.
+"""
+def renderFinding(finding: AuditFinding) -> str:
+    if not finding.spans:
+        return finding.message
+    spans = list(dict.fromkeys(renderSpan(finding.kind, span) for span in finding.spans))
+    more = len(spans) - MAX_SPANS_PER_FINDING
+    return f"{finding.summary}: {'; '.join(spans[:MAX_SPANS_PER_FINDING])}" + (f"; and {more} more" if more > 0 else "")
+
 """
 * @brief Builds the message sent to the optimizer LLM, including any
 * known issues from Agent 1 so the rewrite targets real problems, what
 * this prompt must keep, and any earlier rewrites the Validator rejected
 * so a retry fixes them.
 * @post
-* 1. If issues were provided, they're listed to focus the rewrite.
+* 1. If issues were provided, they're listed to focus the rewrite. With findings (the Auditor's structured issues,
+*    auditor.auditFindings) they're listed instead, each with the numbers of the sentences it's in (renderFinding).
 * 2. If must-preserve items were provided (tasks, rules and numbers found
 *    by the local checks), they're listed, since a rewrite that drops one
 *    is rejected without a Validator call.
@@ -394,10 +422,14 @@ In the examples below, each output is what you'd pass to submit_rewrite, and eac
 """
 def buildUserMessage(prompt: str, issues: list[str], rejectedAttempts: list[RejectedAttempt] = None,
                      mustPreserve: list[str] = None, typeRules: str = "", answers: list[Answer] = None,
-                     questions: list[str] = None, context: ToolContext = None, localSaved: int = 0) -> str:
+                     questions: list[str] = None, context: ToolContext = None, localSaved: int = 0,
+                     findings: list[AuditFinding] = None) -> str:
     context = context or ToolContext()
     issuesSection = ""
-    if issues:
+    if findings:
+        issuesList = "\n".join(f"- {renderFinding(finding)}" for finding in findings)
+        issuesSection = f"Known issues found in prompt ([n] is the sentence number below):\n{issuesList}\n\n"
+    elif issues:
         issuesList = "\n".join(f"- {issue}" for issue in issues)
         issuesSection = f"Known issues found in prompt:\n{issuesList}\n\n"
 
@@ -631,13 +663,13 @@ def callOptimizerLLM(prompt: str, issues: list[str],
                      mustPreserve: list[str] = None,
                      typeRules: str = "", answers: list[Answer] = None, questions: list[str] = None,
                      context: ToolContext = None, localSaved: int = 0,
-                     onCall: OnCall | None = None) -> Rewrite | Choice | None:
+                     onCall: OnCall | None = None, findings: list[AuditFinding] = None) -> Rewrite | Choice | None:
     #One context for the whole run, so the validation count carries across turns
     context = context or ToolContext()
     messages = [{
         "role": "user",
         "content": buildUserMessage(prompt, issues, rejectedAttempts, mustPreserve, typeRules,
-                                    answers, questions, context, localSaved)
+                                    answers, questions, context, localSaved, findings)
     }]
     maxTurns = min(context.maxTurns, MAX_TOOL_TURNS)
     for turn in range(1, maxTurns + 1):
@@ -710,6 +742,8 @@ def callOptimizerLLM(prompt: str, issues: list[str],
 *    submission is accepted only once validate passes it (see findSubmissionProblems).
 * 3c. With onCall, each Optimizer API request is reported to it (validate reports the Validator's own).
 * 3d. With maxTurns, the run makes at most that many API calls (never more than MAX_TOOL_TURNS).
+* 3e. With findings (the Auditor's structured issues for this prompt), the message lists them with their sentence
+*    numbers instead of the plain issues (buildUserMessage).
 * 4. If the LLM chose use_local_rewrite, localResult is returned with action "local".
 * 5. If the LLM chose ask_user, the original prompt is kept (zero savings) with action "ask_user"
 *    and the questions it asked.
@@ -730,7 +764,7 @@ def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_
                    minPercentSaved: float = 0.0,
                    validate: Callable[[Rewrite], ValidationResult] | None = None,
                    onCall: OnCall | None = None, attachments: list[str] = None,
-                   maxTurns: int = MAX_TOOL_TURNS) -> OptimizationResult:
+                   maxTurns: int = MAX_TOOL_TURNS, findings: list[AuditFinding] = None) -> OptimizationResult:
     issues = issues or []
     originalTokens = countTokens(prompt, target)
     answers = answers or []
@@ -743,7 +777,7 @@ def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_
                           attachments=attachments or [], maxTurns=maxTurns)
 
     rewrite = callOptimizerLLM(prompt, issues, rejectedAttempts, mustPreserve, typeRules, answers, questions,
-                               context, localResult.tokensSaved if localResult else 0, onCall)
+                               context, localResult.tokensSaved if localResult else 0, onCall, findings)
     if isinstance(rewrite, Choice) and rewrite.action == "local":
         logger.info("Optimizer chose the local rewrite: %s", rewrite.reason)
         return replace(localResult, action="local")

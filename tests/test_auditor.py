@@ -1,13 +1,17 @@
 """
 Offline unit tests for first agent
 """
+import json
 import re
+from pathlib import Path
 import pytest
 import yaml
 from agents import auditor
 from agents import tokens, llm_calls
 from agents.auditor import runRuleCheck, AuditResult
 from agents.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
+
+EVAL_SET = Path(__file__).resolve().parent.parent / "evals" / "prompts.jsonl"
 
 #Token counting returns a positive count for text and zero for empty input
 def test_countTokens_counts_nonempty_text():
@@ -39,14 +43,40 @@ def test_runRuleCheck_flags_filler_words_and_blank_lines():
     assert any("filler" in issue.lower() for issue in issues)
     assert any("blank lines" in issue.lower() for issue in issues)
 
-#Severity follows the token-count and issue-count thresholds
+#Severity rates what the cuttable findings could save, not how long the prompt is or how many notes it got
 def test_determineSeverity_thresholds():
-    """Severity follows the token-count and issue-count thresholds."""
-    assert auditor.determineSeverity(100, 0) == "Low"
-    assert auditor.determineSeverity(400, 0) == "Medium"
-    assert auditor.determineSeverity(100, 1) == "Medium"
-    assert auditor.determineSeverity(900, 0) == "High"
-    assert auditor.determineSeverity(100, 3) == "High"
+    """Severity follows the removable-token thresholds."""
+    #Nothing cuttable is Low, however long the prompt
+    assert auditor.determineSeverity(0, 2000, cuttable=False) == "Low"
+    #A cuttable finding with a small or no estimate is Medium
+    assert auditor.determineSeverity(0, 50, cuttable=True) == "Medium"
+    assert auditor.determineSeverity(auditor.MIN_REMOVABLE_TOKENS, 200, cuttable=True) == "Medium"
+    #High at HIGH_REMOVABLE_TOKENS, or at HIGH_REMOVABLE_SHARE with at least MIN_REMOVABLE_TOKENS
+    assert auditor.determineSeverity(auditor.HIGH_REMOVABLE_TOKENS, 1000, cuttable=True) == "High"
+    assert auditor.determineSeverity(auditor.MIN_REMOVABLE_TOKENS, 20, cuttable=True) == "High"
+    assert auditor.determineSeverity(auditor.MIN_REMOVABLE_TOKENS - 1, 8, cuttable=True) == "Medium"
+
+#Style notes alone leave a long prompt Low, where the old count-based rule called it High
+def test_auditPrompt_severity_from_removable_tokens(monkeypatch):
+    notes = [auditor.styleFinding(auditor.FINDING_LONG_SENTENCES, "Long sentences"),
+             auditor.styleFinding(auditor.FINDING_ADVERBS, "Lots of adverbs"),
+             auditor.styleFinding(auditor.FINDING_DENSE_WORDING, "Dense, complex wording")]
+    monkeypatch.setattr(auditor, "auditFindings", lambda text, skipChecks: notes)
+    result = auditor.auditPrompt("Summarize the report. " * 200)
+    assert (result.severity, result.removableTokens) == ("Low", 0)
+
+    filler = auditor.AuditFinding(auditor.FINDING_FILLER, "filler", True, "filler", tokens=30)
+    monkeypatch.setattr(auditor, "auditFindings", lambda text, skipChecks: notes + [filler])
+    result = auditor.auditPrompt("Summarize the report. " * 200)
+    assert (result.severity, result.removableTokens) == ("High", 30)
+
+#The removable estimate never exceeds the prompt, even when two findings cover the same words
+def test_auditPrompt_removable_tokens_capped(monkeypatch):
+    overlap = [auditor.AuditFinding(auditor.FINDING_FILLER, "a", True, "a", tokens=50),
+               auditor.AuditFinding(auditor.FINDING_REPEATED_SENTENCES, "b", True, "b", tokens=50)]
+    monkeypatch.setattr(auditor, "auditFindings", lambda text, skipChecks: overlap)
+    result = auditor.auditPrompt("Thanks! Thanks!")
+    assert result.removableTokens == result.localTokenCount
 
 #Uses regex for test inpt with different num of lines
 def test_flags_excessive_blank_lines():
@@ -119,12 +149,12 @@ def test_runRuleCheck_skips_checks(monkeypatch):
     calls = {}
     def fakeReadability(text):
         calls["readability"] = True
-        return ["readability issue"]
-    def fakeSpacy(text, checkAdverbs=True):
+        return [auditor.styleFinding(auditor.FINDING_LONG_SENTENCES, "readability issue")]
+    def fakeSpacy(text, checkAdverbs=True, index=None):
         calls["adverbs"] = checkAdverbs
         return []
-    monkeypatch.setattr(auditor, "runReadabilityCheck", fakeReadability)
-    monkeypatch.setattr(auditor, "runSpacyCheck", fakeSpacy)
+    monkeypatch.setattr(auditor, "readabilityFindings", fakeReadability)
+    monkeypatch.setattr(auditor, "spacyFindings", fakeSpacy)
 
     #"x" at 5 tokens per word trips the ratio check
     monkeypatch.setattr(auditor, "localTokenCount", lambda text: 5)
@@ -194,7 +224,8 @@ def test_estimateRemovableTokens_keeps_options():
 #auditPrompt makes no LLM call of its own (removed 11/4/2026: folded into the Optimizer's own first look,
 #see orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK) -- its issues are exactly runRuleCheck's, nothing added
 def test_auditPrompt_has_no_llm_call(monkeypatch):
-    monkeypatch.setattr(auditor, "runRuleCheck", lambda text, skipChecks: ["an issue"])
+    finding = auditor.AuditFinding(auditor.FINDING_FILLER, "an issue", True, "an issue")
+    monkeypatch.setattr(auditor, "auditFindings", lambda text, skipChecks: [finding])
     assert auditor.auditPrompt("Write a long report." * 50).issues == ["an issue"]
 
 #A tone, wording or length asked for in two sentences, in different words, is one requirement repeated
@@ -275,3 +306,60 @@ def test_maskProtected_is_cached():
     first = auditor.maskProtected(text)
     assert auditor.maskProtected(text) == first and "Maybe" not in first
     assert auditor.maskProtected.cache_info().hits == 1
+
+#Spans are placed on the sentence numbers the Optimizer's message uses (edits.numberSentences), and a span merged
+#across sentences names each of them
+@needsSpacyModel
+def test_auditFindings_place_spans_on_sentence_numbers():
+    prompt = ("Hi there! I hope you're doing well. I was wondering if you could explain how DNS works. "
+              "Keep the tone professional. Make sure it sounds polished and businesslike. Thanks so much!")
+    findings = {finding.kind: finding for finding in auditor.auditFindings(prompt)}
+    filler = findings[auditor.FINDING_FILLER]
+    assert [(span.text, span.sentences) for span in filler.spans] == [
+        ("Hi there! I hope you're doing well.", (1, 2)), ("I was wondering if you could", (3,)), ("Thanks so much!", (6,))]
+    assert filler.cuttable and filler.tokens > 0
+    repeated = findings[auditor.FINDING_REPEATED_REQUIREMENTS]
+    assert [span.sentences for span in repeated.spans] == [(4, 5)]
+    assert repeated.spans[0].text.startswith("tone: professional")
+
+def test_auditFindings_wordy_phrases_carry_their_short_form():
+    prompt = ("Summarize the report in order to brief the board. Prior to the meeting, list the risks due to the fact "
+              "that the board asked. Each and every risk needs an owner.")
+    finding = next(f for f in auditor.auditFindings(prompt) if f.kind == auditor.FINDING_WORDY_PHRASES)
+    assert [(span.text, span.sentences, span.replaceWith) for span in finding.spans] == [
+        ("in order to", (1,), "to"), ("Prior to", (2,), "before"), ("due to the fact that", (2,), "because"),
+        ("Each and every", (3,), "every")]
+
+@needsSpacyModel
+def test_auditFindings_place_repeated_sentences():
+    prompt = "Write a short poem about the ocean. Keep the poem short. Write a short poem about the ocean."
+    finding = next(f for f in auditor.auditFindings(prompt) if f.kind == auditor.FINDING_REPEATED_SENTENCES)
+    assert [(span.text, span.sentences) for span in finding.spans] == [("Write a short poem about the ocean.", (3,))]
+    assert finding.tokens == auditor.localTokenCount("Write a short poem about the ocean.")
+
+#Without locate the prompt isn't split, and spans carry no sentence numbers
+def test_auditFindings_without_locate(monkeypatch):
+    def noSplit(*args):
+        raise AssertionError("split")
+    monkeypatch.setattr(auditor.SentenceIndex, "at", noSplit)
+    findings = auditor.auditFindings("Hi there! Could you please just really help me write a poem? Thanks!", locate=False)
+    assert findings and all(span.sentences == () for finding in findings for span in finding.spans)
+
+#Across the eval set the findings say exactly what runRuleCheck says, and their cuttable flag is cuttableIssues' split,
+#so the backend, the extension and the gate see no change
+@needsSpacyModel
+def test_auditFindings_match_runRuleCheck_on_the_eval_set():
+    cases = [json.loads(line) for line in EVAL_SET.read_text(encoding="utf-8").splitlines() if line.strip()][::10]
+    for case in cases:
+        findings = auditor.auditFindings(case["prompt"])
+        issues = runRuleCheck(case["prompt"])
+        assert [finding.message for finding in findings] == issues, case["id"]
+        assert [finding.message for finding in findings if finding.cuttable] == auditor.cuttableIssues(issues), case["id"]
+        for finding in findings:
+            assert finding.message.startswith(finding.summary), case["id"]
+            assert finding.cuttable or not finding.spans, case["id"]
+
+def test_auditPrompt_returns_findings():
+    result = auditor.auditPrompt(DRAGON)
+    assert result.issues == [finding.message for finding in result.findings]
+    assert result.removableTokens == sum(finding.tokens for finding in result.findings if finding.cuttable)

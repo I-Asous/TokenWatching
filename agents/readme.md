@@ -6,7 +6,7 @@ This README tracks what's been built in `agents/`, why specific decisions were m
 
 ## Agent 1 — Auditor (`auditor.py`)
 
-### Status: Core logic working. Rule checks now include textstat readability and spaCy grammar checks (10/18/2026). `llmReview()` reworked: structured reply, error handling, caching, `claude-haiku-5-5` (10/14/2026)
+### Status: Issues come back as structured findings placed on the Optimizer's sentence numbers, and severity rates what could be cut (11/15/2026). Core logic working. Rule checks now include textstat readability and spaCy grammar checks (10/18/2026). `llmReview()` reworked: structured reply, error handling, caching, `claude-haiku-5-5` (10/14/2026)
 
 ### What it does
 
@@ -15,7 +15,8 @@ Takes a single user-submitted prompt and returns:
 - Token count, as the target LLM (`chatgpt` or `claude`) tokenizes it. Counting now lives in `tokens.py` (see the Token counting section); `auditPrompt(prompt, target)` passes the target through
 - Estimated dollar cost: at the person's own rate when the extension sends one (`inputTokenRate`, USD per 1K tokens), otherwise at `config/prices.yaml`'s `saved_token_model` input price (`llm_calls.promptTokenPrice`). The flat $0.003 per 1K default was replaced 11/12/2026
 - A list of flagged waste issues (rule-based checks, escalates to an LLM review only when the prompt is long and no rule-based issues were actually found)
-- A severity rating (`Low` / `Medium` / `High`)
+- A severity rating (`Low` / `Medium` / `High`): how much of the prompt the cuttable findings could save (`removableTokens`), see below
+- `findings`: the same issues as `AuditFinding`s, each with its kind, whether a rewrite can cut it, an estimated saving and spans placed on the sentence numbers the Optimizer edits by
 
 ### To test: pytest tests/test_auditor.py -v
 
@@ -36,6 +37,13 @@ The spaCy checks need the English model: `pip install -r requirements.txt` then 
 - **textstat for readability (`runReadabilityCheck()`):** flags an average sentence length over 25 words and a Flesch reading ease under 30 (long words and long sentences, and long words split into more tokens). Skipped for prompts under 20 words and prompts with a ``` code block, since readability formulas are built for prose and are noisy on a sentence or two.
 - **spaCy for grammar-based checks (`runSpacyCheck()`):** uses part-of-speech tags to flag prompts where more than 12% of words are adverbs ("very", "really", "actually"), which catches padding the fixed `FILLER_WORDS` list misses. Uses lemmas to find sentences that repeat an earlier one (80%+ of the same content words, so "Keep it short" and "Keeping it short" match).
 - **spaCy is optional at runtime:** the model is loaded once (`loadNlp()`, cached) without the entity recognizer, which no check uses. If `en_core_web_sm` isn't installed, a warning is logged and the spaCy checks return `[]`, the same idea as the `llmReview()` fallback. The Dockerfile and CI download the model.
+
+### Structured findings and severity by removable tokens (11/15/2026)
+
+- **Findings, not just strings** (`auditFindings`, `AuditFinding`, `FindingSpan`): every check now returns a finding with a `kind`, `cuttable` (the same split `cuttableIssues` makes), a `summary`, its `spans` and an estimated `tokens` saving. Each span carries the numbers of the sentences it's in, the way `edits.numberSentences` numbers the prompt (`SentenceIndex`; a span merged across sentences names each one), and a wordy phrase carries its shorter form. `message` is exactly the issue string as before, so `issues`, `runRuleCheck`, the backend's `audit_issue` rows and the extension see no change; `test_auditFindings_match_runRuleCheck_on_the_eval_set` holds that on every 10th eval prompt.
+- **The Optimizer reads them with sentence numbers** (`optimizer.renderFinding`): "About 19 of 57 tokens are politeness...: [1, 2] 'Hi there! I hope you're doing well.'; [3] 'I was wondering if you could'". Its edits name a sentence number, so it no longer has to search for each phrase. Up to `MAX_SPANS_PER_FINDING` spans per finding (8, against the display's 4). The cached system prompt is unchanged. Not yet measured with an LLM eval run: compare refusals for unappliable edits (`REFUSAL_UNAPPLIABLE`) and turns per run against phase9.
+- **Severity is what could be cut** (`determineSeverity(removableTokens, totalTokens, cuttable)`): `Low` with no cuttable finding, `High` at `HIGH_REMOVABLE_TOKENS` (20) or `HIGH_REMOVABLE_SHARE` (25%, with at least 5 tokens), `Medium` otherwise. It used to count tokens and issues: any prompt over 800 tokens was `High`, and three style notes with nothing to cut were `High` too. On `evals/prompts.jsonl`, prompts labelled "unchanged" rated Medium or High fell from 81 (15%) to 18 (3%), and "optimize" prompts rated High rose from 5 to 196 (47%). The 18 are mostly prompts that are mostly filler but left alone for another reason (an injection attempt, a prompt under the Optimizer's length gate). `removableTokens` sums the filler, wordy-phrase and repeated-sentence estimates, capped at the prompt; a repeated requirement has no estimate.
+- **Still blind to off-topic small talk** ("My coffee just went cold while I was trying to figure this out."): 72 "optimize" prompts are `Low`, and `scripts/eval_gate.py` found these are where the gate leaves the most behind (hedging: 41 of 60 improved when forced).
 
 ### Bugs encountered + fixes
 
@@ -82,7 +90,8 @@ Offline unit tests. They need no API key and never call Claude. Run from the rep
 | `test_runRuleCheck_flags_filler_words_and_blank_lines` | Filler words and`\n\n\n` are both flagged                                   |
 | `test_flags_excessive_blank_lines`                     | 2 newlines in a row are fine, 3+ get flagged                                  |
 | `test_runRuleCheck_clean_prompt_has_no_issues`         | A short, direct prompt has no issues (passes now that the ratio bug is fixed) |
-| `test_determineSeverity_thresholds`                    | Low/Medium/High boundaries (300/800 tokens, 1/3 issues)                       |
+| `test_determineSeverity_thresholds`                    | Low without a cuttable finding; High at 20 removable tokens or 25% of the prompt |
+| `test_auditFindings_*`                                 | Spans are placed on the Optimizer's sentence numbers; wordy phrases carry their short form; messages equal `runRuleCheck` on the eval set |
 | `test_runReadabilityCheck_flags_long_sentences`        | A 36-word run-on sentence is flagged as long                                  |
 | `test_runReadabilityCheck_skips_short_text_and_code`   | Prompts under 20 words and prompts with a code block are skipped              |
 | `test_runSpacyCheck_flags_repeated_sentences`          | A sentence said twice is flagged as a repeat (needs the spaCy model)          |
@@ -213,7 +222,7 @@ Output:
 
 ### Design decisions
 
-- **Agent 1's issues are passed into the rewrite:** `buildUserMessage()` lists them above the prompt ("Known issues found in prompt: ..."), so the LLM targets the actual problems instead of guessing. If there are no issues, the message is just the delimited prompt.
+- **Agent 1's issues are passed into the rewrite:** `buildUserMessage()` lists them above the prompt ("Known issues found in prompt: ..."), so the LLM targets the actual problems instead of guessing. If there are no issues, the message is just the delimited prompt. Since 11/15/2026 the orchestrator passes the Auditor's `findings` too, and they're listed instead, each span with its sentence number (`renderFinding`).
 - **Structured output instead of free text:** the reply is constrained to the `Rewrite` schema (Pydantic, sent with `client.messages.parse(..., output_format=Rewrite)`). The rewrite arrives in its own field, so a preamble like "Here's your optimized prompt:" can't end up in the prompt the user sees.
 - **(Before 11/10/2026, replaced by edits)** **Field order is generation order:** `Rewrite` was `preservedConstraints` → `unchanged` → `optimizedPrompt` → `changes`. The model has to list what it must keep and decide whether to rewrite at all before it writes anything.
 - **(Before 11/10/2026: no edits now means unchanged)** **An explicit `unchanged` flag:** already-direct prompts are marked unchanged and the original is kept, even if the model also wrote a rewrite. This replaced relying on the model to copy the prompt back exactly.
@@ -424,6 +433,15 @@ From a review of the whole pipeline against `phase8-current`. Offline tests pass
 - **The Optimizer must call a tool** (`OPTIMIZER_TOOL_CHOICE = {"type": "any"}`): with thinking off it wrote its reasoning as visible text before every call (142-306 output tokens a turn on six phase8 prompts, ~150 just to accept the local rewrite). The "First, work out every requirement" line is gone from the system prompt, and a reply without a tool call ends the run instead of getting a reminder turn. The conversation is cached only from the second turn, since 149 of 157 runs end after one. Watch `rewriteProblemCases` and must-keep violations: the visible text may have been doing the reasoning
 - **A failed history save no longer fails the run** (`RunOrchestrator.trySave`): every write after the run's own row is logged and counted instead of raised, and the stage reaches the websocket before the database. A closed socket still stops the run, so a cancelled run doesn't keep spending the person's key. Each save's time is logged at debug level, to measure how much of the wait is the database
 - **`scripts/eval_baseline.py --opt-in-flow`** runs each case as the extension does (free pass, then the LLM only where the button is offered) and reports `buttonOffered` and `clickYield`, the share of LLM passes that changed the person's result
+
+### What the gate leaves behind (11/15/2026, `scripts/eval_gate.py`, `evals/results/gate.summary.json`)
+
+`runPipeline(..., forceOptimizer=True)` (evals only) calls the Optimizer past the gate's three judgments (`SKIP_TOO_SHORT`, `SKIP_NOTHING_CUTTABLE`, `SKIP_LOCAL_FINISHED`), never past the safety skips (`SKIP_TYPE`, `SKIP_NOT_ENGLISH`). Every result now says why the Optimizer wasn't called (`optimizerSkipped`). `scripts/eval_gate.py` runs the free pass, then forces the LLM pass ("Make it clearer", `freeResultShown`) on every gate skip.
+
+- Of 1,000 prompts the gate skipped 859; forced, 131 (15%) improved on the free result, saving 1,328 more tokens (45% on top of the free pass) for $0.23, about 88 sends to break even.
+- `tooShort`: 2 of 201 improved, so that gate is right. `nothingCuttable`: 77 of 422. `localFinished`: 52 of 236, and 4 of 5 at 100+ tokens: `localIsFinished` calls a long rewrite with no issues left finished, though a fresh long prompt with no issues gets the Optimizer's look.
+- Hedging prompts improved 41 of 60 times, every one by cutting off-topic small talk no rule check names. The eval set reuses those sentences, so this overstates real traffic.
+- 18 improved rewrites lost a `mustKeep` string (mostly rewordings) and 20 improved prompts labelled "unchanged": run `--summarize gate --judge 131` before acting on any of it.
 
 ### Quick result first, LLM pass on request (11/4/2026)
 

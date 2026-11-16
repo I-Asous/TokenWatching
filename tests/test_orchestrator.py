@@ -1136,3 +1136,14 @@ def test_runPipeline_forceOptimizer_keeps_the_safety_rules(fakeAgents, monkeypat
     monkeypatch.setitem(PROFILES, "conversational", replace(PROFILES["conversational"], optimize=False))
     assert orchestrator.runPipeline(CHAT_PROMPT, forceOptimizer=True).optimizerSkipped == orchestrator.SKIP_TYPE
     assert fake.optimizerCalls == []
+
+#The Optimizer gets the audit's findings, so its message can name the sentence each issue is in
+def test_runPipeline_passes_findings_to_the_optimizer(fakeAgents, monkeypatch):
+    from agents.auditor import AuditFinding, FindingSpan, FINDING_FILLER
+    finding = AuditFinding(FINDING_FILLER, "filler", True, "filler", (FindingSpan("Please", (1,)),), 6)
+    fake = fakeAgents(issues=["filler"], rewrites=[(PROMPT, 0)])
+    monkeypatch.setattr(orchestrator, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None:
+                        AuditResult(token_count=20, localTokenCount=20, estimatedCost=0.0, issues=["filler"],
+                                    findings=[finding]))
+    orchestrator.runPipeline(PROMPT)
+    assert fake.offers[0]["findings"] == [finding]

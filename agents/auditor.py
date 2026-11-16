@@ -144,6 +144,46 @@ MIN_CONTENT_WORDS = 3 #sentences shorter than this ("Thanks!") are too short to 
 BREVITY_WORDS = frozenset({"short", "brief", "briefly", "quick", "quickly", "concise", "concisely"})
 THOROUGH_WORDS = frozenset({"long", "detailed", "lengthy", "thorough", "comprehensive"})
 
+#Severity is how much of the prompt the cuttable findings could save (AuditResult.removableTokens, determineSeverity).
+#High at this many tokens, or at this share of the prompt (with at least MIN_REMOVABLE_TOKENS). Guesses: tune on real prompts
+HIGH_REMOVABLE_TOKENS = 20
+HIGH_REMOVABLE_SHARE = 0.25
+
+#What a finding is about (AuditFinding.kind). The first four name words a rewrite can cut; the rest are style notes
+FINDING_FILLER = "filler"
+FINDING_WORDY_PHRASES = "wordyPhrases"
+FINDING_REPEATED_REQUIREMENTS = "repeatedRequirements"
+FINDING_REPEATED_SENTENCES = "repeatedSentences"
+FINDING_TOKEN_RATIO = "tokenRatio"
+FINDING_BLANK_LINES = "blankLines"
+FINDING_LONG_SENTENCES = "longSentences"
+FINDING_DENSE_WORDING = "denseWording"
+FINDING_ADVERBS = "adverbs"
+
+#Where a finding is: the words found, and the numbers of the sentences they're in, as the Optimizer sees the prompt
+#(edits.numberSentences), so it can name them in its edits without searching for them
+@dataclass(frozen=True)
+class FindingSpan:
+    text: str
+    #Empty when it couldn't be placed (an audit made without locating spans, or text the sentence split doesn't hold)
+    sentences: tuple[int, ...] = ()
+    #A shorter form that says the same, for a wordy phrase
+    replaceWith: str | None = None
+
+#One thing the rule checks found. message is the issue as a person reads it (AuditResult.issues, saved and shown in
+#the extension); summary, spans and tokens are for the Optimizer's message
+@dataclass(frozen=True)
+class AuditFinding:
+    kind: str
+    message: str
+    #True when it names words a rewrite can cut (the same split as cuttableIssues); False for a style note
+    cuttable: bool
+    #The message without its list of examples, which the spans replace in the Optimizer's message
+    summary: str
+    spans: tuple[FindingSpan, ...] = ()
+    #About how many tokens cutting it saves, counted locally; 0 when there's no estimate (a style note, a repeated requirement)
+    tokens: int = 0
+
 @dataclass
 class AuditResult:
     #As the target LLM tokenizes the prompt: what the person is billed for, so it's what they're shown
@@ -158,7 +198,11 @@ class AuditResult:
     estimatedCost: float
     issues: list[str] = field(default_factory = list)
     severity: str = "Low"
-    
+    #The same issues with where they are and what they'd save (auditFindings), in the same order
+    findings: list[AuditFinding] = field(default_factory=list)
+    #About how many tokens the cuttable findings could save, on the local count (localTokenCount). Severity is set from it
+    removableTokens: int = 0
+
 #How the style checks' issues start. They describe how a prompt reads (dense, long sentences, adverbs, odd
 #tokenization, blank lines), not words a rewrite can cut, so they don't send a prompt to the Optimizer
 #(cuttableIssues, orchestrator.py)
@@ -178,6 +222,41 @@ STYLE_ISSUES = (TOKEN_RATIO_ISSUE, BLANK_LINES_ISSUE, LONG_SENTENCES_ISSUE, DENS
 """
 def cuttableIssues(issues: list[str]) -> list[str]:
     return [issue for issue in issues if not issue.startswith(STYLE_ISSUES)]
+
+"""
+* @brief Sentence numbers for what the checks find, the way the Optimizer sees the prompt (edits.numberSentences).
+* @post
+* 1. The prompt is split once, on first use (edits.splitSentences, imported here since edits.py imports this module).
+* 2. at(offset) is the number of the sentence that holds that offset into the prompt; find(snippet) the number of the
+*    first sentence holding that text, compared with straight apostrophes. Either is None when nothing holds it.
+"""
+class SentenceIndex:
+    def __init__(self, text: str):
+        self.text = text
+        self.folded = text.replace("’", "'")
+        self.sentences = None
+
+    def at(self, offset: int) -> int | None:
+        if self.sentences is None:
+            from agents.edits import splitSentences  # pylint: disable=import-outside-toplevel
+            self.sentences = [sentence for sentence in splitSentences(self.text) if sentence.number]
+        return next((sentence.number for sentence in self.sentences if sentence.start <= offset < sentence.end), None)
+
+    def find(self, snippet: str) -> int | None:
+        snippet = snippet.strip().replace("’", "'")
+        start = self.folded.find(snippet) if snippet else -1
+        return self.at(start) if start >= 0 else None
+
+    #The numbers of every sentence text[start:end] runs through, so a span merged across sentences names them all
+    def covering(self, start: int, end: int) -> tuple[int, ...]:
+        first, last = self.at(start), self.at(max(end - 1, start))
+        if first and last:
+            return tuple(range(first, last + 1))
+        return placed(first or last)
+
+#The sentence numbers for a span: its own number, or none when it can't be placed (or no index was given)
+def placed(number: int | None) -> tuple[int, ...]:
+    return (number,) if number else ()
 
 """
 * @brief Estimates the dollar cost of a prompt based on token count.
@@ -227,7 +306,12 @@ def maskProtected(text: str) -> str:
 * 3. Returns (removable tokens, total tokens, the matched spans in order).
 """
 def estimateRemovableTokens(text: str) -> tuple[int, int, list[str]]:
-    text = text.replace("’", "'") #curly apostrophes, so "you’re" matches "you're"
+    removable, total, ranges = removableRanges(text)
+    return removable, total, [text.replace("’", "'")[start:end].strip() for start, end in ranges]
+
+#estimateRemovableTokens with the spans as (start, end) offsets into text, overlaps merged, in order
+def removableRanges(text: str) -> tuple[int, int, list[tuple[int, int]]]:
+    text = text.replace("’", "'") #curly apostrophes, so "you’re" matches "you're" (same length, so offsets hold)
     masked = maskProtected(text)
     ranges = sorted((match.start(), match.end()) for pattern in (POLITENESS_RE, FILLER_RE)
                     for match in pattern.finditer(masked) if match.group(0).strip())
@@ -239,9 +323,8 @@ def estimateRemovableTokens(text: str) -> tuple[int, int, list[str]]:
             merged.append([start, end])
 
     encoding = tiktoken.get_encoding(ESTIMATE_ENCODING)
-    spans = [text[start:end].strip() for start, end in merged]
-    removable = sum(len(encoding.encode(span)) for span in spans)
-    return removable, len(encoding.encode(text)), spans
+    removable = sum(len(encoding.encode(text[start:end].strip())) for start, end in merged)
+    return removable, len(encoding.encode(text)), [tuple(pair) for pair in merged]
 
 """
 * @brief Flags a prompt when enough of it is politeness, hedging or filler to be worth a rewrite.
@@ -253,12 +336,23 @@ def estimateRemovableTokens(text: str) -> tuple[int, int, list[str]]:
 * 3. Returns the issue, or None.
 """
 def findRemovableFiller(text: str) -> str | None:
-    removable, total, spans = estimateRemovableTokens(text)
+    finding = fillerFinding(text)
+    return finding.message if finding else None
+
+#findRemovableFiller as a finding: every span, each with its sentence number when an index is given
+def fillerFinding(text: str, index: SentenceIndex | None = None) -> AuditFinding | None:
+    removable, total, ranges = removableRanges(text)
     share = removable / total if total else 0.0
     if removable < MIN_REMOVABLE_TOKENS and not (removable >= MIN_REMOVABLE_FOR_SHARE and share >= MIN_REMOVABLE_SHARE):
         return None
+    folded = text.replace("’", "'")
+    spans = [folded[start:end].strip() for start, end in ranges]
     shown = ", ".join(f"'{span}'" for span in list(dict.fromkeys(spans))[:MAX_SPANS_SHOWN])
-    return f"About {removable} of {total} tokens are politeness, hedging or filler that can be cut: {shown}"
+    summary = f"About {removable} of {total} tokens are politeness, hedging or filler that can be cut"
+    return AuditFinding(FINDING_FILLER, f"{summary}: {shown}", True, summary,
+                        tuple(FindingSpan(span, index.covering(start, end) if index else ())
+                              for span, (start, end) in zip(spans, ranges)),
+                        removable)
 
 """
 * @brief Finds the wordy phrases (WORDY_PHRASES) a rewrite can shorten without changing the request.
@@ -294,12 +388,21 @@ def shortFormOf(phrase: str) -> str:
 * 5. Returns one issue naming every repeated requirement, or None.
 """
 def findRepeatedRequirements(text: str) -> str | None:
+    finding = repeatedRequirementsFinding(text)
+    return finding.message if finding else None
+
+#findRepeatedRequirements as a finding: a span per requirement, with the numbers of the sentences that ask for it
+def repeatedRequirementsFinding(text: str, index: SentenceIndex | None = None) -> AuditFinding | None:
     from agents.style import findStyle, describeRequirement  # pylint: disable=import-outside-toplevel
-    repeated = [f"{requirement.family}: {describeRequirement(requirement)}"
-                for requirement in findStyle(text) if requirement.sentences > 1]
+    repeated = [requirement for requirement in findStyle(text) if requirement.sentences > 1]
     if not repeated:
         return None
-    return "Requirements asked more than once in different words, say each once: " + "; ".join(repeated)
+    described = [f"{requirement.family}: {describeRequirement(requirement)}" for requirement in repeated]
+    summary = "Requirements asked more than once in different words, say each once"
+    spans = tuple(FindingSpan(description, tuple(sorted({number for number in map(index.find, requirement.sentenceTexts)
+                                                          if number})) if index else ())
+                  for description, requirement in zip(described, repeated))
+    return AuditFinding(FINDING_REPEATED_REQUIREMENTS, f"{summary}: " + "; ".join(described), True, summary, spans)
 
 """
 * @brief Flags a prompt when shortening its wordy phrases saves enough tokens to be worth a rewrite.
@@ -310,6 +413,11 @@ def findRepeatedRequirements(text: str) -> str | None:
 * 3. Returns the issue naming the phrases (up to MAX_SPANS_SHOWN), or None.
 """
 def findWordyPhrases(text: str) -> str | None:
+    finding = wordyPhrasesFinding(text)
+    return finding.message if finding else None
+
+#findWordyPhrases as a finding: a span per phrase, with its shorter form and its sentence number when an index is given
+def wordyPhrasesFinding(text: str, index: SentenceIndex | None = None) -> AuditFinding | None:
     matches = findWordyPhraseMatches(text)
     encoding = tiktoken.get_encoding(ESTIMATE_ENCODING)
     saved = sum(len(encoding.encode(" " + match.group(0))) - len(encoding.encode(" " + shortFormOf(match.group(0))))
@@ -317,7 +425,11 @@ def findWordyPhrases(text: str) -> str | None:
     if saved < MIN_REMOVABLE_TOKENS:
         return None
     pairs = list(dict.fromkeys(f"'{match.group(0)}' -> '{shortFormOf(match.group(0))}'" for match in matches))
-    return f"About {saved} tokens are wordy phrases with a shorter form: {', '.join(pairs[:MAX_SPANS_SHOWN])}"
+    summary = f"About {saved} tokens are wordy phrases with a shorter form"
+    spans = tuple(FindingSpan(match.group(0), index.covering(match.start(), match.end()) if index else (),
+                              shortFormOf(match.group(0))) for match in matches)
+    return AuditFinding(FINDING_WORDY_PHRASES, f"{summary}: {', '.join(pairs[:MAX_SPANS_SHOWN])}", True, summary,
+                        spans, saved)
 
 """
 * @brief Runs fast, rule-based checks for common token-waste patterns.
@@ -333,35 +445,47 @@ def findWordyPhrases(text: str) -> str | None:
 * 4. Readability (textstat) and grammar-based (spaCy) checks are added on.
 * 5. Checks named in skipChecks (prompt_types.py) are left out, since they misfire on that kind of
 *    prompt (the token ratio on code, readability on code and research).
-* 6. A list of human-readable issue descriptions is returned (empty if none found).
+* 6. A list of human-readable issue descriptions is returned (empty if none found): the messages of auditFindings,
+*    made without locating spans, since only the messages are used.
 """
 def runRuleCheck(text: str, skipChecks: frozenset[str] = frozenset()) -> list[str]:
-    issues = []
+    return [finding.message for finding in auditFindings(text, skipChecks, locate=False)]
+
+#A style note: no spans and no saving estimate, and not cuttable (cuttableIssues)
+def styleFinding(kind: str, message: str) -> AuditFinding:
+    return AuditFinding(kind, message, False, message)
+
+"""
+* @brief Runs the rule checks (runRuleCheck) and returns what they found with where it is and what it would save.
+* @post
+* 1. Every check runs as runRuleCheck describes, in the same order, and each finding's message is the issue
+*    runRuleCheck returns for it.
+* 2. Filler, wordy phrases, repeated requirements and repeated sentences are cuttable, with their spans; the style
+*    checks (token ratio, blank lines, readability, adverbs) are notes, with none (the same split as cuttableIssues).
+* 3. With locate, each span carries the numbers of the sentences it's in, as the Optimizer's message numbers the
+*    prompt (SentenceIndex); without it, spans carry none and the prompt isn't split.
+"""
+def auditFindings(text: str, skipChecks: frozenset[str] = frozenset(), locate: bool = True) -> list[AuditFinding]:
+    index = SentenceIndex(text) if locate else None
+    findings = []
     word_count = len(text.split())
 
     if CHECK_TOKEN_RATIO not in skipChecks and word_count > 0 and (localTokenCount(text) / word_count) > 1.6: #chose 1.6 becayse its abit above the token to word ration(1.3). !!! <-- gather data on it
-        issues.append(TOKEN_RATIO_ISSUE)
-    
-    filler = findRemovableFiller(text)
-    if filler:
-        issues.append(filler)
+        findings.append(styleFinding(FINDING_TOKEN_RATIO, TOKEN_RATIO_ISSUE))
 
-    wordy = findWordyPhrases(text)
-    if wordy:
-        issues.append(wordy)
-
-    repeated = findRepeatedRequirements(text)
-    if repeated:
-        issues.append(repeated)
+    for check in (fillerFinding, wordyPhrasesFinding, repeatedRequirementsFinding):
+        finding = check(text, index)
+        if finding:
+            findings.append(finding)
 
     if "\n\n\n" in text:
-        issues.append(BLANK_LINES_ISSUE)
+        findings.append(styleFinding(FINDING_BLANK_LINES, BLANK_LINES_ISSUE))
 
     if CHECK_READABILITY not in skipChecks:
-        issues.extend(runReadabilityCheck(text))
-    issues.extend(runSpacyCheck(text, checkAdverbs=CHECK_ADVERBS not in skipChecks))
+        findings.extend(readabilityFindings(text))
+    findings.extend(spacyFindings(text, checkAdverbs=CHECK_ADVERBS not in skipChecks, index=index))
 
-    return issues
+    return findings
 
 """
 * @brief Uses textstat to flag prose that is harder to read than it needs to be.
@@ -374,6 +498,10 @@ def runRuleCheck(text: str, skipChecks: frozenset[str] = frozenset()) -> list[st
 * 4. A list of issue descriptions is returned (empty if none found).
 """
 def runReadabilityCheck(text: str) -> list[str]:
+    return [finding.message for finding in readabilityFindings(text)]
+
+#runReadabilityCheck as style findings
+def readabilityFindings(text: str) -> list[AuditFinding]:
     if "```" in text:
         return []
 
@@ -384,7 +512,7 @@ def runReadabilityCheck(text: str) -> list[str]:
     issues = []
     words_per_sentence = word_count / max(textstat.sentence_count(text), 1)
     if words_per_sentence > MAX_WORDS_PER_SENTENCE:
-        issues.append(f"{LONG_SENTENCES_ISSUE} (about {words_per_sentence:.0f} words each on average). Splitting or trimming them usually cuts words")
+        issues.append(styleFinding(FINDING_LONG_SENTENCES, f"{LONG_SENTENCES_ISSUE} (about {words_per_sentence:.0f} words each on average). Splitting or trimming them usually cuts words"))
 
     #Flesch counts syllables with NLTK's cmudict, which textstat downloads on first use.
     #If that download failed (no network, SSL certificates), skip this one check instead of crashing the audit
@@ -395,7 +523,7 @@ def runReadabilityCheck(text: str) -> list[str]:
         return issues
 
     if reading_ease < MIN_READING_EASE:
-        issues.append(f"{DENSE_WORDING_ISSUE} (Flesch reading ease {reading_ease:.0f}). Plainer, shorter words usually take fewer tokens")
+        issues.append(styleFinding(FINDING_DENSE_WORDING, f"{DENSE_WORDING_ISSUE} (Flesch reading ease {reading_ease:.0f}). Plainer, shorter words usually take fewer tokens"))
 
     return issues
 
@@ -425,6 +553,10 @@ def loadNlp():
 * 4. A list of issue descriptions is returned (empty if none found).
 """
 def runSpacyCheck(text: str, checkAdverbs: bool = True) -> list[str]:
+    return [finding.message for finding in spacyFindings(text, checkAdverbs)]
+
+#runSpacyCheck as findings: the adverbs note, and the repeated sentences with their sentence numbers and token count
+def spacyFindings(text: str, checkAdverbs: bool = True, index: SentenceIndex | None = None) -> list[AuditFinding]:
     nlp = loadNlp()
     if nlp is None or not text.strip():
         return []
@@ -435,11 +567,17 @@ def runSpacyCheck(text: str, checkAdverbs: bool = True) -> list[str]:
     words = [token for token in doc if token.is_alpha]
     adverbs = [token for token in words if token.pos_ == "ADV"]
     if checkAdverbs and len(words) >= MIN_WORDS_FOR_ADVERBS and len(adverbs) / len(words) > MAX_ADVERB_RATIO:
-        issues.append(f"{ADVERBS_ISSUE} ({len(adverbs)} of {len(words)} words), most can be cut without changing the meaning")
+        issues.append(styleFinding(FINDING_ADVERBS, f"{ADVERBS_ISSUE} ({len(adverbs)} of {len(words)} words), most can be cut without changing the meaning"))
 
-    repeats = countRepeatedSentences(doc)
+    repeats = findRepeatedSentences(doc)
     if repeats:
-        issues.append(f"{repeats} sentence(s) repeat something already said earlier in the prompt")
+        summary = "Sentences that repeat something already said earlier in the prompt"
+        spans = tuple(FindingSpan(sentence.text.strip(), index.covering(sentence.start_char, sentence.end_char)
+                                  if index else ())
+                      for sentence in repeats)
+        issues.append(AuditFinding(FINDING_REPEATED_SENTENCES,
+                                   f"{len(repeats)} sentence(s) repeat something already said earlier in the prompt",
+                                   True, summary, spans, sum(localTokenCount(span.text) for span in spans)))
 
     return issues
 
@@ -454,30 +592,41 @@ def runSpacyCheck(text: str, checkAdverbs: bool = True) -> list[str]:
 * 4. The number of repeated sentences is returned.
 """
 def countRepeatedSentences(doc) -> int:
+    return len(findRepeatedSentences(doc))
+
+#The sentences countRepeatedSentences counts, in order, as spaCy spans
+def findRepeatedSentences(doc) -> list:
     seen: list[set[str]] = []
-    repeats = 0
+    repeats = []
     for sentence in doc.sents:
         lemmas = {token.lemma_.lower() for token in sentence if token.is_alpha and not token.is_stop}
         if len(lemmas) < MIN_CONTENT_WORDS:
             continue
         if any(len(lemmas & earlier) / len(lemmas | earlier) >= REPEAT_SIMILARITY for earlier in seen):
-            repeats += 1
+            repeats.append(sentence)
         else:
             seen.append(lemmas)
     return repeats
 
 """
-* @brief Determines overall severity rating for the audit result.
+* @brief Rates how much of a prompt could be cut: the severity shown in the extension's details and History.
 * @post
-* 1. Token count (the local count, AuditResult.localTokenCount) and issue count are compared against the fixed thresholds.
-* 2. A severity level of "High", "Medium", or "Low" is returned accordingly to count
+* 1. "Low" when no finding is cuttable: a prompt with only style notes (long sentences, adverbs, dense wording) or
+*    none has nothing a rewrite is sure to cut, however long it is or however many notes it has.
+* 2. "High" when the cuttable findings could save HIGH_REMOVABLE_TOKENS tokens or more, or HIGH_REMOVABLE_SHARE of
+*    the prompt with at least MIN_REMOVABLE_TOKENS (removableTokens and totalTokens on the local count).
+* 3. "Medium" otherwise, including a cuttable finding with no saving estimate (a repeated requirement).
+* 4. Before 11/15/2026 it counted tokens and issues instead: any prompt over 800 tokens was "High" and three style
+*    notes were "High" with nothing to cut, so it said how long or how unusual a prompt was, not how wasteful.
 """
-def determineSeverity(token_count: int, issue_count: int) -> str:
-    if token_count > 800 or issue_count >= 3:
+def determineSeverity(removableTokens: int, totalTokens: int, cuttable: bool) -> str:
+    if not cuttable:
+        return "Low"
+    share = removableTokens / totalTokens if totalTokens else 0.0
+    if removableTokens >= HIGH_REMOVABLE_TOKENS or (removableTokens >= MIN_REMOVABLE_TOKENS
+                                                    and share >= HIGH_REMOVABLE_SHARE):
         return "High"
-    elif token_count > 300 or issue_count >= 1:
-        return "Medium"
-    return "Low"
+    return "Medium"
 
 """
 * @brief Executes the full audit process on a single user-submitted prompt.
@@ -491,7 +640,9 @@ def determineSeverity(token_count: int, issue_count: int) -> str:
 *    judge whether anything was worth cutting, which is exactly what the Optimizer's own first turn has to
 *    do anyway; the orchestrator now gives the Optimizer that look itself (orchestrator.py, gated on token
 *    count) instead of paying for a second model call to ask the same question first.
-* 3. A severity rating is computed from the issue count and token count.
+* 3. The checks' findings (auditFindings) come back with their spans placed on the prompt's sentence numbers, for
+*    the Optimizer's message; issues are their messages. removableTokens is what the cuttable findings could save
+*    (never more than the prompt), and the severity is rated from it (determineSeverity).
 * 4. A populated AuditResult object is returned, containing all of the above.
 """
 @traceable(name="Auditor")
@@ -500,15 +651,18 @@ def auditPrompt(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozenset
     token_count = countTokens(prompt, target)
     localTokens = localTokenCount(prompt)
     cost = estimateCost(token_count, inputTokenRate)
-    issues = runRuleCheck(prompt, skipChecks)
-    severity = determineSeverity(localTokens, len(issues))
+    findings = auditFindings(prompt, skipChecks)
+    removable = min(sum(finding.tokens for finding in findings if finding.cuttable), localTokens)
+    severity = determineSeverity(removable, localTokens, any(finding.cuttable for finding in findings))
 
     return AuditResult(
                         token_count=token_count,
                         localTokenCount=localTokens,
                         estimatedCost=cost,
-                        issues=issues,
+                        issues=[finding.message for finding in findings],
                         severity=severity,
+                        findings=findings,
+                        removableTokens=removable,
                         )
 
 
