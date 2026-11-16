@@ -123,8 +123,9 @@ judge.
 ## 6. Tracing: see inside a run
 
 Records each run as a tree of steps with the full request and reply of every Claude call. Use it to answer "why
-did this run use 4 turns" or "what did the Validator say was lost". Traces hold the prompts in plain text: dev and
-evals only, never on the production server.
+did this run use 4 turns" or "what did the Validator say was lost". Local and LangSmith traces hold the prompts in
+plain text: dev and evals only, never on the production server. OpenTelemetry leaves prompts out unless asked, so it
+can run in production.
 
 | Command | Purpose | Calls Claude |
 |---|---|---|
@@ -135,7 +136,11 @@ evals only, never on the production server.
 | `python3 scripts/traces.py show 9932057e --full` | Adds every step's inputs and outputs, and every Claude call as a chat. `--system` prints system prompts in full | No |
 | `python3 scripts/traces.py serve` | Web viewer at http://127.0.0.1:8765: trace list, step tree, each step's details. `--port` to change | No |
 | `python3 scripts/traces.py prune --older-than 14d` | Deletes old traces and compacts the file | No |
-| `LANGSMITH_TRACING=true python3 scripts/run_pipeline.py "..."` | Sends traces to LangSmith instead (needs `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`). `LOCAL_TRACING=true` wins when both are set | Same as the command it wraps |
+| `LANGSMITH_TRACING=true python3 scripts/run_pipeline.py "..."` | Sends traces to LangSmith instead (needs `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`). `LOCAL_TRACING=true` and `OTEL_TRACING=true` win when set | Same as the command it wraps |
+| `docker run -d --rm --name jaeger -p 16686:16686 -p 4318:4318 jaegertracing/jaeger:latest` | A local OpenTelemetry backend (Jaeger) to send traces to, in the background. UI at http://localhost:16686; `docker stop jaeger` to stop it (traces are kept in memory only) | No |
+| `OTEL_TRACING=true python3 scripts/run_pipeline.py "..."` | Sends the run as OpenTelemetry spans (GenAI conventions) over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT` (default `http://localhost:4318`, the Jaeger above). Search Jaeger for service `token-watching` | Same as the command it wraps |
+| `OTEL_TRACING=true OTEL_TRACES_EXPORTER=console python3 scripts/run_pipeline.py "..."` | Prints the spans to stderr instead, no backend needed | Same as the command it wraps |
+| `OTEL_TRACING=true OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true ...` | Also puts prompts, replies and tool arguments on the spans. Dev only | Same as the command it wraps |
 
 ---
 
@@ -159,4 +164,9 @@ evals only, never on the production server.
 | `LOCAL_TRACING=true` | Turns on local tracing (section 6) |
 | `LOCAL_TRACES_DB=path` | Where local traces go (default `evals/traces.sqlite`) |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | LangSmith tracing. Set `LANGSMITH_TRACING=false` on a command to override `.env` |
+| `OTEL_TRACING=true` | Turns on OpenTelemetry tracing (section 6, `agents/otel_tracing.py`). Wins over LangSmith; local tracing wins over it |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | Where spans go over OTLP/HTTP and with what auth header (standard OpenTelemetry variables). Default `http://localhost:4318` |
+| `OTEL_TRACES_EXPORTER` | `otlp` (default), `console` (stderr) or `none`; comma-separate for several |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | The service name (default `token-watching`) and extra resource attributes, e.g. `deployment.environment.name=prod` |
+| `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` | Records prompts, replies and function arguments on spans. Off by default; leave it off in production |
 | `TYPESAFE_API_KEY` | Only for the Jev judge in calibration |

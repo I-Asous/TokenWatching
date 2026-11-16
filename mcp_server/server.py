@@ -36,6 +36,7 @@ from agents.optimizer import Answer  # noqa: E402
 from agents.orchestrator import OrchestrationResult, runPipeline  # noqa: E402
 from agents.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
 from agents.tokens import DEFAULT_TARGET, countTokensWithSource  # noqa: E402
+from agents import otel_tracing  # noqa: E402
 from agents.tracing import traceContext  # noqa: E402
 from agents.vagueness import VaguenessReport, findVagueness  # noqa: E402
 
@@ -247,6 +248,10 @@ def tighten_this(prompt: str) -> str:
 
 
 def main():
+    #With OTEL_TRACING on, the provider is set up before the first request, so the MCP SDK's "tools/call" span of
+    #every call (the first included) is the parent of the pipeline's spans
+    if otel_tracing.enabled():
+        otel_tracing.setup()
     mcp.run()
 
 

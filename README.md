@@ -288,7 +288,8 @@ Configured in [`.github/dependabot.yml`](.github/dependabot.yml). Review and mer
 
 ## Tech Stack
 
-- **Agents:** Python 3.12+, Anthropic SDK (Claude Haiku 5.5 for the Optimizer and the Validator), `tiktoken` and Claude's `count_tokens` for token counting, spaCy and textstat for the local checks, LangSmith tracing (dev and evals only)
+- **Agents:** Python 3.12+, Anthropic SDK (Claude Haiku 5.5 for the Optimizer and the Validator), `tiktoken` and Claude's `count_tokens` for token counting, spaCy and textstat for the local checks
+- **Observability:** OpenTelemetry with the GenAI semantic conventions (OTLP to Jaeger, Grafana, Datadog, Azure Monitor, LangSmith, ...), plus LangSmith and a local SQLite trace store for dev and evals
 - **MCP:** Model Context Protocol server (official `mcp` Python SDK, stdio) exposing the pipeline as tools
 - **Backend:** FastAPI (REST + WebSocket) serving the agent pipeline, Supabase (Postgres, row-level security), Clerk token verification
 - **Extension:** Chrome Manifest V3, React 19 + TypeScript popup, Chart.js, built with Vite + `@crxjs/vite-plugin`

@@ -548,9 +548,9 @@ Current result: `63 passed, 2 deselected` across all five offline test files (au
 
 ---
 
-## Tracing: LangSmith or local (`tracing.py`, `local_tracing.py`)
+## Tracing: local, OpenTelemetry or LangSmith (`tracing.py`, `local_tracing.py`, `otel_tracing.py`)
 
-### Status: Local SQLite tracing and the `scripts/traces.py` viewer added (11/15/2026). LangSmith tracing wired up for dev and eval runs (11/10/2026). Neither is used in production
+### Status: OpenTelemetry backend with the GenAI semantic conventions added, safe for production with content capture off (11/16/2026). Local SQLite tracing and the `scripts/traces.py` viewer added (11/15/2026). LangSmith tracing wired up for dev and eval runs (11/10/2026). Neither is used in production
 
 ### What it does
 
@@ -576,8 +576,56 @@ Two backends, picked on every call (`tracing.activeBackend`), so call sites neve
 
 - **Local** (`LOCAL_TRACING=true`): spans go to a SQLite file on this machine, `LOCAL_TRACES_DB` or `evals/traces.sqlite`
   (gitignored). Stdlib only, no account, no quota. Takes priority over LangSmith when both are on.
+- **OpenTelemetry** (`OTEL_TRACING=true`): spans by the GenAI semantic conventions, sent over OTLP to whatever
+  `OTEL_EXPORTER_OTLP_ENDPOINT` points at. Takes priority over LangSmith.
 - **LangSmith** (`LANGSMITH_TRACING=true`, plus `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT`; `langsmith` is in
   `requirements-dev.txt` only).
+
+### OpenTelemetry (`otel_tracing.py`)
+
+The same tree as OpenTelemetry spans named by the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/),
+so any OpenTelemetry backend shows it as an LLM trace without code that knows about the vendor:
+
+| Step | Span | Main attributes |
+|---|---|---|
+| `runPipeline` | `invoke_workflow runPipeline` | `gen_ai.operation.name`, `gen_ai.workflow.name`, and `tokenwatching.*` (target, llm, promptTypes, dbRunId, tags) |
+| Optimizer, Validator | `invoke_agent Optimizer` / `invoke_agent Validator` | `gen_ai.agent.name`, `gen_ai.provider.name=anthropic` |
+| Each Optimizer tool call | `execute_tool submit_rewrite` (etc.) | `gen_ai.tool.name`, `gen_ai.tool.type=function` |
+| Each Claude API call | `chat claude-haiku-5-5` (kind CLIENT) | request model and max_tokens; response id, model, `finish_reasons`; `gen_ai.usage.input_tokens` (cache included), `output_tokens`, `cache_read.input_tokens`, `cache_creation.input_tokens`; `tokenwatching.cost_usd`, `tokenwatching.agent` |
+| A Validator verdict | event `gen_ai.evaluation.result` on the Validator span | `gen_ai.evaluation.name=intent_preserved`, `score.value`, `score.label` (pass/fail) |
+| Auditor, localRewrite, ... | internal span under its own name | |
+
+Under the MCP server, the MCP SDK's own `tools/call <tool>` span is the parent, so a call is one trace from the
+client's request down to each Claude call.
+
+To use:
+
+```
+docker run -d --rm --name jaeger -p 16686:16686 -p 4318:4318 jaegertracing/jaeger:latest     # local backend, UI on :16686
+OTEL_TRACING=true python3 scripts/run_pipeline.py "Please write me a poem about cats, thanks!"
+OTEL_TRACING=true OTEL_TRACES_EXPORTER=console python3 scripts/run_pipeline.py "..."   # spans to stderr, no backend
+```
+
+Other backends need only `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` (check each vendor's docs
+for the current values): a Datadog Agent or Grafana Alloy with its OTLP receiver on, Honeycomb, or LangSmith's OTLP
+endpoint (`https://api.smith.langchain.com/otel`, headers `x-api-key=...,Langsmith-Project=...`). For Azure Monitor /
+Application Insights, call the Azure Monitor OpenTelemetry distro's `configure_azure_monitor()` at startup, or run an
+OpenTelemetry Collector with its Azure Monitor exporter. `setup()` uses a provider the app already registered.
+
+Design decisions:
+
+- **Content is opt-in, so it can run in production.** Prompts, replies, system prompts, tool arguments and function
+  inputs/outputs go on spans only with `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` (the variable the
+  GenAI instrumentations use). Without it a span holds names, timings, models, token counts, cost and errors.
+- **Standard configuration only.** Exporter, endpoint, headers, service name and resource attributes come from the
+  `OTEL_*` variables, so switching vendors is a config change. `OTEL_TRACING` is the only switch of our own.
+- **`input_tokens` is the total.** The conventions want every input token counted, while Anthropic's
+  `input_tokens` leaves cached tokens out, so cache reads and writes are added in and also given apart. Cost uses
+  `config/prices.yaml` the same way `llm_calls.callFromResponse` does, so a dashboard and the DB agree.
+- **Attribute names are constants in the module**, not imports from `opentelemetry-semantic-conventions`, whose GenAI
+  attributes are deprecated there (they moved to the GenAI conventions repo).
+- **The global provider is set up on first use**, or at startup in the MCP server, so the SDK's first `tools/call`
+  span already has a provider. Batched spans are flushed at exit, so a short script loses none.
 
 ### To use (local)
 
@@ -602,7 +650,7 @@ Eval runs: each case is one `evalCase` trace (in the opt-in flow, both passes ar
 
 ### Design decisions
 
-- **Dev and evals only.** Both backends store the prompts people type in plain text. The production image installs
+- **Local and LangSmith: dev and evals only.** Both store the prompts people type in plain text. The production image installs
   `requirements.txt` alone, so it can't reach LangSmith, and local tracing is off unless `LOCAL_TRACING` is set.
   Keep it unset on the server.
 - **Off unless asked.** Every helper is a no-op with neither backend on, and no trace file is created.

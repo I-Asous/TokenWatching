@@ -223,7 +223,7 @@ def span(name: str, runType: str = "chain", inputs=None, metadata: dict | None =
 
 
 #A call's arguments by parameter name, minus self and whatever processInputs drops
-def _boundInputs(signature: inspect.Signature, args: tuple, kwargs: dict,
+def boundInputs(signature: inspect.Signature, args: tuple, kwargs: dict,
                  processInputs: Callable[[dict], dict] | None) -> dict:
     try:
         inputs = dict(signature.bind(*args, **kwargs).arguments)
@@ -252,7 +252,7 @@ def _decorate(function, name: str | None = None, run_type: str = "chain",
 
     @functools.wraps(function)
     def wrapper(*args, **kwargs):
-        with span(name or function.__name__, run_type, _boundInputs(signature, args, kwargs, process_inputs)) as current:
+        with span(name or function.__name__, run_type, boundInputs(signature, args, kwargs, process_inputs)) as current:
             result = function(*args, **kwargs)
             current.outputs = result
             return result
