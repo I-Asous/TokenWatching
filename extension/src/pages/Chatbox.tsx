@@ -178,12 +178,16 @@ function Chatbox() {
       const result = await runOrchestrator({ prompt, target: promptTarget, optimizeFurther: true, apiKey },
         (stage) => setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, stage } : turn)));
       window.dispatchEvent(new Event("prompt-history-updated"));
-      const applied = await autoApplyResult(turns.find((turn) => turn.id === turnId)?.promptSource ?? null, result, promptTarget);
+      const previous = turns.find((turn) => turn.id === turnId);
+      // the same text as the free cleanup isn't a new rewrite: nothing to fill into the chat, nothing to relabel
+      const keep = keepsPreviousResult(result, previous?.result);
+      const applied = keep ? null : await autoApplyResult(previous?.promptSource ?? null, result, promptTarget);
       setTurns((current) => current.map((turn) => turn.id !== turnId ? turn
-        : keepsPreviousResult(result)
+        : keep || !applied
           ? { ...turn, optimizingFurther: false, canOptimizeFurther: Boolean(result.error), furtherDetails: result,
             furtherMessage: result.error ? "The optional rewrite failed. Your previous result was kept."
-              : "No replacement was accepted. Your previous result was kept." }
+              : result.wasOptimized ? "No further changes found. Your previous result was kept."
+                : "No replacement was accepted. Your previous result was kept." }
           : { ...turn, result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized,
             optimizationMessage: optimizationMessage(result), optimizingFurther: false,
             canOptimizeFurther: false, rewrittenByLlm: true, furtherDetails: null,

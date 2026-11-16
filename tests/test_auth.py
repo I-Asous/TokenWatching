@@ -155,6 +155,23 @@ def test_orchestrator_llm_pass_is_opt_in(client, monkeypatch, body, llm):
     assert [call["llm"] for call in calls] == [llm]
 
 
+def test_orchestrator_forwards_answers(client, monkeypatch):
+    # answers to clarifying questions reach the run, so the Optimizer can work them into the rewrite
+    import routes.orchestrator  # pylint: disable=import-outside-toplevel
+    calls = []
+    class FakeRun:
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+        def execute(self):
+            return None
+    monkeypatch.setattr(routes.orchestrator, "RunOrchestrator", FakeRun)
+    answers = [{"question": "Who is it for?", "answer": "My team"}]
+    client.post("/orchestrator", json={"prompt": "hi", "target": "chatgpt", "answers": answers},
+                headers=bearer(make_token(azp=EXTENSION_ORIGIN)))
+    [call] = calls
+    assert [(answer.question, answer.answer) for answer in call["answers"]] == [("Who is it for?", "My team")]
+
+
 # --- known holes: these assert the secure behaviour and fail until auth.py is fixed ---
 
 def test_token_without_expiry_rejected(client, db):

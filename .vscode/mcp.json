@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "token-watching": {
+      "type": "stdio",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": ["${workspaceFolder}/mcp_server/server.py"]
+    }
+  }
+}

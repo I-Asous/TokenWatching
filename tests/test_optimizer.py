@@ -11,6 +11,7 @@ except ImportError:
     import httpx
 from anthropic import APIConnectionError
 from agents import optimizer
+from agents import tokens as optimizer_tokens, validator as optimizer_validator
 from agents.optimizer import OptimizationResult, Rewrite, RejectedAttempt
 from agents.edits import applyEdits, numberSentences, splitSentences
 
@@ -102,6 +103,13 @@ def test_buildUserMessage_with_issues():
     assert message.endswith(f"{HEADER}\n[1] Write a poem.")
 
 #Rejected rewrites are shown with their reasons, between the issues and the prompt
+#Attached files are named (never shown), so "this" isn't read as missing material; none, no section
+def test_buildUserMessage_lists_attachments():
+    context = optimizer.ToolContext(attachments=["report.pdf", "data.csv"])
+    message = optimizer.buildUserMessage("Summarize this.", [], context=context)
+    assert "- report.pdf\n- data.csv" in message
+    assert "attached" not in optimizer.buildUserMessage("Summarize this.", []).lower()
+
 def test_buildUserMessage_with_rejected_attempts():
     rejected = [RejectedAttempt("Write a story.", "Dropped the dragon.")]
     message = optimizer.buildUserMessage("Please write a dragon story.", ["Filler words"], rejected)
@@ -134,10 +142,12 @@ def test_callOptimizerLLM_sends_system_prompt(fakeClient):
     assert messages.lastRequest["system"] == [{
         "type": "text",
         "text": optimizer.OPTIMIZER_SYSTEM_PROMPT,
-        "cache_control": {"type": "ephemeral"},
+        "cache_control": {"type": "ephemeral", "ttl": optimizer.OPTIMIZER_CACHE_TTL},
     }]
     assert messages.lastRequest["tools"] is optimizer.OPTIMIZER_TOOLS
-    assert messages.lastRequest["cache_control"] == {"type": "ephemeral"}
+    assert messages.lastRequest["tool_choice"] == optimizer.OPTIMIZER_TOOL_CHOICE == {"type": "any"}
+    #A one-turn run doesn't write the conversation to the cache: nothing would read it
+    assert "cache_control" not in messages.lastRequest
     assert messages.lastRequest["output_config"] == {"effort": optimizer.OPTIMIZER_EFFORT}
     assert messages.lastRequest["thinking"] == optimizer.OPTIMIZER_THINKING
     assert messages.lastRequest["model"] == optimizer.OPTIMIZER_MODEL
@@ -439,20 +449,89 @@ def test_callOptimizerLLM_refuses_broken_submission(fakeClient):
     assert refusal["content"].startswith("Refused.")
     assert "300" in refusal["content"]
 
-#A model that never gets a submission through stops after MAX_TOOL_TURNS calls
+#UNAPPLIABLE edits: sentence 9 doesn't exist
+UNAPPLIABLE = {"edits": [{"sentence": 9, "op": "delete", "find": "", "replaceWith": ""}]}
+
+#A model refused for a different reason each turn stops after MAX_TOOL_TURNS calls
 def test_callOptimizerLLM_stops_at_turn_cap(fakeClient):
     original = "Could you please write a bio in under 300 words? Thanks!"
-    messages = fakeClient(editsTo(original, "Write a bio."))
+    messages = fakeClient([
+        submitTurn(editsTo(original, "Write a bio."), "toolu_1"), #local checks: the 300-word limit is gone
+        submitTurn(UNAPPLIABLE, "toolu_2"),
+        [toolUse(optimizer.SUBMIT_TOOL, {"optimizedPrompt": "Write a bio."}, "toolu_3")], #invalid input
+        [toolUse(optimizer.LOCAL_TOOL, {"reason": "x"}, "toolu_4")], #no local rewrite offered
+    ])
     assert optimizer.callOptimizerLLM(original, []) is None
     assert len(messages.requests) == optimizer.MAX_TOOL_TURNS
 
-#A turn with no tool call is answered with a reminder to submit
-def test_callOptimizerLLM_reminds_to_submit(fakeClient):
-    messages = fakeClient([TEXT_TURN, submitTurn(editsTo("Please write a poem.", "Write a poem."))])
-    result = optimizer.callOptimizerLLM("Please write a poem.", [])
+#Two refusals for the same reason end the run, even with turns left
+def test_callOptimizerLLM_stops_after_repeated_refusal(fakeClient):
+    original = "Could you please write a bio in under 300 words? Thanks!"
+    messages = fakeClient(editsTo(original, "Write a bio."))
+    context = optimizer.ToolContext()
+    assert optimizer.callOptimizerLLM(original, [], context=context) is None
+    assert len(messages.requests) == optimizer.MAX_REFUSALS_OF_A_KIND < optimizer.MAX_TOOL_TURNS
+    assert context.refusals == {optimizer.REFUSAL_CHECKS: optimizer.MAX_REFUSALS_OF_A_KIND}
 
-    assert result.optimizedPrompt == "Write a poem."
-    assert optimizer.SUBMIT_TOOL in messages.lastRequest["messages"][2]["content"]
+#Refusals for the same reason count whether they come in a row or not
+def test_callOptimizerLLM_counts_refusals_not_in_a_row(fakeClient):
+    original = "Could you please write a bio in under 300 words? Thanks!"
+    messages = fakeClient([
+        submitTurn(editsTo(original, "Write a bio."), "toolu_1"),
+        submitTurn(UNAPPLIABLE, "toolu_2"),
+        submitTurn(editsTo(original, "Write a bio, please."), "toolu_3"),
+        submitTurn(editsTo(original, "Write a bio in under 300 words."), "toolu_4"),
+    ])
+    assert optimizer.callOptimizerLLM(original, []) is None
+    assert len(messages.requests) == 3
+
+#The caller can give a run fewer turns than MAX_TOOL_TURNS, and never more
+@pytest.mark.parametrize("maxTurns, calls", [(1, 1), (optimizer.MAX_TOOL_TURNS + 3, optimizer.MAX_TOOL_TURNS)])
+def test_optimizePrompt_turn_budget(fakeClient, maxTurns, calls):
+    original = "Could you please write a bio in under 300 words? Thanks!"
+    messages = fakeClient([
+        submitTurn(editsTo(original, "Write a bio."), "toolu_1"),
+        submitTurn(UNAPPLIABLE, "toolu_2"),
+        [toolUse(optimizer.SUBMIT_TOOL, {"optimizedPrompt": "Write a bio."}, "toolu_3")],
+        [toolUse(optimizer.LOCAL_TOOL, {"reason": "x"}, "toolu_4")],
+        [toolUse(optimizer.ASK_TOOL, {"questions": ["Who?"], "reason": "x"}, "toolu_5")],
+    ])
+    result = optimizer.optimizePrompt(original, maxTurns=maxTurns)
+    assert len(messages.requests) == calls
+    assert result.optimizedPrompt == original
+
+#Each kind of refused tool call is counted under its own reason
+def test_runTool_counts_refusals_by_kind():
+    context = optimizer.ToolContext(minTokensSaved=50)
+    prompt = "Could you please write a bio in under 300 words? Thanks!"
+    optimizer.runTool(optimizer.SUBMIT_TOOL, {"optimizedPrompt": "x"}, prompt, context)
+    optimizer.runTool(optimizer.SUBMIT_TOOL, UNAPPLIABLE, prompt, context)
+    optimizer.runTool(optimizer.SUBMIT_TOOL, editsTo(prompt, "Write a bio."), prompt, context)
+    optimizer.runTool(optimizer.SUBMIT_TOOL, editsTo(prompt, "Write a bio in under 300 words."), prompt, context)
+    optimizer.runTool(optimizer.LOCAL_TOOL, {"reason": "x"}, prompt, context)
+    optimizer.runTool("made_up_tool", {}, prompt, context)
+    assert context.refusals == {optimizer.REFUSAL_INVALID: 1, optimizer.REFUSAL_UNAPPLIABLE: 1,
+                                optimizer.REFUSAL_CHECKS: 1, optimizer.REFUSAL_SAVING: 1,
+                                optimizer.REFUSAL_UNAVAILABLE: 2}
+    assert context.repeatedRefusal() == optimizer.REFUSAL_UNAVAILABLE
+
+#Every turn has to call a tool, so a turn without one (only possible with tool_choice "auto") ends the run
+#instead of paying for a reminder turn
+def test_callOptimizerLLM_without_a_tool_call_stops(fakeClient):
+    messages = fakeClient([TEXT_TURN, submitTurn(editsTo("Please write a poem.", "Write a poem."))])
+    assert optimizer.callOptimizerLLM("Please write a poem.", []) is None
+    assert len(messages.requests) == 1
+
+#From the second turn on, the conversation is cached for the turn after it
+def test_conversation_is_cached_only_after_the_first_turn(fakeClient):
+    original = "Could you please write a bio for our CEO in under 300 words? Thanks!"
+    messages = fakeClient([
+        submitTurn(editsTo(original, "Write a bio for our CEO."), "toolu_1"),
+        submitTurn(editsTo(original, "Write a bio for our CEO in under 300 words."), "toolu_2"),
+    ])
+    assert optimizer.callOptimizerLLM(original, []) is not None
+    first, second = messages.requests
+    assert "cache_control" not in first and second["cache_control"] == {"type": "ephemeral"}
 
 #A submission with no edits isn't checked, since it is the original
 def test_runTool_unchanged_submission_skips_check():
@@ -476,7 +555,7 @@ def test_callOptimizerLLM_answers_parallel_calls_together(fakeClient):
     original = "Please write a bio in under 300 words."
     broken = editsTo(original, "Write a bio.")
     messages = fakeClient([
-        [toolUse(optimizer.SUBMIT_TOOL, broken, "toolu_1"), toolUse(optimizer.SUBMIT_TOOL, broken, "toolu_2")],
+        [toolUse(optimizer.SUBMIT_TOOL, broken, "toolu_1"), toolUse(optimizer.SUBMIT_TOOL, UNAPPLIABLE, "toolu_2")],
         submitTurn(editsTo(original, "Write a bio in under 300 words."), "toolu_3"),
     ])
     optimizer.callOptimizerLLM(original, [])
@@ -525,7 +604,7 @@ def test_submission_saving_too_little_is_refused(fakeClient):
 def test_buildUserMessage_with_saving_minimum():
     context = optimizer.ToolContext(minTokensSaved=5, minPercentSaved=2.0)
     message = optimizer.buildUserMessage(POLITE, [], context=context)
-    assert f"This prompt is {optimizer.countTokens(POLITE)} tokens" in message
+    assert f"This prompt is {optimizer.localTokenCount(POLITE)} tokens" in message
     assert "must cut at least 5 of them" in message
     assert message.index("must cut") < message.index(HEADER)
 
@@ -539,7 +618,8 @@ def test_buildUserMessage_without_saving_minimum(minimum):
 #A rewrite cutting exactly that many passes, one token less is refused
 def test_tokensToSave_matches_the_saving_check(monkeypatch):
     counts = {"short": 30, "long": 400, "cut 8": 392, "cut 7": 393}
-    monkeypatch.setattr(optimizer, "countTokens", lambda text, target: counts[text])
+    monkeypatch.setattr(optimizer, "localTokenCount", counts.__getitem__)
+    monkeypatch.setattr(optimizer_tokens, "localTokenCount", counts.__getitem__)
     monkeypatch.setattr(optimizer, "findRewriteProblems", lambda original, rewrite: [])
     context = optimizer.ToolContext(minTokensSaved=5, minPercentSaved=2.0)
     assert optimizer.tokensToSave("short", context) == 5
@@ -575,6 +655,26 @@ def test_local_problems_are_refused_before_validating(fakeClient):
                 submitTurn(editsTo(original, "Write a bio for our CEO in under 300 words."), "toolu_2")])
     optimizer.optimizePrompt(original, validate=validate)
     assert validate.rewrites == ["Write a bio for our CEO in under 300 words."]
+
+#A dropped rule (REVIEWABLE_PROBLEMS) is left to the Validator when there is one, with the problem as a warning, and
+#refused locally when there isn't. A changed number is refused either way, without a Validator call
+def test_reviewable_problems_go_to_the_validator():
+    prompt = "Write SQL for the user table. Always use parameterized queries to prevent SQL injection."
+    validate = FakeValidate(True)
+    dropped = Rewrite("Write SQL for the user table.")
+    assert optimizer.findSubmissionProblems(dropped, prompt, optimizer.ToolContext(validate=validate)) is None
+    assert validate.rewrites == ["Write SQL for the user table."]
+    assert len(dropped.warnings) == 1 and dropped.warnings[0].startswith("constraint dropped")
+
+    refusal = optimizer.findSubmissionProblems(Rewrite("Write SQL for the user table."), prompt, optimizer.ToolContext())
+    assert refusal.startswith("Refused") and "constraint dropped" in refusal
+
+    numbers = "Write a bio in under 300 words. Always use parameterized queries."
+    validate = FakeValidate(True)
+    changed = Rewrite("Write a bio in under 200 words. Always use parameterized queries.")
+    refusal = optimizer.findSubmissionProblems(changed, numbers, optimizer.ToolContext(validate=validate))
+    assert refusal.startswith("Refused") and '"300"' in refusal
+    assert validate.rewrites == []
 
 #Once every validation has failed, the run stops without spending the remaining turns
 def test_loop_stops_when_validations_run_out(fakeClient):
@@ -640,3 +740,63 @@ def test_runTool_no_edits_is_unchanged_with_blank_lines():
     content, isError, submitted = optimizer.runTool(optimizer.SUBMIT_TOOL, NO_EDITS,
                                                     "Write a poem about the sea.\n\n\n\nMake it rhyme.", context)
     assert (content, isError) == ("Submitted.", False) and submitted.unchanged is True
+
+#The saving bar is checked on the local count it was set on, for every target: a Claude count (~1.48x higher, from
+#an API call) never decides whether a rewrite saves enough, and the system prompt names no fixed number
+def test_saving_check_uses_the_local_count_for_claude(monkeypatch):
+    def noTargetCount(*args, **kwargs):
+        raise AssertionError("the saving check used the target's count")
+    monkeypatch.setattr(optimizer, "countTokens", noTargetCount)
+    monkeypatch.setattr(optimizer, "findRewriteProblems", lambda original, rewrite: [])
+    context = optimizer.ToolContext(minTokensSaved=5, minPercentSaved=0.0, target="claude")
+    assert "must cut at least 5" in optimizer.buildUserMessage(POLITE, [], context=context)
+    assert optimizer.findSubmissionProblems(makeRewrite("Write me a short story about a brave dragon."), POLITE,
+                                            context) is None
+    assert "5 tokens" not in optimizer.OPTIMIZER_SYSTEM_PROMPT
+
+#A person waits on every call, so the clients give up and retry sooner than the SDK's defaults (10 minutes, 2 retries)
+def test_clients_are_set_for_a_waiting_person():
+    assert optimizer.client.timeout == optimizer.OPTIMIZER_TIMEOUT_SECONDS
+    assert optimizer.client.max_retries == optimizer.OPTIMIZER_MAX_RETRIES == 1
+    assert optimizer_validator.client.timeout == optimizer_validator.VALIDATOR_TIMEOUT_SECONDS
+    assert optimizer_validator.client.max_retries == optimizer_validator.VALIDATOR_MAX_RETRIES == 1
+
+#The Auditor's findings are listed with the sentence numbers the prompt is shown with, in place of the plain issues
+def test_buildUserMessage_lists_findings_with_sentence_numbers():
+    from agents.auditor import AuditFinding, FindingSpan, FINDING_FILLER, FINDING_WORDY_PHRASES, FINDING_ADVERBS
+    findings = [
+        AuditFinding(FINDING_FILLER, "About 6 of 20 tokens are filler: 'Hi!'", True, "About 6 of 20 tokens are filler",
+                     (FindingSpan("Hi!", (1,)), FindingSpan("just", (2,)), FindingSpan("just", (2,)))),
+        AuditFinding(FINDING_WORDY_PHRASES, "wordy", True, "About 5 tokens are wordy phrases",
+                     (FindingSpan("in order to", (2,), "to"), FindingSpan("prior to", ()))),
+        AuditFinding(FINDING_ADVERBS, "Lots of adverbs (4 of 20 words)", False, "Lots of adverbs (4 of 20 words)"),
+    ]
+    message = optimizer.buildUserMessage("Hi! Write it just in order to test.", ["plain issue"], findings=findings)
+    assert message.startswith("Known issues found in prompt ([n] is the sentence number below):\n")
+    assert "- About 6 of 20 tokens are filler: [1] 'Hi!'; [2] 'just'\n" in message
+    assert "- About 5 tokens are wordy phrases: [2] 'in order to' -> 'to'; 'prior to'\n" in message
+    assert "- Lots of adverbs (4 of 20 words)\n" in message
+    assert "plain issue" not in message
+
+#Past MAX_SPANS_PER_FINDING the rest of a finding's spans are counted, not listed
+def test_renderFinding_caps_spans():
+    from agents.auditor import AuditFinding, FindingSpan, FINDING_FILLER
+    spans = tuple(FindingSpan(f"word{n}", (n,)) for n in range(1, optimizer.MAX_SPANS_PER_FINDING + 3))
+    line = optimizer.renderFinding(AuditFinding(FINDING_FILLER, "m", True, "Filler", spans))
+    assert line.endswith("; and 2 more")
+    assert f"word{optimizer.MAX_SPANS_PER_FINDING}'" in line and f"word{optimizer.MAX_SPANS_PER_FINDING + 1}'" not in line
+
+#A real audit's findings reach the LLM request, numbered like the prompt below them
+def test_optimizePrompt_sends_findings(monkeypatch):
+    from agents.auditor import auditPrompt
+    prompt = "Hi there! Could you please write a short poem about the sea? Thanks so much!"
+    captured = {}
+    def fakeCall(*args, **kwargs):
+        captured["findings"] = args[-1] if len(args) > 10 else kwargs.get("findings")
+        return None
+    monkeypatch.setattr(optimizer, "callOptimizerLLM", fakeCall)
+    audit = auditPrompt(prompt)
+    optimizer.optimizePrompt(prompt, audit.issues, findings=audit.findings)
+    assert captured["findings"] == audit.findings
+    message = optimizer.buildUserMessage(prompt, audit.issues, findings=audit.findings)
+    assert "[1] 'Hi there!'" in message and "[3] 'Thanks so much!'" in message

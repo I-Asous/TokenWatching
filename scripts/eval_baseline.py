@@ -51,20 +51,21 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 load_dotenv(REPO / ".env")
 
-from agents import optimizer, tokens, validator  # noqa: E402
-from agents.llm_calls import tokenPrices  # noqa: E402
+from agents import auditor, intent, optimizer, tokens, validator, vagueness  # noqa: E402
+from agents.llm_calls import tokenPrices, usageCounts, USAGE_KEYS  # noqa: E402
 from agents.hooks.orchestrator import OrchestrationHooks  # noqa: E402
 from agents.optimizer import findRewriteProblems  # noqa: E402
 from agents.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
 from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
-from agents.tracing import traceContext  # noqa: E402
+from agents.tracing import currentTraceId, traceable, traceContext, withoutInputs  # noqa: E402
 from scripts.judge import JUDGE_MODEL, JudgeReplyError, judgeRewrite, makeClient as makeJudgeClient  # noqa: E402
 
 DEFAULT_CASES = REPO / "evals" / "prompts.jsonl"
 RESULTS_DIR = REPO / "evals" / "results"
 PRICES_FILE = REPO / "config" / "prices.yaml"
-#The usage fields an API call is billed for, as the recorder stores them
-USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+#Per-process caches runCase clears before each case: token counts, and the local checks' parses by text
+LOCAL_CACHES = (tokens.countClaudeTokens, tokens.estimateTokens, tokens.localTokenCount, intent.parseIntent,
+                vagueness.optionalMarkers, auditor.maskProtected)
 #The modules whose Anthropic client makes the pipeline's LLM calls, by the agent name they're recorded under.
 #The Auditor no longer makes its own LLM call (11/4/2026: folded into the Optimizer's own first look, see
 #orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK), so it's no longer one of these
@@ -93,8 +94,8 @@ EXPECTED_OUTCOMES = {
 * @brief Loads the prices the eval's costs are computed with, from config/prices.yaml.
 * @post
 * 1. Returns (prices, savedTokenPrice). prices maps each model to its USD price per token for every
-*    USAGE_KEYS field: cache reads are the input price less cache_read_discount, cache writes the input
-*    price times cache_write_multiplier (the agents use the 5-minute cache).
+*    USAGE_KEYS field (llm_calls.py): cache reads are the input price less cache_read_discount, cache writes
+*    the input price times cache_write_multiplier (5-minute) or cache_write_1h_multiplier (1-hour).
 * 2. savedTokenPrice is the input price per token of savedModel, or of the file's saved_token_model:
 *    what one token cut from a person's prompt is worth on a single send.
 * 3. An unknown savedModel raises a KeyError naming it.
@@ -153,8 +154,7 @@ class CallRecorder:
                 self.calls.append(call)
             usage = getattr(response, "usage", None)
             call["stopReason"] = getattr(response, "stop_reason", None)
-            for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-                call[key] = getattr(usage, key, None) or 0
+            call.update(usageCounts(usage))
             return response
         return recorded
 
@@ -196,31 +196,65 @@ def expectMet(expect: str | None, outcome: str, result) -> bool | None:
 
 
 """
+* @brief The flow a person goes through in the extension: the free pass, then the LLM pass only where the free
+* result offers "Make it clearer", as a second run told the free result was already shown.
+* @post
+* 1. record gets buttonOffered (the free result's canOptimizeFurther) and llmImproved: None when the button isn't
+*    offered, otherwise whether the LLM pass returned a passed rewrite that differs from the free result.
+* 2. Returns the result the person ends up with: the LLM pass's when it ran, otherwise the free one.
+"""
+def runOptInFlow(prompt: str, target: str, hooks: RecordingHooks, record: dict):
+    free = runPipeline(prompt, target, hook=hooks, llm=False)
+    record["buttonOffered"] = free.canOptimizeFurther
+    if not free.canOptimizeFurther:
+        record["llmImproved"] = None
+        return free
+    result = runPipeline(prompt, target, hook=hooks, llm=True, freeResultShown=True)
+    record["llmImproved"] = bool(result.wasOptimized and not result.error and result.finalPrompt != free.finalPrompt)
+    return result
+
+
+"""
 * @brief Runs one eval case through runPipeline and builds its record.
 * @post
-* 1. The Auditor's review cache and the token caches are cleared first, so every run pays for its
-*    own calls and repeats measure the same thing.
+* 1. The token caches and the local checks' parse caches are cleared first (LOCAL_CACHES), so every run pays
+*    for its own calls and parses, and repeats measure the same thing.
 * 2. An exception from runPipeline is recorded as outcome "crash" instead of stopping the eval.
 * 3. The record has the outcome and whether it matched the case's expect, savings, every mustKeep
 *    string missing from the final prompt (case-insensitive), what findRewriteProblems finds in an
 *    optimized prompt, every attempt's score and verdict (Validator, lock check or filler-only check),
 *    LLM calls per agent and API tokens per model, and latency.
+* 4. With optInFlow, the case runs as the extension runs it (runOptInFlow) instead of one LLM pass from scratch, and
+*    the record also says whether the button was offered and whether the LLM pass improved on the free result.
 """
-def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, label: str | None = None) -> dict:
-    tokens.countTokens.cache_clear()
-    tokens.estimateTokens.cache_clear()
+#One eval case as one trace: in the opt-in flow, the free pass and the LLM pass are two runPipeline calls under it.
+#With tracing on, the record gets the trace's id, which scripts/traces.py show opens
+@traceable(name="evalCase", process_inputs=withoutInputs("hooks", "record"))
+def runTracedCase(prompt: str, target: str, hooks, record: dict, optInFlow: bool):
+    traceId = currentTraceId()
+    if traceId:
+        record["traceId"] = traceId
+    if optInFlow:
+        return runOptInFlow(prompt, target, hooks, record)
+    return runPipeline(prompt, target, hook=hooks)
+
+
+def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, label: str | None = None,
+            optInFlow: bool = False) -> dict:
+    for cached in LOCAL_CACHES:
+        cached.cache_clear()
     recorder.calls = []
     hooks = RecordingHooks()
     record = {"id": case["id"], "category": case["category"], "expect": case["expect"], "repeat": repeat}
 
     start = time.perf_counter()
-    #With LangSmith tracing on (agents/tracing.py), each case's trace is tagged so one eval run can be filtered
+    #With tracing on (agents/tracing.py, LangSmith or local), each case's trace is tagged so one eval run can be filtered
     traceTags = ["eval", label] if label else ["eval"]
     traceMetadata = {"evalLabel": label, "caseId": case["id"], "category": case["category"],
                      "expect": case["expect"], "repeat": repeat}
     try:
         with traceContext(tags=traceTags, metadata=traceMetadata):
-            result = runPipeline(case["prompt"], target, hook=hooks)
+            result = runTracedCase(case["prompt"], target, hooks, record, optInFlow)
     except Exception as error:  # pylint: disable=broad-except
         result = None
         record["crash"] = f"{type(error).__name__}: {error}"
@@ -261,7 +295,7 @@ def summarizeCalls(calls: list[dict]) -> dict:
     perModel: dict[str, dict] = defaultdict(lambda: defaultdict(int))
     for call in calls:
         usage = perModel[call["model"] or "unknown"]
-        for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+        for key in USAGE_KEYS:
             usage[key] += call.get(key, 0)
     return {
         "llmCalls": sum(count for agent, count in perAgent.items() if agent != "count_tokens"),
@@ -500,6 +534,9 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
     optimizerRan = [record for record in records if record["optimizerTurns"]]
     llmLatencies = [record["latencyMs"] for record in records if record["llmCalls"]]
     outcomes = Counter(record["outcome"] for record in records)
+    #--opt-in-flow only: the cases offered "Make it clearer", and of those, the ones where clicking it changed the result
+    optInFlow = any("buttonOffered" in record for record in records)
+    clicked = [record for record in records if record.get("llmImproved") is not None]
 
     byCategory = defaultdict(list)
     for record in withExpect:
@@ -539,6 +576,8 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
                                          for record in optimizerRan),
                                      sum(bool(record["attemptPassed"]) for record in optimizerRan)),
         "optimizerRuns": len(optimizerRan),
+        "buttonOffered": sum(bool(record.get("buttonOffered")) for record in records) if optInFlow else None,
+        "clickYield": rate(sum(record["llmImproved"] for record in clicked), len(clicked)) if clicked else None,
         "optimizerTurnsMean": mean([record["optimizerTurns"] for record in optimizerRan]),
         "optimizerTurnsMax": max((record["optimizerTurns"] for record in optimizerRan), default=None),
         "optimizerTurnsDistribution": dict(sorted(Counter(record["optimizerTurns"] for record in optimizerRan).items())),
@@ -604,6 +643,9 @@ def main():
     parser.add_argument("--answers", type=int, default=0, metavar="N",
                         help="send N rewritten prompts, their originals and the originals again to that model, to "
                              "measure what a rewrite does to the answer's length and cost (3 API calls each)")
+    parser.add_argument("--opt-in-flow", action="store_true",
+                        help="run each case as the extension does: the free pass, then the LLM pass only where the "
+                             "free result offers 'Make it clearer' (reports buttonOffered and clickYield)")
     parser.add_argument("--judge", type=int, default=0, metavar="N",
                         help=f"ask the independent judge ({JUDGE_MODEL}) whether N rewritten prompts still ask for "
                              "everything their original did (1 API call each)")
@@ -638,7 +680,7 @@ def main():
     with recordsPath.open("w", encoding="utf-8") as out:
         for repeat in range(args.repeat):
             for index, case in enumerate(cases, start=1):
-                record = runCase(case, args.target, recorder, repeat, args.label)
+                record = runCase(case, args.target, recorder, repeat, args.label, optInFlow=args.opt_in_flow)
                 records.append(record)
                 out.write(json.dumps(record, ensure_ascii=False) + "\n")
                 out.flush()

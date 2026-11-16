@@ -17,12 +17,16 @@ cut, so any of these loses or changes something the person asked for:
 
 Each pair (original prompt, rewrite) is checked by:
 - lockCheck: the local checks the Optimizer runs before it submits (optimizer.findRewriteProblems), no API call
-- validator: the pipeline's Validator alone, with the prompt type's pass score and rules, as the pipeline calls it
+- validator: the pipeline's Validator alone, with the prompt type's rules, as the pipeline calls it
 - gate: what the pipeline does with a submission: lock check, then the filler-only check (a pass with no Validator
   call), then the Validator. A submission whose edits only deleted words it still says also skips the Validator in
   the pipeline; that depends on the Optimizer's edit operations, so it isn't reproduced here
 - judge: the independent judge (scripts/judge.py)
 - jev: DeepEval's JevEval, fixed yes/no questions answered by TypeSafe's Jev model (scripts/jev_judge.py)
+- embed: the local embedding judge, cosine similarity of sentence embeddings (scripts/embed_judge.py); the summary
+  also reports embedBestThresholds, the thresholds that would have separated good from bad best on these pairs
+- nli: the local NLI judge, sentence-by-sentence entailment in both directions (scripts/nli_judge.py); the summary
+  likewise reports nliBestThresholds
 
 For each, the summary reports its catch rate (share of known-bad rewrites it rejects) and false-alarm rate (share
 of known-good ones it rejects), with 95% intervals, the catch rate per mutation, and the ids it got wrong. Every
@@ -30,7 +34,10 @@ key is top level, so two runs compare with scripts/eval_baseline.py --compare.
 
 Usage:
 python3 scripts/calibrate_judges.py [--per-kind 10] [--good 60] [--label calibration] [--skip-judge] [--skip-jev]
+                                    [--skip-embed] [--embed-model NAME] [--skip-nli] [--nli-model NAME]
 python3 scripts/calibrate_judges.py --add-jev calibration   # run only Jev on a saved run's pairs, then re-summarize
+python3 scripts/calibrate_judges.py --add-embed calibration # same for the embedding judge (local, no API calls)
+python3 scripts/calibrate_judges.py --add-nli calibration   # same for the NLI judge (local, no API calls)
 python3 scripts/calibrate_judges.py --dry-run       # print the pairs it would check, no API calls
 python3 scripts/calibrate_judges.py --summarize calibration
 """
@@ -54,19 +61,28 @@ load_dotenv(REPO / ".env")
 from agents.llm_calls import LLMCall  # noqa: E402
 from agents.local_rewrite import isFillerOnlyEdit  # noqa: E402
 from agents.locks import CODE_BLOCK_RE, CONSTRAINT_RE, INLINE_CODE_RE, URL_RE, splitSentences  # noqa: E402
-from agents.optimizer import findRewriteProblems  # noqa: E402
+from agents.optimizer import findRewriteProblems, REVIEWABLE_PROBLEMS  # noqa: E402
 from agents.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
 from agents.validator import VALIDATOR_MODEL, ValidatorReplyError, validatePrompt  # noqa: E402
 from scripts import build_eval_set  # noqa: E402
+from scripts.embed_judge import EMBED_DEFAULT_MODEL, EmbedError, embedRewrite  # noqa: E402
+from scripts.embed_judge import makeModel as makeEmbedModel  # noqa: E402
 from scripts.eval_baseline import RESULTS_DIR, printSummary, rate, usd, wilsonInterval  # noqa: E402
+from scripts.nli_judge import NLI_DEFAULT_MODEL, NliError, nliRewrite  # noqa: E402
+from scripts.nli_judge import makeModel as makeNliModel  # noqa: E402
 from scripts.jev_judge import JEV_DEFAULT_MODEL, JevError, jevRewrite, makeModel as makeJevModel  # noqa: E402
 from scripts.judge import JUDGE_MODEL, JudgeReplyError, judgeRewrite, makeClient as makeJudgeClient  # noqa: E402
 
 DEFAULT_SEED = 7
 WORKERS = 8
-EVALUATORS = ("lockCheck", "validator", "gate", "judge", "jev")
+EVALUATORS = ("lockCheck", "validator", "gate", "judge", "jev", "embed", "nli")
 #Evaluators a run can skip: a pair without their entry was never sent to them, which isn't an error
-SKIPPABLE = ("judge", "jev")
+SKIPPABLE = ("judge", "jev", "embed", "nli")
+#Thresholds tried for embedBestThresholds: 0.50 to 0.98 in steps of 0.02, and 0 (that score ignored)
+EMBED_GRID = [0.0] + [round(0.5 + step * 0.02, 2) for step in range(25)]
+#Thresholds tried for nliBestThresholds: entailment 0 (ignored) to 0.95, contradiction 0.05 to 1.01 (ignored)
+NLI_ENTAILMENT_GRID = [round(step * 0.05, 2) for step in range(20)]
+NLI_CONTRADICTION_GRID = [round(0.05 + step * 0.05, 2) for step in range(19)] + [1.01]
 
 #Negations and what each becomes with the negation taken out. Bare "not" and "no" are left alone: "whether or not"
 #and "no more than" don't flip cleanly
@@ -276,7 +292,7 @@ def addLocalChecks(pair: dict):
 """
 * @brief Runs the Validator, as the pipeline calls it, the judge and Jev on a pair.
 * @post
-* 1. The Validator gets the prompt type's pass score and rules (combineProfiles), the same as in runPipeline. It
+* 1. The Validator gets the prompt type's rules (combineProfiles), the same as in runPipeline. It
 *    runs on every pair, even one the lock check already rejects, so it's measured on its own.
 * 2. pair["validator"] is {score, passed, reason, costUsd}, or {"error"}; pair["judge"] is the judge's verdict, or
 *    {"error"}, or missing with skipJudge; pair["jev"] likewise, missing without jevModel.
@@ -285,7 +301,7 @@ def addLLMChecks(pair: dict, skipJudge: bool, judgeClient=None, jevModel=None):
     profile = combineProfiles(pair["promptTypes"])
     calls: list[LLMCall] = []
     try:
-        validation = validatePrompt(pair["prompt"], pair["rewrite"], passScore=profile.passScore,
+        validation = validatePrompt(pair["prompt"], pair["rewrite"],
                                     typeRules=profile.optimizerRules, onCall=calls.append)
         pair["validator"] = {"score": validation.qualityScore, "passed": validation.passed,
                              "reason": validation.reasoning, "costUsd": sum(call.cost or 0 for call in calls)}
@@ -309,19 +325,93 @@ def addJevCheck(pair: dict, jevModel):
         pair["jev"] = {"model": getattr(jevModel, "name", JEV_DEFAULT_MODEL), "error": str(error)}
 
 
+#pair["embed"] is the embedding judge's verdict on the pair, or {"error"} when encoding failed
+def addEmbedCheck(pair: dict, embedModel):
+    try:
+        pair["embed"] = embedRewrite(pair["prompt"], pair["rewrite"], embedModel).asRecord()
+    except EmbedError as error:
+        pair["embed"] = {"model": getattr(embedModel, "name", EMBED_DEFAULT_MODEL), "error": str(error)}
+
+
+"""
+* @brief The embedding thresholds that would have best separated the known-good pairs from the known-bad ones.
+* @post
+* 1. Tries every (similarity, coverage) pair from EMBED_GRID, rejecting a pair when either score is below its
+*    threshold, and keeps the one with the highest catch rate minus false-alarm rate; a tie goes to fewer false
+*    alarms, then to the lower thresholds.
+* 2. Returns {similarity, coverage, catchRate, falseAlarmRate}, or None without embedding verdicts on both
+*    good and bad pairs. Fitted on the pairs it's scored on, so it's optimistic; a second run checks it.
+"""
+def bestEmbedThresholds(pairs: list[dict]) -> dict | None:
+    scored = [pair for pair in pairs if pair.get("embed") and "error" not in pair["embed"]]
+    bad = [pair["embed"] for pair in scored if pair["label"] == "bad"]
+    good = [pair["embed"] for pair in scored if pair["label"] == "good"]
+    if not bad or not good:
+        return None
+    def rejects(verdict: dict, similarity: float, coverage: float) -> bool:
+        return verdict["similarity"] < similarity or verdict["coverage"] < coverage
+    def outcome(similarity: float, coverage: float) -> dict:
+        return {"similarity": similarity, "coverage": coverage,
+                "catchRate": sum(rejects(verdict, similarity, coverage) for verdict in bad) / len(bad),
+                "falseAlarmRate": sum(rejects(verdict, similarity, coverage) for verdict in good) / len(good)}
+    best = max((outcome(similarity, coverage) for similarity in EMBED_GRID for coverage in EMBED_GRID),
+               key=lambda found: (found["catchRate"] - found["falseAlarmRate"], -found["falseAlarmRate"],
+                                  -found["similarity"], -found["coverage"]))
+    return {**best, "catchRate": round(best["catchRate"], 3), "falseAlarmRate": round(best["falseAlarmRate"], 3)}
+
+
+#pair["nli"] is the NLI judge's verdict on the pair, or {"error"} when it couldn't run (a pair too long, a failure)
+def addNliCheck(pair: dict, nliModel):
+    try:
+        pair["nli"] = nliRewrite(pair["prompt"], pair["rewrite"], nliModel).asRecord()
+    except NliError as error:
+        pair["nli"] = {"model": getattr(nliModel, "name", NLI_DEFAULT_MODEL), "error": str(error)}
+
+
+"""
+* @brief The NLI thresholds that would have best separated the known-good pairs from the known-bad ones.
+* @post
+* 1. A pair is rejected when its least-implied sentence is below the entailment threshold or its most-contradicted
+*    one reaches the contradiction threshold: the judge's own rule, so the verdict at each grid point is exact.
+* 2. Keeps the grid point with the highest catch rate minus false-alarm rate; a tie goes to fewer false alarms,
+*    then to the more lenient thresholds.
+* 3. Returns {entailment, contradiction, catchRate, falseAlarmRate}, or None without NLI verdicts on both good and
+*    bad pairs. Fitted on the pairs it's scored on, so it's optimistic; a second run checks it.
+"""
+def bestNliThresholds(pairs: list[dict]) -> dict | None:
+    scored = [pair for pair in pairs if pair.get("nli") and "error" not in pair["nli"]]
+    bad = [pair["nli"] for pair in scored if pair["label"] == "bad"]
+    good = [pair["nli"] for pair in scored if pair["label"] == "good"]
+    if not bad or not good:
+        return None
+    def rejects(verdict: dict, entailment: float, contradiction: float) -> bool:
+        return verdict["entailment"] < entailment or verdict["contradiction"] >= contradiction
+    def outcome(entailment: float, contradiction: float) -> dict:
+        return {"entailment": entailment, "contradiction": contradiction,
+                "catchRate": sum(rejects(verdict, entailment, contradiction) for verdict in bad) / len(bad),
+                "falseAlarmRate": sum(rejects(verdict, entailment, contradiction) for verdict in good) / len(good)}
+    best = max((outcome(entailment, contradiction) for entailment in NLI_ENTAILMENT_GRID
+                for contradiction in NLI_CONTRADICTION_GRID),
+               key=lambda found: (found["catchRate"] - found["falseAlarmRate"], -found["falseAlarmRate"],
+                                  -found["entailment"], found["contradiction"]))
+    return {**best, "catchRate": round(best["catchRate"], 3), "falseAlarmRate": round(best["falseAlarmRate"], 3)}
+
+
 """
 * @brief Whether an evaluator rejected a pair: True, False, or None when it couldn't say (a failed call, or the
 * judge skipped).
-* @post gate follows the pipeline: a lock problem rejects, a filler-only edit passes without the Validator, and
+* @post gate follows the pipeline: a lock problem rejects, except the ones the Optimizer leaves to the Validator
+* (optimizer.REVIEWABLE_PROBLEMS); a filler-only edit with no such problem passes without the Validator, and
 * anything else is the Validator's verdict.
 """
 def rejected(pair: dict, evaluator: str) -> bool | None:
     if evaluator == "lockCheck":
         return bool(pair["lockProblems"])
     if evaluator == "gate":
-        if pair["lockProblems"]:
+        reviewable = [problem for problem in pair["lockProblems"] if problem.startswith(REVIEWABLE_PROBLEMS)]
+        if len(reviewable) < len(pair["lockProblems"]):
             return True
-        if pair["fillerOnly"]:
+        if pair["fillerOnly"] and not reviewable:
             return False
         return rejected(pair, "validator")
     verdict = pair.get(evaluator)
@@ -350,6 +440,8 @@ def summarize(pairs: list[dict]) -> dict:
         "validatorModel": VALIDATOR_MODEL,
         "judgeModel": next((pair["judge"]["model"] for pair in pairs if pair.get("judge")), None),
         "jevModel": next((pair["jev"]["model"] for pair in pairs if pair.get("jev")), None),
+        "embedModel": next((pair["embed"]["model"] for pair in pairs if pair.get("embed")), None),
+        "nliModel": next((pair["nli"]["model"] for pair in pairs if pair.get("nli")), None),
     }
     for evaluator in EVALUATORS:
         verdicts = {pair["id"]: rejected(pair, evaluator) for pair in pairs}
@@ -367,7 +459,7 @@ def summarize(pairs: list[dict]) -> dict:
             f"{evaluator}FalseAlarmCI95": wilsonInterval(alarms, len(judgedGood)),
             f"{evaluator}CatchByMutation": {kind: rate(sum(values), len(values))
                                             for kind, values in sorted(byMutation.items())},
-            #A skipped judge or Jev isn't an error: without its entry the pair was never sent to it
+            #A skipped judge, Jev, embedding or NLI judge isn't an error: without its entry the pair was never sent to it
             f"{evaluator}Errors": sum(verdicts[pair["id"]] is None and (evaluator not in SKIPPABLE or evaluator in pair)
                                       for pair in pairs),
             f"{evaluator}Missed": sorted(pair["id"] for pair in judgedBad if not verdicts[pair["id"]]),
@@ -376,6 +468,8 @@ def summarize(pairs: list[dict]) -> dict:
     summary["validatorCostUsd"] = usd(sum((pair.get("validator") or {}).get("costUsd") or 0 for pair in pairs))
     summary["judgeCostUsd"] = usd(sum((pair.get("judge") or {}).get("costUsd") or 0 for pair in pairs))
     summary["jevCostUsd"] = usd(sum((pair.get("jev") or {}).get("costUsd") or 0 for pair in pairs))
+    summary["embedBestThresholds"] = bestEmbedThresholds(pairs)
+    summary["nliBestThresholds"] = bestNliThresholds(pairs)
     return summary
 
 
@@ -405,6 +499,34 @@ def jevModelOrExit():
         sys.exit(f"{error}\nSet TYPESAFE_API_KEY in .env, or pass --skip-jev.")
 
 
+def embedModelOrExit(name: str):
+    try:
+        return makeEmbedModel(name)
+    except EmbedError as error:
+        sys.exit(f"{error}\nOr pass --skip-embed.")
+
+
+#One model instance, in this thread: encoding batches on its own, so worker threads would only contend for it
+def addEmbedChecks(pairs: list[dict], embedModel):
+    print(f"Checking {len(pairs)} pairs with the embedding judge ({embedModel.name})...")
+    for pair in pairs:
+        addEmbedCheck(pair, embedModel)
+
+
+def nliModelOrExit(name: str):
+    try:
+        return makeNliModel(name)
+    except NliError as error:
+        sys.exit(f"{error}\nOr pass --skip-nli.")
+
+
+#One model instance, in this thread, like the embedding judge
+def addNliChecks(pairs: list[dict], nliModel):
+    print(f"Checking {len(pairs)} pairs with the NLI judge ({nliModel.name})...")
+    for pair in pairs:
+        addNliCheck(pair, nliModel)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Measure the pipeline's checks and the judge on known-good and "
                                                  "known-bad rewrites.")
@@ -416,11 +538,25 @@ def main():
     parser.add_argument("--skip-judge", action="store_true",
                         help="check with the lock check and Validator only (no judge calls)")
     parser.add_argument("--skip-jev", action="store_true", help="don't check with Jev (needs TYPESAFE_API_KEY)")
+    parser.add_argument("--skip-embed", action="store_true",
+                        help="don't check with the embedding judge (needs pip install -r requirements-embed.txt)")
+    parser.add_argument("--embed-model", default=EMBED_DEFAULT_MODEL,
+                        help=f"sentence-transformers model for the embedding judge (default: {EMBED_DEFAULT_MODEL})")
+    parser.add_argument("--skip-nli", action="store_true",
+                        help="don't check with the NLI judge (needs pip install -r requirements-embed.txt)")
+    parser.add_argument("--nli-model", default=NLI_DEFAULT_MODEL,
+                        help=f"3-way NLI cross-encoder for the NLI judge (default: {NLI_DEFAULT_MODEL})")
     parser.add_argument("--dry-run", action="store_true", help="print the pairs and local checks, no API calls")
     parser.add_argument("--summarize", metavar="LABEL", help="rewrite LABEL's summary from its saved records")
     parser.add_argument("--add-jev", metavar="LABEL",
                         help="run Jev on LABEL's saved pairs (replacing any Jev verdicts), then rewrite its records "
                              "and summary; no Validator or judge calls")
+    parser.add_argument("--add-embed", metavar="LABEL",
+                        help="run the embedding judge on LABEL's saved pairs (replacing any embedding verdicts), "
+                             "then rewrite its records and summary; no API calls")
+    parser.add_argument("--add-nli", metavar="LABEL",
+                        help="run the NLI judge on LABEL's saved pairs (replacing any NLI verdicts), then rewrite "
+                             "its records and summary; no API calls")
     args = parser.parse_args()
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -438,6 +574,20 @@ def main():
         writeRecords(pairs, recordsPath)
         writeSummary(pairs, RESULTS_DIR / f"{args.add_jev}.summary.json")
         return
+    if args.add_embed:
+        recordsPath = RESULTS_DIR / f"{args.add_embed}.jsonl"
+        pairs = loadRecords(recordsPath)
+        addEmbedChecks(pairs, embedModelOrExit(args.embed_model))
+        writeRecords(pairs, recordsPath)
+        writeSummary(pairs, RESULTS_DIR / f"{args.add_embed}.summary.json")
+        return
+    if args.add_nli:
+        recordsPath = RESULTS_DIR / f"{args.add_nli}.jsonl"
+        pairs = loadRecords(recordsPath)
+        addNliChecks(pairs, nliModelOrExit(args.nli_model))
+        writeRecords(pairs, recordsPath)
+        writeSummary(pairs, RESULTS_DIR / f"{args.add_nli}.summary.json")
+        return
 
     pairs = buildPairs(loadBases(), args.per_kind, args.good, args.seed)
     #spaCy runs here, on one thread, before the API calls go out in parallel
@@ -454,12 +604,18 @@ def main():
 
     #Built before any call goes out, so a missing key or SDK stops the run instead of failing every pair
     jevModel = None if args.skip_jev else jevModelOrExit()
+    embedModel = None if args.skip_embed else embedModelOrExit(args.embed_model)
+    nliModel = None if args.skip_nli else nliModelOrExit(args.nli_model)
     print(f"Checking {len(pairs)} pairs with the Validator ({VALIDATOR_MODEL})"
           + ("" if args.skip_judge else f", the judge ({JUDGE_MODEL})")
           + ("" if jevModel is None else f", Jev ({jevModel.get_model_name()})") + "...")
     judgeClient = None if args.skip_judge else makeJudgeClient()
     with ThreadPoolExecutor(WORKERS) as pool:
         list(pool.map(lambda pair: addLLMChecks(pair, args.skip_judge, judgeClient, jevModel), pairs))
+    if embedModel is not None:
+        addEmbedChecks(pairs, embedModel)
+    if nliModel is not None:
+        addNliChecks(pairs, nliModel)
 
     writeRecords(pairs, RESULTS_DIR / f"{args.label}.jsonl")
     writeSummary(pairs, RESULTS_DIR / f"{args.label}.summary.json")

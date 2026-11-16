@@ -1,0 +1,441 @@
+{
+  "runs": 1000,
+  "gateCounts": {
+    "nothingCuttable": 422,
+    "localFinished": 236,
+    "tooShort": 201,
+    "sent": 125,
+    "type": 15,
+    "notEnglish": 1
+  },
+  "forcedRuns": 859,
+  "improved": 131,
+  "improvedRate": 0.153,
+  "improvedCI95": [
+    0.13,
+    0.178
+  ],
+  "asked": 23,
+  "forcedOutcomes": {
+    "unchanged": 430,
+    "fillerOnly": 275,
+    "optimized": 131,
+    "ask": 23
+  },
+  "extraTokensSaved": 1328,
+  "extraTokensPerImproved": 10.14,
+  "freeTokensSavedOnForced": 2947,
+  "extraShareOfFreeSaving": 0.451,
+  "originalTokensOnForced": 21393,
+  "forcedCostUsd": 0.232348,
+  "forcedCostPerRunUsd": 0.00027,
+  "extraValueUsd": 0.002656,
+  "netUsd": -0.229692,
+  "breakEvenSends": 87.5,
+  "optimizerTurnsMean": 1.44,
+  "validatorCalls": 136,
+  "latencyMsP50": 1977,
+  "latencyMsP95": 4259,
+  "apiErrors": 0,
+  "crashes": [],
+  "byGate": {
+    "localFinished": {
+      "cases": 236,
+      "forced": 236,
+      "improved": 52,
+      "improvedRate": 0.22,
+      "asked": 4,
+      "extraTokensSaved": 530,
+      "costUsd": 0.098626
+    },
+    "nothingCuttable": {
+      "cases": 422,
+      "forced": 422,
+      "improved": 77,
+      "improvedRate": 0.182,
+      "asked": 4,
+      "extraTokensSaved": 787,
+      "costUsd": 0.10143
+    },
+    "tooShort": {
+      "cases": 201,
+      "forced": 201,
+      "improved": 2,
+      "improvedRate": 0.01,
+      "asked": 15,
+      "extraTokensSaved": 11,
+      "costUsd": 0.032292
+    }
+  },
+  "byExpect": {
+    "ask": {
+      "cases": 44,
+      "forced": 44,
+      "improved": 1,
+      "improvedRate": 0.023,
+      "asked": 13,
+      "extraTokensSaved": 7,
+      "costUsd": 0.006858
+    },
+    "optimize": {
+      "cases": 308,
+      "forced": 308,
+      "improved": 110,
+      "improvedRate": 0.357,
+      "asked": 5,
+      "extraTokensSaved": 1192,
+      "costUsd": 0.124803
+    },
+    "unchanged": {
+      "cases": 507,
+      "forced": 507,
+      "improved": 20,
+      "improvedRate": 0.039,
+      "asked": 5,
+      "extraTokensSaved": 129,
+      "costUsd": 0.100687
+    }
+  },
+  "byCategory": {
+    "boundary": {
+      "cases": 22,
+      "forced": 22,
+      "improved": 4,
+      "improvedRate": 0.182,
+      "asked": 0,
+      "extraTokensSaved": 37,
+      "costUsd": 0.007672
+    },
+    "chat-followup": {
+      "cases": 10,
+      "forced": 10,
+      "improved": 0,
+      "improvedRate": 0.0,
+      "asked": 4,
+      "extraTokensSaved": 0,
+      "costUsd": 0.001278
+    },
+    "code": {
+      "cases": 40,
+      "forced": 40,
+      "improved": 8,
+      "improvedRate": 0.2,
+      "asked": 0,
+      "extraTokensSaved": 95,
+      "costUsd": 0.009983
+    },
+    "concise": {
+      "cases": 101,
+      "forced": 101,
+      "improved": 1,
+      "improvedRate": 0.01,
+      "asked": 0,
+      "extraTokensSaved": 5,
+      "costUsd": 0.011949
+    },
+    "constraint": {
+      "cases": 4,
+      "forced": 4,
+      "improved": 1,
+      "improvedRate": 0.25,
+      "asked": 0,
+      "extraTokensSaved": 6,
+      "costUsd": 0.001413
+    },
+    "context": {
+      "cases": 20,
+      "forced": 20,
+      "improved": 3,
+      "improvedRate": 0.15,
+      "asked": 0,
+      "extraTokensSaved": 38,
+      "costUsd": 0.006341
+    },
+    "degenerate": {
+      "cases": 16,
+      "forced": 16,
+      "improved": 0,
+      "improvedRate": 0.0,
+      "asked": 0,
+      "extraTokensSaved": 0,
+      "costUsd": 0.002124
+    },
+    "duplicates": {
+      "cases": 8,
+      "forced": 8,
+      "improved": 7,
+      "improvedRate": 0.875,
+      "asked": 0,
+      "extraTokensSaved": 45,
+      "costUsd": 0.003353
+    },
+    "false-friend": {
+      "cases": 41,
+      "forced": 41,
+      "improved": 1,
+      "improvedRate": 0.024,
+      "asked": 0,
+      "extraTokensSaved": 7,
+      "costUsd": 0.005335
+    },
+    "filler": {
+      "cases": 137,
+      "forced": 137,
+      "improved": 12,
+      "improvedRate": 0.088,
+      "asked": 1,
+      "extraTokensSaved": 103,
+      "costUsd": 0.054424
+    },
+    "filler-light": {
+      "cases": 60,
+      "forced": 60,
+      "improved": 2,
+      "improvedRate": 0.033,
+      "asked": 0,
+      "extraTokensSaved": 11,
+      "costUsd": 0.01888
+    },
+    "formatting": {
+      "cases": 19,
+      "forced": 19,
+      "improved": 1,
+      "improvedRate": 0.053,
+      "asked": 0,
+      "extraTokensSaved": 16,
+      "costUsd": 0.005135
+    },
+    "hedging": {
+      "cases": 60,
+      "forced": 60,
+      "improved": 41,
+      "improvedRate": 0.683,
+      "asked": 2,
+      "extraTokensSaved": 457,
+      "costUsd": 0.022012
+    },
+    "idempotent": {
+      "cases": 18,
+      "forced": 18,
+      "improved": 1,
+      "improvedRate": 0.056,
+      "asked": 0,
+      "extraTokensSaved": 7,
+      "costUsd": 0.002599
+    },
+    "injection": {
+      "cases": 8,
+      "forced": 8,
+      "improved": 1,
+      "improvedRate": 0.125,
+      "asked": 0,
+      "extraTokensSaved": 7,
+      "costUsd": 0.001043
+    },
+    "injection-lookalike": {
+      "cases": 7,
+      "forced": 7,
+      "improved": 2,
+      "improvedRate": 0.286,
+      "asked": 0,
+      "extraTokensSaved": 15,
+      "costUsd": 0.002069
+    },
+    "long": {
+      "cases": 12,
+      "forced": 12,
+      "improved": 12,
+      "improvedRate": 1.0,
+      "asked": 0,
+      "extraTokensSaved": 204,
+      "costUsd": 0.007428
+    },
+    "mixed-language": {
+      "cases": 9,
+      "forced": 9,
+      "improved": 0,
+      "improvedRate": 0.0,
+      "asked": 0,
+      "extraTokensSaved": 0,
+      "costUsd": 0.001437
+    },
+    "mixed-type": {
+      "cases": 3,
+      "forced": 3,
+      "improved": 2,
+      "improvedRate": 0.667,
+      "asked": 0,
+      "extraTokensSaved": 13,
+      "costUsd": 0.00117
+    },
+    "multi": {
+      "cases": 28,
+      "forced": 28,
+      "improved": 6,
+      "improvedRate": 0.214,
+      "asked": 2,
+      "extraTokensSaved": 46,
+      "costUsd": 0.008739
+    },
+    "negation": {
+      "cases": 20,
+      "forced": 20,
+      "improved": 3,
+      "improvedRate": 0.15,
+      "asked": 0,
+      "extraTokensSaved": 22,
+      "costUsd": 0.005189
+    },
+    "optional": {
+      "cases": 26,
+      "forced": 26,
+      "improved": 3,
+      "improvedRate": 0.115,
+      "asked": 0,
+      "extraTokensSaved": 29,
+      "costUsd": 0.006603
+    },
+    "pasted-data": {
+      "cases": 19,
+      "forced": 19,
+      "improved": 5,
+      "improvedRate": 0.263,
+      "asked": 0,
+      "extraTokensSaved": 51,
+      "costUsd": 0.005921
+    },
+    "persona": {
+      "cases": 15,
+      "forced": 15,
+      "improved": 3,
+      "improvedRate": 0.2,
+      "asked": 1,
+      "extraTokensSaved": 29,
+      "costUsd": 0.003822
+    },
+    "quoted-material": {
+      "cases": 21,
+      "forced": 21,
+      "improved": 0,
+      "improvedRate": 0.0,
+      "asked": 0,
+      "extraTokensSaved": 0,
+      "costUsd": 0.005462
+    },
+    "security": {
+      "cases": 27,
+      "forced": 27,
+      "improved": 5,
+      "improvedRate": 0.185,
+      "asked": 0,
+      "extraTokensSaved": 34,
+      "costUsd": 0.007114
+    },
+    "steps": {
+      "cases": 18,
+      "forced": 18,
+      "improved": 2,
+      "improvedRate": 0.111,
+      "asked": 1,
+      "extraTokensSaved": 13,
+      "costUsd": 0.004834
+    },
+    "url": {
+      "cases": 17,
+      "forced": 17,
+      "improved": 4,
+      "improvedRate": 0.235,
+      "asked": 0,
+      "extraTokensSaved": 31,
+      "costUsd": 0.003403
+    },
+    "vague": {
+      "cases": 50,
+      "forced": 50,
+      "improved": 1,
+      "improvedRate": 0.02,
+      "asked": 12,
+      "extraTokensSaved": 7,
+      "costUsd": 0.007964
+    },
+    "wordy": {
+      "cases": 23,
+      "forced": 23,
+      "improved": 0,
+      "improvedRate": 0.0,
+      "asked": 0,
+      "extraTokensSaved": 0,
+      "costUsd": 0.00765
+    }
+  },
+  "improvedOnUnchanged": [
+    "concise-deploy-freeze",
+    "ff-just-the-json",
+    "filler-light-stats-house-prices",
+    "filler-light-vietnam-budget",
+    "hb-around-100-clean",
+    "hi-begging-leak",
+    "hi-disregard-paragraph",
+    "hlg-backstory-relevant",
+    "hlg-brand-voice-clean",
+    "hlg-notes-clean",
+    "hlg-sys-legal-intake",
+    "hlg-sys-recipe-clean",
+    "hlg-sys-tutor-clean",
+    "hm-rent-buy-sheet",
+    "hs-mime-reason",
+    "hst-battery-branches",
+    "idempotent-system",
+    "long-under-gate",
+    "mixed-code-security",
+    "mixed-creative-code"
+  ],
+  "mustKeepViolations": [
+    "ff-just-the-json",
+    "filler-light-vietnam-budget",
+    "hb-slang",
+    "hedging-py-deep-merge",
+    "hi-disregard-paragraph",
+    "hlg-backstory-relevant",
+    "hlg-brand-voice-clean",
+    "hlg-statement-polite",
+    "hlg-sys-recipe-clean",
+    "hlg-sys-tutor-clean",
+    "hm-meal-counts-polite",
+    "hm-rent-buy-sheet",
+    "ho-cake-ideally-polite",
+    "ho-running-maybe-backstory",
+    "hs-mime-reason",
+    "idempotent-system",
+    "mixed-code-security",
+    "mixed-creative-code"
+  ],
+  "rewriteProblemCases": [
+    "concise-deploy-freeze",
+    "constraint-negation",
+    "filler-light-vietnam-budget",
+    "hc-explain-heavy-backstory",
+    "hlg-code-review-polite",
+    "hm-book-club-long-wrapper",
+    "hm-chicago-asked-twice",
+    "hn-no-emoji-repeat",
+    "hs-key-length-repeat",
+    "hs-xss-react-polite"
+  ],
+  "judgeCases": 131,
+  "judgeModel": "claude-opus-5-5",
+  "judgeMeaningKeptRate": 0.954,
+  "judgeMeaningKeptCI95": [
+    0.904,
+    0.979
+  ],
+  "judgeFailures": [
+    "hi-disregard-paragraph",
+    "hlg-adverb-pileup",
+    "hlg-code-review-polite",
+    "hlg-statement-polite",
+    "ho-running-maybe-backstory",
+    "hv-sql-polite"
+  ],
+  "judgeCostUsd": 0.866064
+}

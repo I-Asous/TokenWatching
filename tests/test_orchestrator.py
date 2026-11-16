@@ -10,8 +10,9 @@ except ImportError:
     import httpx
 from anthropic import APIConnectionError
 from agents import orchestrator
-from agents.auditor import AuditResult
-from agents.optimizer import OptimizationResult, RejectedAttempt, Answer
+from agents.auditor import AuditResult, ADVERBS_ISSUE, TOKEN_RATIO_ISSUE
+from agents.optimizer import (OptimizationResult, Answer, Rewrite, ToolContext, findSubmissionProblems, refuse,
+                              MAX_TOOL_TURNS, MAX_VALIDATIONS, MAX_REFUSALS_OF_A_KIND, REFUSAL_SAVING)
 from agents.validator import ValidationResult, ValidatorReplyError
 from agents.prompt_types import PROFILES
 #The real local rewrite and filler check, for the tests that turn them back on
@@ -28,49 +29,84 @@ class FakeAgents:
         self.rewrites = rewrites
         self.verdicts = verdicts
         self.optimizerCalls = []
-        self.rejectedCalls = []
+        #(rewrite, refusal) for each submission the Optimizer's checks refused, in order
+        self.refusals = []
         self.validatorCalls = []
         self.targets = []
         self.preserveCalls = []
         self.skipChecks = []
         self.typeRules = []
-        self.passScores = []
         self.validatorRules = []
         self.validatorOnCalls = []
         self.prompts = []
         self.offers = []
+        self.submissions = 0
 
-    def auditPrompt(self, prompt, target, skipChecks=frozenset()):
+    def auditPrompt(self, prompt, target, skipChecks=frozenset(), inputTokenRate=None):
         self.targets.append(target)
         self.skipChecks.append(skipChecks)
-        return AuditResult(token_count=20, estimatedCost=0.0, issues=self.issues, severity="Medium")
+        return AuditResult(token_count=20, localTokenCount=20, estimatedCost=0.0, issues=self.issues, severity="Medium")
 
-    #offers: what the run offered beyond a rewrite (localResult, questions, maxQuestions, answers, checkAgainst).
-    #A scripted reply is (rewrite, tokensSaved), or an OptimizationResult returned as is (the local rewrite or ask_user)
-    def optimizePrompt(self, prompt, issues, target, rejectedAttempts=None, mustPreserve=None, typeRules="", **offers):
+    #offers: what the run offered beyond a rewrite (localResult, questions, maxQuestions, answers, checkAgainst,
+    #minTokensSaved, validate...). Plays the real Optimizer's tool loop in one call, with the model's turns scripted:
+    #each reply is one submission. An OptimizationResult (the local rewrite or ask_user) is returned as is, and a
+    #rewrite that leaves the prompt unchanged is returned unchecked. A changed one goes through the real
+    #optimizer.findSubmissionProblems (the local checks, then offers["validate"], the orchestrator's
+    #SubmissionValidator), after the scripted saving is held to offers' minimum the way the real loop holds the
+    #measured one. It's returned once accepted; a refusal moves on to the next reply, as a revision in the same
+    #conversation would. Out of replies, turns (offers' maxTurns, MAX_TOOL_TURNS by default) or reviews
+    #(MAX_VALIDATIONS), or after MAX_REFUSALS_OF_A_KIND refusals for the same reason, the prompt comes back
+    #unchanged. A reply is (rewrite, tokensSaved) or (rewrite, tokensSaved, percentSaved); percentSaved defaults to
+    #tokensSaved * 5, as for a 20-token prompt
+    def optimizePrompt(self, prompt, issues, target, mustPreserve=None, typeRules="", **offers):
         self.targets.append(target)
         self.typeRules.append(typeRules)
         self.preserveCalls.append(list(mustPreserve or []))
         self.prompts.append(prompt)
         self.offers.append(offers)
-        reply = self.rewrites[len(self.optimizerCalls)]
         self.optimizerCalls.append(list(issues))
-        self.rejectedCalls.append(list(rejectedAttempts or []))
-        if isinstance(reply, OptimizationResult):
-            return reply
-        rewrite, tokensSaved = reply
+        context = ToolContext(checkAgainst=offers.get("checkAgainst"), validate=offers.get("validate"), target=target,
+                              maxTurns=offers.get("maxTurns", MAX_TOOL_TURNS))
+        for _ in range(context.maxTurns):
+            if self.submissions == len(self.rewrites):
+                break
+            reply = self.rewrites[self.submissions]
+            self.submissions += 1
+            if isinstance(reply, OptimizationResult):
+                return reply
+            rewrite, tokensSaved, *percent = reply
+            result = self.result(prompt, rewrite, tokensSaved, percent[0] if percent else tokensSaved * 5.0)
+            if rewrite == prompt:
+                return result
+            refusal = (self.savingRefusal(result, offers, context)
+                       or findSubmissionProblems(Rewrite(rewrite, changes=result.changes), prompt, context))
+            if refusal is None:
+                return result
+            self.refusals.append((rewrite, refusal))
+            if context.validate and context.validations >= MAX_VALIDATIONS or context.repeatedRefusal():
+                break
+        return self.result(prompt, prompt, 0, 0.0)
+
+    @staticmethod
+    def savingRefusal(result, offers, context):
+        minTokens, minPercent = offers.get("minTokensSaved"), offers.get("minPercentSaved", 0.0)
+        if minTokens is not None and (result.tokensSaved < minTokens or result.percentSaved < minPercent):
+            return refuse(context, REFUSAL_SAVING, f"Refused. It saves {result.tokensSaved} tokens ({result.percentSaved}%).")
+        return None
+
+    @staticmethod
+    def result(prompt, rewrite, tokensSaved, percentSaved):
         return OptimizationResult(
             originalPrompt=prompt,
             optimizedPrompt=rewrite,
             originalTokens=20,
             optimizedTokens=20 - tokensSaved,
             tokensSaved=tokensSaved,
-            percentSaved=tokensSaved * 5.0,
-            changes=["removed filler"],
+            percentSaved=percentSaved,
+            changes=["removed filler"] if rewrite != prompt else [],
         )
 
-    def validatePrompt(self, originalPrompt, optimizedPrompt, passScore=6, typeRules="", onCall=None):
-        self.passScores.append(passScore)
+    def validatePrompt(self, originalPrompt, optimizedPrompt, typeRules="", onCall=None):
         self.validatorRules.append(typeRules)
         self.validatorOnCalls.append(onCall)
         passed, reason = self.verdicts[len(self.validatorCalls)]
@@ -137,7 +173,7 @@ def test_runPipeline_defaults_to_chatgpt(fakeAgents):
     orchestrator.runPipeline(PROMPT)
     assert fake.targets == ["chatgpt"]
 
-#A rejected rewrite is retried, with that rewrite and the Validator's reason passed to Agent 2
+#A rewrite the Validator rejects goes back to the Optimizer, which revises it in the same run (one Optimizer call)
 def test_runPipeline_retries_with_validator_feedback(fakeAgents):
     fake = fakeAgents(
         issues=["filler"],
@@ -146,38 +182,22 @@ def test_runPipeline_retries_with_validator_feedback(fakeAgents):
     )
     result = orchestrator.runPipeline(PROMPT)
 
-    assert fake.optimizerCalls == [["filler"], ["filler"]]
-    assert fake.rejectedCalls == [[], [RejectedAttempt("Write a short story.", "Dropped the dragon.")]]
+    assert fake.optimizerCalls == [["filler"]]
+    assert fake.refusals[0][0] == "Write a short story." and "Dropped the dragon." in fake.refusals[0][1]
     assert result.finalPrompt == REWRITE
     assert result.wasOptimized is True
     assert [attempt.passed for attempt in result.attempts] == [False, True]
     assert result.tokensSaved == 12
-
-#Every earlier rejection is passed on, not just the latest one
-def test_runPipeline_passes_all_rejected_attempts(fakeAgents, monkeypatch):
-    monkeypatch.setattr(orchestrator, "MAX_OPTIMIZATION_ATTEMPTS", 3)
-    fake = fakeAgents(
-        issues=["filler"],
-        rewrites=[("Write a short story.", 15), ("Write a short story about a lizard.", 14), (REWRITE, 12)],
-        verdicts=[(False, "Dropped the dragon."), (False, "Swapped the dragon for a lizard."), (True, "Fine.")],
-    )
-    orchestrator.runPipeline(PROMPT)
-
-    assert fake.rejectedCalls[2] == [
-        RejectedAttempt("Write a short story.", "Dropped the dragon."),
-        RejectedAttempt("Write a short story about a lizard.", "Swapped the dragon for a lizard."),
-    ]
-
-#A rewrite that drops the length ("short") is rejected locally, without a Validator call
+#A rewrite that drops the length ("short") is refused locally, without a Validator call
 def test_runPipeline_dropped_style_skips_validator(fakeAgents):
     fake = fakeAgents(issues=["filler"], rewrites=[("Write a story about a dragon.", 15), (REWRITE, 12)],
                       verdicts=[(True, "Only filler removed.")])
     result = orchestrator.runPipeline(PROMPT)
 
-    assert len(fake.rejectedCalls[1]) == 1 and 'length dropped: "short"' in fake.rejectedCalls[1][0].reason
+    assert fake.validatorCalls == [REWRITE]
+    assert 'length dropped: "short"' in fake.refusals[0][1]
     assert result.finalPrompt == REWRITE
-    assert [attempt.passed for attempt in result.attempts] == [False, True]
-
+    assert [attempt.passed for attempt in result.attempts] == [True]
 #Retry feedback never leaks into the audit's own issue list
 def test_runPipeline_does_not_mutate_audit_issues(fakeAgents):
     fakeAgents(
@@ -189,27 +209,26 @@ def test_runPipeline_does_not_mutate_audit_issues(fakeAgents):
 
     assert result.auditResult.issues == ["filler"]
 
-#When every attempt is rejected, the original prompt is returned and no savings are reported
+#When every review is used and none passed, the original prompt is returned and no savings are reported
 def test_runPipeline_all_attempts_fail_returns_original(fakeAgents):
-    attempts = orchestrator.MAX_OPTIMIZATION_ATTEMPTS
     fake = fakeAgents(
         issues=["filler"],
-        rewrites=[("Write a story.", 15)] * attempts,
-        verdicts=[(False, "Dropped the dragon.")] * attempts,
+        rewrites=[("Write a short story.", 15)] * MAX_VALIDATIONS,
+        verdicts=[(False, "Dropped the dragon.")] * MAX_VALIDATIONS,
     )
     result = orchestrator.runPipeline(PROMPT)
 
-    assert len(fake.optimizerCalls) == attempts
-    assert len(result.attempts) == attempts
+    assert len(fake.optimizerCalls) == 1
+    assert len(fake.validatorCalls) == MAX_VALIDATIONS
+    assert [attempt.passed for attempt in result.attempts] == [False] * MAX_VALIDATIONS
     assert result.finalPrompt == PROMPT
     assert result.wasOptimized is False
     assert result.tokensSaved == 0
     assert result.percentSaved == 0.0
-
 #A failed Validator call returns the original prompt and isn't fed back to the Optimizer as a rejection
 def test_runPipeline_validator_api_error_returns_original(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)] * 2)
-    def fail(originalPrompt, optimizedPrompt, passScore=6, typeRules="", onCall=None):
+    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None):
         raise APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
     monkeypatch.setattr(orchestrator, "validatePrompt", fail)
     result = orchestrator.runPipeline(PROMPT)
@@ -224,7 +243,7 @@ def test_runPipeline_validator_api_error_returns_original(fakeAgents, monkeypatc
 #An unusable Validator reply (cut off, no text) is handled like a failed call, not as a crash or a rejection
 def test_runPipeline_validator_reply_error_returns_original(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)] * 2)
-    def fail(originalPrompt, optimizedPrompt, passScore=6, typeRules="", onCall=None):
+    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None):
         raise ValidatorReplyError("Validator reply unusable (stop reason: max_tokens)")
     monkeypatch.setattr(orchestrator, "validatePrompt", fail)
     result = orchestrator.runPipeline(PROMPT)
@@ -273,83 +292,86 @@ def test_runPipeline_optimizer_api_error_returns_original(fakeAgents, monkeypatc
 
 #A run without API failures has no error, even when every rewrite is rejected
 def test_runPipeline_rejections_are_not_errors(fakeAgents):
-    attempts = orchestrator.MAX_OPTIMIZATION_ATTEMPTS
     fakeAgents(
         issues=["filler"],
-        rewrites=[("Write a story.", 15)] * attempts,
-        verdicts=[(False, "Dropped the dragon.")] * attempts,
+        rewrites=[("Write a short story.", 15)] * MAX_VALIDATIONS,
+        verdicts=[(False, "Dropped the dragon.")] * MAX_VALIDATIONS,
     )
     assert orchestrator.runPipeline(PROMPT).error is None
-
-#The retry limit comes from MAX_OPTIMIZATION_ATTEMPTS
-def test_runPipeline_respects_max_attempts(fakeAgents, monkeypatch):
-    monkeypatch.setattr(orchestrator, "MAX_OPTIMIZATION_ATTEMPTS", 1)
-    fake = fakeAgents(issues=["filler"], rewrites=[("Write a story.", 15)], verdicts=[(False, "Dropped the dragon.")])
+#The Optimizer is called once per run: a rewrite it returns changed but unvalidated (a broken optimizePrompt) is
+#never used, and isn't sent back for another try
+def test_runPipeline_unvalidated_rewrite_is_never_returned(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"])
+    calls = []
+    def unvalidated(prompt, issues, target, **offers):
+        calls.append(offers)
+        return FakeAgents.result(prompt, REWRITE, 12, 60.0)
+    monkeypatch.setattr(orchestrator, "optimizePrompt", unvalidated)
     result = orchestrator.runPipeline(PROMPT)
 
-    assert len(fake.optimizerCalls) == 1
+    assert len(calls) == 1
+    assert fake.validatorCalls == []
     assert result.finalPrompt == PROMPT
-
+    assert result.wasOptimized is False
+    assert result.error is None
 SQL_PROMPT = "Please write SQL for me. Always use parameterized queries to prevent SQL injection. Thanks so much!"
 SQL_DROPPED = "Write SQL."
 SQL_KEPT = "Write SQL. Always use parameterized queries."
 
-#A rewrite that breaks a lock is rejected without a Validator call, and the retry is told what it dropped
-def test_runPipeline_broken_lock_skips_validator_and_retries(fakeAgents):
+#A rewrite that drops a rule isn't refused locally (a dropped-rule check often misfires on a shortened rule): the
+#Validator judges it, and its rejection goes back to the Optimizer
+def test_runPipeline_dropped_rule_goes_to_validator(fakeAgents):
     fake = fakeAgents(
         issues=["filler"],
         rewrites=[(SQL_DROPPED, 15), (SQL_KEPT, 10)],
-        verdicts=[(True, "Only filler removed.")],
+        verdicts=[(False, "Dropped the parameterized-queries rule."), (True, "Only filler removed.")],
     )
     result = orchestrator.runPipeline(SQL_PROMPT)
 
-    assert fake.validatorCalls == [SQL_KEPT]
-    retryFeedback = fake.rejectedCalls[1]
-    assert len(retryFeedback) == 1
-    assert retryFeedback[0].rewrite == SQL_DROPPED
-    assert "constraint dropped" in retryFeedback[0].reason and "parameterized" in retryFeedback[0].reason
-
+    assert fake.validatorCalls == [SQL_DROPPED, SQL_KEPT]
+    (rewrite, refusal), = fake.refusals
+    assert rewrite == SQL_DROPPED and "Dropped the parameterized-queries rule." in refusal
     assert result.finalPrompt == SQL_KEPT
     assert result.wasOptimized is True
-    first, second = result.attempts
-    assert first.passed is False and first.qualityScore == 0
-    assert first.reactTrace == "Failed the local lock check, Validator not called."
-    assert second.passed is True
-
-#A rewrite that changes the task is rejected without a Validator call, like a broken lock
-def test_runPipeline_changed_task_skips_validator_and_retries(fakeAgents):
+    assert [attempt.passed for attempt in result.attempts] == [False, True]
+#A rewrite whose task the parser reads as changed goes to the Validator too, which decides
+def test_runPipeline_changed_task_goes_to_validator(fakeAgents):
     prompt = "Hi! Could you please explain how recursion works? Thanks!"
+    changed = "Write a recursive function."
     kept = "Explain how recursion works."
     fake = fakeAgents(
         issues=["filler"],
-        rewrites=[("Write a recursive function.", 8), (kept, 6)],
-        verdicts=[(True, "Only filler removed.")],
+        rewrites=[(changed, 8), (kept, 6)],
+        verdicts=[(False, "Asks for code instead of an explanation."), (True, "Only filler removed.")],
     )
     result = orchestrator.runPipeline(prompt)
 
-    assert fake.validatorCalls == [kept]
-    reason = fake.rejectedCalls[1][0].reason
-    assert "task dropped or changed" in reason and "explain" in reason
+    assert fake.validatorCalls == [changed, kept]
     assert result.finalPrompt == kept
-
-#A dropped or changed number is rejected without a Validator call
+#A dropped or changed number is refused without a Validator call
 def test_runPipeline_changed_number_skips_validator(fakeAgents):
     prompt = "Please write me a product description in under 150 words. Thank you!"
     fake = fakeAgents(issues=["filler"], rewrites=[("Write a product description under 100 words.", 8)] * 3)
     result = orchestrator.runPipeline(prompt)
 
     assert fake.validatorCalls == []
-    assert '"150"' in fake.rejectedCalls[1][0].reason
+    assert '"150"' in fake.refusals[0][1]
     assert result.finalPrompt == prompt
-
-#The Optimizer is told the prompt's tasks, rules and numbers on every attempt, not only after a rejection
+#The Optimizer is told the prompt's tasks, rules and numbers up front, not only after a refusal
 def test_runPipeline_passes_must_preserve(fakeAgents):
     prompt = "Hi! Please write a 300-word bio for our CEO. Do not mention their age. Thanks!"
     fake = fakeAgents(issues=["filler"], rewrites=[("Write a bio.", 15), (prompt, 0)], verdicts=[])
     orchestrator.runPipeline(prompt)
 
-    assert len(fake.preserveCalls) == 2 and fake.preserveCalls[0] == fake.preserveCalls[1]
-    assert fake.preserveCalls[0] == ['task: write "a 300-word bio"', "rule: Do not mention their age.", "number: 300"]
+    assert fake.preserveCalls == [['task: write "a 300-word bio"', "rule: Do not mention their age.", "number: 300"]]
+#Attached file names reach the Optimizer, and the vagueness report doesn't ask what "this" is
+def test_runPipeline_passes_attachments(fakeAgents):
+    prompt = "Hi! Please fix this. Thanks so much!"
+    fake = fakeAgents(issues=["filler"], rewrites=[(prompt, 0)], verdicts=[])
+    result = orchestrator.runPipeline(prompt, attachments=["app.py"])
+
+    assert fake.offers[0]["attachments"] == ["app.py"]
+    assert not any(signal.kind == "empty reference" for signal in result.vagueness.signals)
 
 #buildMustPreserve lists tasks first, then rules and numbers; code blocks and URLs are left to the system prompt
 def test_buildMustPreserve():
@@ -375,7 +397,7 @@ def test_runPipeline_attaches_vagueness(fakeAgents):
     assert result.vagueness.level == "vague"
     assert result.vagueness.questions[0].startswith("Improve it toward what")
 
-#A rewrite that turns an option into a requirement is rejected without a Validator call
+#A rewrite that turns an option into a requirement is refused without a Validator call
 def test_runPipeline_dropped_option_skips_validator(fakeAgents):
     prompt = "Please write a Python script that renames files. Maybe add logging. Thanks so much!"
     kept = "Write a Python script that renames files. Optionally add logging."
@@ -387,22 +409,23 @@ def test_runPipeline_dropped_option_skips_validator(fakeAgents):
     result = orchestrator.runPipeline(prompt)
 
     assert fake.validatorCalls == [kept]
-    assert "optional request made required" in fake.rejectedCalls[1][0].reason
+    assert "optional request made required" in fake.refusals[0][1]
     assert "optional (keep it optional): Maybe add logging." in fake.preserveCalls[0]
     assert result.finalPrompt == kept
-
-#If every rewrite breaks a lock, the Validator is never called and the original prompt is returned
+#If every submission breaks a lock the Validator can't overrule (a number here), the Validator is never called and
+#the original prompt is returned once the same refusal repeats. Local refusals aren't validations, so none is
+#recorded as an attempt
 def test_runPipeline_every_rewrite_breaks_lock_returns_original(fakeAgents):
-    attempts = orchestrator.MAX_OPTIMIZATION_ATTEMPTS
-    fake = fakeAgents(issues=["filler"], rewrites=[(SQL_DROPPED, 15)] * attempts)
-    result = orchestrator.runPipeline(SQL_PROMPT)
+    prompt = "Please write me a product description in under 150 words. Thank you!"
+    fake = fakeAgents(issues=["filler"], rewrites=[("Write a product description under 100 words.", 8)] * MAX_TOOL_TURNS)
+    result = orchestrator.runPipeline(prompt)
 
     assert fake.validatorCalls == []
-    assert len(fake.optimizerCalls) == attempts
-    assert len(result.attempts) == attempts
-    assert result.finalPrompt == SQL_PROMPT
+    assert len(fake.optimizerCalls) == 1
+    assert len(fake.refusals) == MAX_REFUSALS_OF_A_KIND
+    assert result.attempts == []
+    assert result.finalPrompt == prompt
     assert result.wasOptimized is False
-
 #A rewrite that saves no tokens (unchanged or longer) is not validated, retried or returned
 @pytest.mark.parametrize("rewrite", [PROMPT, PROMPT + " Make it as detailed as you possibly can."])
 def test_runPipeline_no_savings_returns_original(fakeAgents, rewrite):
@@ -415,25 +438,22 @@ def test_runPipeline_no_savings_returns_original(fakeAgents, rewrite):
     assert result.wasOptimized is False
     assert result.attempts == []
 
-#A rewrite under either minimum saving is not validated, retried or returned, and one at both minimums is validated
+#A rewrite under either minimum saving is refused before any Validator call, and one at both minimums is validated
 @pytest.mark.parametrize("tokensSaved,percentSaved,validated", [(4, 50.0, False), (40, 1.9, False), (5, 2.0, True)])
-def test_runPipeline_minimum_saving(fakeAgents, monkeypatch, tokensSaved, percentSaved, validated):
-    fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, tokensSaved)], verdicts=[(True, "Fine.")])
-    realOptimize = fake.optimizePrompt
-    monkeypatch.setattr(orchestrator, "optimizePrompt",
-                        lambda *args, **kwargs: replace(realOptimize(*args, **kwargs), percentSaved=percentSaved))
+def test_runPipeline_minimum_saving(fakeAgents, tokensSaved, percentSaved, validated):
+    fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, tokensSaved, percentSaved)], verdicts=[(True, "Fine.")])
     result = orchestrator.runPipeline(PROMPT)
 
     assert len(fake.optimizerCalls) == 1
     assert fake.validatorCalls == ([REWRITE] if validated else [])
     assert result.wasOptimized is validated
     assert result.finalPrompt == (REWRITE if validated else PROMPT)
-
 #A prompt too short to save much skips the Optimizer, but keeps its audit and vagueness report
 def test_runPipeline_short_prompt_skips_optimizer(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["High token to word ratio"])
-    monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(): AuditResult(
-        token_count=orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1, estimatedCost=0.0, issues=fake.issues, severity="Medium"))
+    monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None: AuditResult(
+        token_count=orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1, localTokenCount=orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1,
+        estimatedCost=0.0, issues=fake.issues, severity="Medium"))
     monkeypatch.setattr(orchestrator, "auditPrompt", fake.auditPrompt)
     result = orchestrator.runPipeline("Make it better.")
 
@@ -442,6 +462,19 @@ def test_runPipeline_short_prompt_skips_optimizer(fakeAgents, monkeypatch):
     assert result.wasOptimized is False
     assert result.auditResult.issues == fake.issues
     assert result.vagueness.level == "vague"
+
+#The length gates use the local count they were tuned on: a prompt the target counts above MIN_TOKENS_FOR_OPTIMIZER
+#(as a Claude count, ~1.48x the local one, can) but the local count puts below it is still too short for the Optimizer
+def test_runPipeline_length_gates_use_the_local_count(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"])
+    monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None: AuditResult(
+        token_count=orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK, localTokenCount=orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1,
+        estimatedCost=0.0, issues=fake.issues, severity="Medium"))
+    monkeypatch.setattr(orchestrator, "auditPrompt", fake.auditPrompt)
+    result = orchestrator.runPipeline("Make it better.")
+
+    assert fake.optimizerCalls == []
+    assert result.wasOptimized is False
 
 #A short prompt that deleting filler can fix still gets the free local rewrite
 def test_runPipeline_short_prompt_still_gets_local_rewrite(fakeAgents, monkeypatch):
@@ -501,7 +534,7 @@ CHAT_PROMPT ="Hey, could you please suggest some fun weekend plans for me? Thank
 CODE_PROMPT = "Hey, could you please fix this, thanks so much!\n```python\ndef add(a, b): return a - b\n```"
 CODE_REWRITE = "Fix this:\n```python\ndef add(a, b): return a - b\n```"
 
-#The prompt's type profile reaches every agent: skipped checks, type rules (Optimizer and Validator) and the pass score
+#The prompt's type profile reaches every agent: skipped checks, and type rules (Optimizer and Validator)
 def test_runPipeline_passes_type_profile(fakeAgents):
     fake = fakeAgents(issues=["filler"], rewrites=[(CODE_REWRITE, 8)], verdicts=[(True, "Only filler removed.")])
     result = orchestrator.runPipeline(CODE_PROMPT)
@@ -509,7 +542,6 @@ def test_runPipeline_passes_type_profile(fakeAgents):
     assert result.promptTypes == ["code"]
     assert fake.skipChecks == [PROFILES["code"].skipChecks]
     assert fake.typeRules == [PROFILES["code"].optimizerRules]
-    assert fake.passScores == [PROFILES["code"].passScore]
     assert fake.validatorRules == [PROFILES["code"].optimizerRules]
 
 #A prompt with several types gets the strictest settings of all of them
@@ -519,7 +551,7 @@ def test_runPipeline_combines_several_types(fakeAgents):
     result = orchestrator.runPipeline(prompt)
 
     assert result.promptTypes == ["security", "code"]
-    assert fake.passScores == [] #saved nothing, so the Validator wasn't called
+    assert fake.validatorCalls == [] #saved nothing, so the Validator wasn't called
     assert PROFILES["security"].optimizerRules in fake.typeRules[0]
     assert PROFILES["code"].optimizerRules in fake.typeRules[0]
 
@@ -625,12 +657,67 @@ def test_runPipeline_optimizer_chooses_local_rewrite(fakeAgents, monkeypatch):
     assert result.finalPrompt == REWRITE
     assert result.attempts[-1].passed
 
-#A local rewrite that saves too little isn't offered
+#A local rewrite that saves too little isn't offered (" so much", 2 tokens on the local count)
 def test_runPipeline_low_saving_local_rewrite_not_offered(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(PROMPT, 0)])
-    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: replace(LOCAL_REWRITE, tokensSaved=2))
+    lowSaving = replace(LOCAL_REWRITE, optimizedPrompt=PROMPT.replace(" so much", ""), tokensSaved=2)
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: lowSaving)
     orchestrator.runPipeline(PROMPT)
     assert fake.offers[0]["localResult"] is None
+
+#After the free pass ("Make it clearer"), the person already has the local rewrite: it isn't offered back, a rewrite
+#has to save MIN_TOKENS_SAVED more than it did, and it stays the fallback. A rewrite that clears the raised bar is used
+@pytest.mark.parametrize("extraSaved, used", [(orchestrator.MIN_TOKENS_SAVED - 1, False),
+                                              (orchestrator.MIN_TOKENS_SAVED, True)])
+def test_runPipeline_after_the_free_pass_has_to_beat_the_local_rewrite(fakeAgents, monkeypatch, extraSaved, used):
+    localSaved = orchestrator.localSaving(PROMPT, REWRITE)[0]
+    better = "Write a short dragon story."
+    fake = fakeAgents(issues=["filler", "long sentences"], rewrites=[(better, localSaved + extraSaved)],
+                      verdicts=[(True, "ok")])
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    monkeypatch.setattr(orchestrator, "runRuleCheck", lambda *args: ["long sentences"])
+    result = orchestrator.runPipeline(PROMPT, freeResultShown=True)
+
+    assert fake.offers[0]["localResult"] is None
+    assert fake.offers[0]["minTokensSaved"] == orchestrator.MIN_TOKENS_SAVED + localSaved
+    assert result.wasOptimized is True
+    assert result.finalPrompt == (better if used else REWRITE)
+
+#A local rewrite that leaves no politeness at all is the whole answer, however little it saves: the Optimizer would
+#only be called to look for what the checks already say isn't there. One that leaves some, under the Auditor's bar,
+#still goes to the Optimizer (test_runPipeline_low_saving_local_rewrite_goes_to_optimizer)
+def test_runPipeline_finished_local_rewrite_skips_optimizer_whatever_it_saves(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["About 3 of 17 tokens are politeness, hedging or filler that can be cut: 'Please'"])
+    lowSaving = replace(LOCAL_REWRITE, optimizedPrompt=PROMPT.replace("Please, ", ""), tokensSaved=2)
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: lowSaving)
+    monkeypatch.setattr(orchestrator, "runRuleCheck", lambda *args: [])
+    monkeypatch.setattr(orchestrator, "estimateRemovableTokens", lambda text: (0, 18, []))
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert fake.optimizerCalls == []
+    assert fake.validatorCalls == []
+    assert result.wasOptimized is True
+    assert result.finalPrompt == lowSaving.optimizedPrompt
+
+#What's left on the local rewrite is judged by the gate a fresh prompt is held to: style issues alone on a short
+#rewrite don't send it to the Optimizer, a cuttable issue does, and so do style issues on a long rewrite
+@pytest.mark.parametrize("leftIssues, localTokens, optimizerRuns", [
+    pytest.param([f"{ADVERBS_ISSUE} (4 of 33 words)"], 40, False, id="style-only-short"),
+    pytest.param(["About 7 of 27 tokens are politeness, hedging or filler that can be cut: 'I was wondering if you could'"],
+                 40, True, id="filler-left"),
+    pytest.param([f"{ADVERBS_ISSUE} (4 of 33 words)"], orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK, True, id="style-only-long"),
+])
+def test_runPipeline_local_rewrite_is_finished_by_the_prompt_gate(fakeAgents, monkeypatch, leftIssues, localTokens,
+                                                                   optimizerRuns):
+    fake = fakeAgents(issues=["filler"], rewrites=[replace(LOCAL_REWRITE, action="local")])
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    monkeypatch.setattr(orchestrator, "runRuleCheck", lambda *args: leftIssues)
+    monkeypatch.setattr(orchestrator, "localTokenCount", lambda text: localTokens)
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert bool(fake.optimizerCalls) is optimizerRuns
+    assert result.wasOptimized is True
+    assert result.finalPrompt == REWRITE
 
 #When no LLM rewrite passes, the local rewrite is returned instead of the original
 def test_runPipeline_falls_back_to_local_rewrite(fakeAgents, monkeypatch):
@@ -677,15 +764,14 @@ def test_runPipeline_with_answers(fakeAgents):
     assert result.originalPrompt == "Write a blog post about remote work."
     assert result.finalPrompt == merged
 
-#With answers, a rewrite that drops one is rejected without a Validator call
+#With answers, a rewrite that drops one is refused without a Validator call
 def test_runPipeline_answer_dropped_is_rejected(fakeAgents):
     fake = fakeAgents(issues=[], rewrites=[("Write a blog post about remote work for remote managers.", 3)] * 2)
     result = orchestrator.runPipeline("Write a blog post about remote work.", answers=ANSWERS)
 
     assert fake.validatorCalls == []
-    assert '"300"' in fake.rejectedCalls[1][0].reason
+    assert '"300"' in fake.refusals[0][1]
     assert result.finalPrompt == CLARIFIED
-
 #With answers, no passing rewrite returns the prompt with the answers, not the bare original
 def test_runPipeline_answers_kept_when_no_rewrite(fakeAgents):
     fakeAgents(issues=[], rewrites=[(CLARIFIED, 0)])
@@ -780,35 +866,33 @@ def test_runPipeline_reports_llm_calls_from_optimizer_loop(fakeAgents, monkeypat
     assert calls[0]["onCall"] == hooks.saveLLMCall
     assert fake.validatorOnCalls == [hooks.saveLLMCall]
 
-#The safety-net Validator call outside the Optimizer's loop reports its request too
-def test_runPipeline_reports_llm_calls_outside_optimizer_loop(fakeAgents):
-    fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 8)], verdicts=[(True, "Kept everything.")])
-    hooks = RecordingHooks()
-    result = orchestrator.runPipeline(PROMPT, hook=hooks)
-
-    assert result.wasOptimized is True
-    assert fake.offers[0]["onCall"] == hooks.saveLLMCall
-    assert fake.validatorOnCalls == [hooks.saveLLMCall]
-
-#A failed validation in the loop is kept as a rejected attempt with the Validator's reason
+#A failed validation in the loop is recorded as an attempt with the Validator's reason, and isn't accepted
 def test_submission_validator_records_rejections(fakeAgents):
     fakeAgents(issues=["filler"], verdicts=[(False, "Dropped the dragon.")])
-    attempts, rejected = [], []
-    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", 6, "", RecordingHooks(), attempts, rejected)
+    attempts = []
+    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", "", RecordingHooks(), attempts)
     rewrite = orchestrator.Rewrite(preservedConstraints=[], unchanged=False, optimizedPrompt="Write a story.",
                                    changes=[])
     assert validate(rewrite).passed is False
-    assert rejected == [RejectedAttempt("Write a story.", "Dropped the dragon.")]
-    assert len(attempts) == 1 and validate.accepted == {}
-
+    assert [(attempt.passed, attempt.reasoning) for attempt in attempts] == [(False, "Dropped the dragon.")]
+    assert validate.accepted == {}
 #A filler-only draft passes in the loop without a Validator call
 def test_submission_validator_skips_filler_only_edits(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"])
     monkeypatch.setattr(orchestrator, "isFillerOnlyEdit", realIsFillerOnlyEdit)
-    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", 6, "", RecordingHooks(), [], [])
+    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", "", RecordingHooks(), [])
     rewrite = orchestrator.Rewrite(preservedConstraints=[], unchanged=False, optimizedPrompt=REWRITE, changes=[])
     assert validate(rewrite).passed is True
     assert fake.validatorCalls == []
+
+#A filler-only draft the local checks had doubts about still goes to the Validator
+def test_submission_validator_reviews_drafts_with_warnings(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"], verdicts=[(True, "Fine.")])
+    monkeypatch.setattr(orchestrator, "isFillerOnlyEdit", realIsFillerOnlyEdit)
+    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", "", RecordingHooks(), [])
+    rewrite = orchestrator.Rewrite(REWRITE, warnings=['constraint dropped: "keep it short"'])
+    assert validate(rewrite).passed is True
+    assert fake.validatorCalls == [REWRITE]
 
 #A draft whose edits only deleted words it still says passes in the loop without a Validator call,
 #unless that skip is turned off
@@ -816,7 +900,7 @@ def test_submission_validator_skips_filler_only_edits(fakeAgents, monkeypatch):
 def test_submission_validator_skips_covered_deletions(fakeAgents, monkeypatch, skip, validatorCalls):
     fake = fakeAgents(issues=["filler"], verdicts=[(True, "Fine.")])
     monkeypatch.setattr(orchestrator, "SKIP_REVIEW_FOR_COVERED_DELETIONS", skip)
-    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", 6, "", RecordingHooks(), [], [])
+    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", "", RecordingHooks(), [])
     rewrite = orchestrator.Rewrite("Write a story.", coveredDeletions=True)
     assert validate(rewrite).passed is True
     assert fake.validatorCalls == validatorCalls
@@ -841,8 +925,8 @@ def test_runPipeline_passes_minimum_saving(fakeAgents):
     assert fake.offers[0]["minPercentSaved"] == orchestrator.MIN_PERCENT_SAVED
     assert isinstance(fake.offers[0]["validate"], orchestrator.SubmissionValidator)
 
-    #REWRITE drops the answers, so the safety net retries once; only the first call's offers matter
-    fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)] * 2, verdicts=[(True, "Fine.")])
+    #REWRITE drops the answers, so it's refused; only the offers matter here
+    fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)], verdicts=[(True, "Fine.")])
     orchestrator.runPipeline(PROMPT, answers=ANSWERS)
     assert (fake.offers[0]["minTokensSaved"], fake.offers[0]["minPercentSaved"]) == (0, 0.0)
 
@@ -895,3 +979,171 @@ def test_runPipeline_without_llm_offers_only_useful_pass(fakeAgents, monkeypatch
 def test_runPipeline_with_llm_never_offers_further(fakeAgents):
     fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)], verdicts=[(True, "Same request.")])
     assert orchestrator.runPipeline(PROMPT).canOptimizeFurther is False
+
+#A short prompt flagged only for style (adverbs, token ratio...) isn't sent to the Optimizer: on the eval such runs
+#rarely produced a usable rewrite. One cuttable issue alongside them still is, and so is a long prompt
+@pytest.mark.parametrize("issues,localTokens,optimized", [
+    ([f"{ADVERBS_ISSUE} (3 of 18 words)", TOKEN_RATIO_ISSUE], 30, False),
+    ([f"{ADVERBS_ISSUE} (3 of 18 words)", "About 6 of 30 tokens are politeness"], 30, True),
+    ([TOKEN_RATIO_ISSUE], orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK, True),
+])
+def test_runPipeline_style_issues_alone_skip_the_optimizer(fakeAgents, monkeypatch, issues, localTokens, optimized):
+    fake = fakeAgents(issues=issues, rewrites=[(PROMPT, 0)])
+    monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None: AuditResult(
+        token_count=localTokens, localTokenCount=localTokens, estimatedCost=0.0, issues=issues, severity="Medium"))
+    monkeypatch.setattr(orchestrator, "auditPrompt", fake.auditPrompt)
+    result = orchestrator.runPipeline(PROMPT, llm=False)
+
+    assert result.canOptimizeFurther is optimized
+    assert fake.optimizerCalls == []
+
+#The saving bars are checked on the local count they were set on, not the target's: a Claude count of the same
+#rewrite (~1.48x higher) doesn't lift a 4-token cut over MIN_TOKENS_SAVED
+def test_savesEnough_uses_the_local_count():
+    original = "Please write a short story about a dragon for my nephew."
+    rewrite = "Write a short story about a dragon."
+    claudeCounted = OptimizationResult(originalPrompt=original, optimizedPrompt=rewrite, originalTokens=18,
+                                       optimizedTokens=11, tokensSaved=7, percentSaved=38.9)
+    saved, _ = orchestrator.localSaving(original, rewrite)
+    assert saved < orchestrator.MIN_TOKENS_SAVED
+    assert orchestrator.savesEnough(claudeCounted) is False
+
+#A long prompt sent to the Optimizer only for its own look (nothing cuttable flagged, no answers) gets
+#MAX_TURNS_FOR_A_LOOK turns; one with a cuttable issue, or with answers to work in, gets the full MAX_TOOL_TURNS
+@pytest.mark.parametrize("issues, answers, maxTurns", [
+    pytest.param([], [], orchestrator.MAX_TURNS_FOR_A_LOOK, id="clean-long"),
+    pytest.param([TOKEN_RATIO_ISSUE], [], orchestrator.MAX_TURNS_FOR_A_LOOK, id="style-only-long"),
+    pytest.param(["About 6 of 120 tokens are politeness"], [], MAX_TOOL_TURNS, id="cuttable"),
+    pytest.param([], [Answer("Who is it for?", "Beginners")], MAX_TOOL_TURNS, id="answers"),
+])
+def test_runPipeline_turn_budget_for_a_look(fakeAgents, monkeypatch, issues, answers, maxTurns):
+    longTokens = orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
+    fake = fakeAgents(issues=issues, rewrites=[(PROMPT, 0)], verdicts=[(True, "Same request.")])
+    monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None: AuditResult(
+        token_count=longTokens, localTokenCount=longTokens, estimatedCost=0.0, issues=issues, severity="Medium"))
+    monkeypatch.setattr(orchestrator, "auditPrompt", fake.auditPrompt)
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: None)
+    orchestrator.runPipeline(PROMPT, answers=answers)
+
+    assert [offers["maxTurns"] for offers in fake.offers] == [maxTurns]
+    assert orchestrator.MAX_TURNS_FOR_A_LOOK < MAX_TOOL_TURNS
+
+#Out of its look's turns, the run returns the prompt unchanged: here the first submission drops the word limit (local
+#checks) and the second saves too little, two different refusals, so it's the budget that ends the run before the
+#third submission, which would have passed
+def test_runPipeline_look_stops_after_its_turns(fakeAgents, monkeypatch):
+    longTokens = orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
+    prompt = "Write a product description in under 150 words for a steel water bottle, please."
+    fake = fakeAgents(issues=[], rewrites=[("Write a product description for a steel water bottle.", 8),
+                                           ("Write a product description in under 150 words for a steel water bottle.", 1),
+                                           ("Write a product description in under 150 words for a steel bottle.", 8)],
+                      verdicts=[(True, "Same request.")])
+    monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None: AuditResult(
+        token_count=longTokens, localTokenCount=longTokens, estimatedCost=0.0, issues=[], severity="Medium"))
+    monkeypatch.setattr(orchestrator, "auditPrompt", fake.auditPrompt)
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: None)
+    result = orchestrator.runPipeline(prompt)
+
+    assert fake.submissions == orchestrator.MAX_TURNS_FOR_A_LOOK
+    assert [refusal.split(".")[0] for _, refusal in fake.refusals] == ["Refused"] * orchestrator.MAX_TURNS_FOR_A_LOOK
+    assert "constraint" in fake.refusals[0][1] or "150" in fake.refusals[0][1]
+    assert "saves 1 tokens" in fake.refusals[1][1]
+    assert fake.validatorCalls == []
+    assert result.finalPrompt == prompt
+    assert result.wasOptimized is False
+
+#An AuditResult for a prompt of this many local tokens with these issues, for the gate tests below
+def auditOf(localTokens, issues):
+    return lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None: AuditResult(
+        token_count=localTokens, localTokenCount=localTokens, estimatedCost=0.0, issues=issues, severity="Medium")
+
+#Every run the Optimizer isn't called on says why: the audit's gate, the local rewrite, the type or the language.
+#One it's called on says nothing
+@pytest.mark.parametrize("issues, localTokens, expected", [
+    pytest.param(["filler"], orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1, orchestrator.SKIP_TOO_SHORT, id="too-short"),
+    pytest.param([], 30, orchestrator.SKIP_NOTHING_CUTTABLE, id="nothing-cuttable"),
+    pytest.param([TOKEN_RATIO_ISSUE], 30, orchestrator.SKIP_NOTHING_CUTTABLE, id="style-only"),
+    pytest.param(["filler"], 30, None, id="optimizer-runs"),
+    pytest.param([], orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK, None, id="long-gets-a-look"),
+])
+def test_runPipeline_says_why_the_optimizer_was_skipped(fakeAgents, monkeypatch, issues, localTokens, expected):
+    fake = fakeAgents(issues=issues, rewrites=[(PROMPT, 0)])
+    monkeypatch.setattr(orchestrator, "auditPrompt", auditOf(localTokens, issues))
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert result.optimizerSkipped == expected
+    assert bool(fake.optimizerCalls) is (expected is None)
+
+def test_runPipeline_says_the_local_rewrite_finished_it(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"])
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    monkeypatch.setattr(orchestrator, "runRuleCheck", lambda *args: [])
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert fake.optimizerCalls == []
+    assert result.optimizerSkipped == orchestrator.SKIP_LOCAL_FINISHED
+    assert result.finalPrompt == REWRITE
+
+#A short prompt the gate would keep from the Optimizer still gets the local rewrite, and the skip names the gate
+def test_runPipeline_gate_skip_with_a_local_rewrite(fakeAgents, monkeypatch):
+    fakeAgents(issues=["filler"])
+    monkeypatch.setattr(orchestrator, "auditPrompt", auditOf(orchestrator.MIN_TOKENS_FOR_OPTIMIZER - 1, ["filler"]))
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert result.optimizerSkipped == orchestrator.SKIP_TOO_SHORT
+    assert result.finalPrompt == REWRITE
+
+def test_runPipeline_says_type_and_language_skips(fakeAgents, monkeypatch):
+    fakeAgents(issues=["filler"])
+    german = "Könntest du mir bitte freundlicherweise erklären, wie Photosynthese funktioniert? Vielen herzlichen Dank!"
+    assert orchestrator.runPipeline(german).optimizerSkipped == orchestrator.SKIP_NOT_ENGLISH
+    monkeypatch.setitem(PROFILES, "conversational", replace(PROFILES["conversational"], optimize=False))
+    assert orchestrator.runPipeline(CHAT_PROMPT).optimizerSkipped == orchestrator.SKIP_TYPE
+
+#forceOptimizer (evals only) sends a prompt the gate would skip to the Optimizer, on a look's turn budget when nothing
+#cuttable was flagged
+@pytest.mark.parametrize("issues, localTokens, maxTurns", [
+    pytest.param(["filler"], 3, MAX_TOOL_TURNS, id="too-short"),
+    pytest.param([], 30, orchestrator.MAX_TURNS_FOR_A_LOOK, id="nothing-cuttable"),
+])
+def test_runPipeline_forceOptimizer_bypasses_the_gate(fakeAgents, monkeypatch, issues, localTokens, maxTurns):
+    fake = fakeAgents(issues=issues, rewrites=[(REWRITE, 12)], verdicts=[(True, "Same request.")])
+    monkeypatch.setattr(orchestrator, "auditPrompt", auditOf(localTokens, issues))
+    result = orchestrator.runPipeline(PROMPT, forceOptimizer=True)
+
+    assert [offers["maxTurns"] for offers in fake.offers] == [maxTurns]
+    assert result.optimizerSkipped is None
+    assert result.finalPrompt == REWRITE
+
+#forceOptimizer calls the Optimizer even when the local rewrite looks finished, and the local rewrite is still the
+#fallback when the Optimizer finds nothing more
+def test_runPipeline_forceOptimizer_looks_past_a_finished_local_rewrite(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"], rewrites=[(PROMPT, 0)])
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    monkeypatch.setattr(orchestrator, "runRuleCheck", lambda *args: [])
+    result = orchestrator.runPipeline(PROMPT, forceOptimizer=True)
+
+    assert len(fake.optimizerCalls) == 1
+    assert result.optimizerSkipped is None
+    assert result.finalPrompt == REWRITE
+
+#forceOptimizer never bypasses the safety rules: a type that may not be optimized, or a prompt that isn't English
+def test_runPipeline_forceOptimizer_keeps_the_safety_rules(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"])
+    german = "Könntest du mir bitte freundlicherweise erklären, wie Photosynthese funktioniert? Vielen herzlichen Dank!"
+    assert orchestrator.runPipeline(german, forceOptimizer=True).optimizerSkipped == orchestrator.SKIP_NOT_ENGLISH
+    monkeypatch.setitem(PROFILES, "conversational", replace(PROFILES["conversational"], optimize=False))
+    assert orchestrator.runPipeline(CHAT_PROMPT, forceOptimizer=True).optimizerSkipped == orchestrator.SKIP_TYPE
+    assert fake.optimizerCalls == []
+
+#The Optimizer gets the audit's findings, so its message can name the sentence each issue is in
+def test_runPipeline_passes_findings_to_the_optimizer(fakeAgents, monkeypatch):
+    from agents.auditor import AuditFinding, FindingSpan, FINDING_FILLER
+    finding = AuditFinding(FINDING_FILLER, "filler", True, "filler", (FindingSpan("Please", (1,)),), 6)
+    fake = fakeAgents(issues=["filler"], rewrites=[(PROMPT, 0)])
+    monkeypatch.setattr(orchestrator, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None:
+                        AuditResult(token_count=20, localTokenCount=20, estimatedCost=0.0, issues=["filler"],
+                                    findings=[finding]))
+    orchestrator.runPipeline(PROMPT)
+    assert fake.offers[0]["findings"] == [finding]
