@@ -104,6 +104,7 @@ def test_other_origins_rejected(client, fake_run, headers):
     pytest.param({"token": 123, **PROMPT}, id="token-not-a-string"),
     pytest.param({"token": make_token(), "prompt": "", "target": "chatgpt"}, id="empty-prompt"),
     pytest.param({"token": make_token()}, id="no-prompt"),
+    pytest.param({"token": make_token(), "prompt": "a" * 20001, "target": "chatgpt"}, id="prompt-too-long"),
     pytest.param(["not", "an", "object"], id="not-an-object"),
     pytest.param({"token": make_token(), **PROMPT, "optimizeFurther": True}, id="paid-pass-without-api-key"),
 ])

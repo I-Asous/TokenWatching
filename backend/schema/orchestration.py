@@ -34,8 +34,11 @@ class ClarifyingAnswer(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     answer: str = Field(max_length=2000)
 
+
+MAX_PROMPT_LENGTH = 20000
+
 class OrchestrationRequest(BaseModel):
-    prompt: str = Field(min_length=1)
+    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
     target: str
     # send the same prompt again with every answer so far to have them worked into the rewrite
     answers: list[ClarifyingAnswer] = Field(default_factory=list, max_length=10)

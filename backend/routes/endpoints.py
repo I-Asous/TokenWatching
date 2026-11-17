@@ -4,7 +4,6 @@ from auth import current_user
 
 from routes.optimized_prompts import router as optimized_prompts_router
 from routes.prompts import router as prompts_router
-from routes.guest_prompts import router as guest_prompts_router
 # from routes.users import router as users_router
 from routes.prompt_w_optimized import router as prompt_w_optimized_router
 from routes.orchestrator import router as ochestrator_router, ws_router as orchestrator_ws_router
@@ -26,5 +25,3 @@ router.include_router(audit_router, prefix="/audits", tags=["audits"])
 router.include_router(context_router, prefix="/contexts", tags=["contexts"])
 router.include_router(validation_router, prefix="/validations", tags=["validations"])
 
-# Guest prompt inserts are handled separately with the backend-only admin client.
-router.include_router(guest_prompts_router, prefix="/prompts", tags=["prompts"])
