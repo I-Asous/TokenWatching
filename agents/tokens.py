@@ -4,6 +4,8 @@ from functools import lru_cache
 import tiktoken
 from anthropic import Anthropic, APIError
 
+from agents import redaction
+
 #The count is only shown, never decided on, and the local estimate stands in when it fails, so a slow call isn't
 #waited for or retried while the person waits
 COUNT_TIMEOUT_SECONDS = 3.0
@@ -51,6 +53,8 @@ def localSaving(original: str, rewritten: str) -> tuple[int, float]:
 * 3. ChatGPT text is encoded locally with the o200k_base tokenizer.
 * 4. Claude text is counted by Anthropic's count_tokens endpoint; if that
 *    call fails, or there's no ANTHROPIC_API_KEY to make it with, estimateTokens is used instead.
+*    Private values (agents/redaction.py) are masked before the text is sent; the count is then adjusted for the
+*    placeholders with local estimates, so it isn't exact.
 * 5. Exact Claude counts are cached, so counting the same prompt twice (Auditor then
 *    Optimizer) costs only one API call. A failed call isn't, so the next count tries again.
 * 6. Use this for counts the user sees. Decisions use localTokenCount / localSaving.
@@ -67,7 +71,11 @@ def countTokensWithSource(text: str, target: str = DEFAULT_TARGET) -> tuple[int,
         #Without a key the SDK raises TypeError (not an APIError) before sending anything
         if not getattr(client, "api_key", None):
             return estimateTokens(text, target), False
+        masked = redaction.maskText(text)
         try:
+            if masked != text:
+                adjustment = estimateTokens(text, target) - estimateTokens(masked, target)
+                return max(countClaudeTokens(masked) + adjustment, 1), False
             return countClaudeTokens(text), True
         except APIError as error:
             logger.warning("Claude token count failed, using the local estimate: %s", error)

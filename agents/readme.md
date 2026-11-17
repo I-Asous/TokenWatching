@@ -548,6 +548,72 @@ Current result: `63 passed, 2 deselected` across all five offline test files (au
 
 ---
 
+## Private data redaction (`redaction.py`)
+
+### Status: Working and tested offline, and checked once against the real API (11/16/2026): the Optimizer kept every placeholder and neither call's request or reply held a raw value. Not yet run over the full eval set
+
+### What it does
+
+Before a prompt leaves this machine, its secrets and personal data are replaced with placeholders, and the replies
+get the real values back. Claude never sees them; every local step works on the real text.
+
+```
+"...email billing@northwind.com ... the API key is sk-proj-Xq81... call 1-800-799-7233"
+        │ mask (local)
+        ▼
+"...email [EMAIL_1] ... the API key is [API_KEY_1] ... call [PHONE_1]"  ──► Optimizer / Validator / count_tokens
+        │ restore (local), in the reply's text and tool calls
+        ▼
+edits applied to the real text → lock check: every value still there → result with the real values
+```
+
+| Found | How | Placeholder |
+|---|---|---|
+| Private key blocks; Anthropic, OpenAI, AWS, GitHub, Slack, Stripe, Google keys; JWTs; bearer tokens | regex (`SECRET_PATTERNS`) | `[PRIVATE_KEY_n]`, `[API_KEY_n]`, `[TOKEN_n]` |
+| The password in `scheme://user:PASSWORD@host`; a credential-looking value after `password` / `api_key` / `secret` / `token` = or : | regex (8+ characters with a letter and a digit, so "password: required" isn't one) | `[PASSWORD_n]` |
+| Emails | regex | `[EMAIL_n]` |
+| Phone numbers, card numbers, IBANs, IP addresses, US SSNs | Microsoft Presidio on `en_core_web_sm` (`REDACT_ENTITIES`) | `[PHONE_n]`, `[CARD_n]`, ... |
+| Names | Presidio `PERSON`, **opt-in** | `[NAME_n]` |
+
+Where it applies:
+- **Every Claude request in a run.** `runPipeline` opens a session over the prompt and the person's answers;
+  `llm_calls.createMessage` sends the masked request and restores the reply. The Optimizer's edits name
+  placeholders ("replace '...email to [EMAIL_1]'") and are restored before they're applied, so they match the real
+  sentence. A note in the system prompt tells the model to keep every placeholder as written.
+- **Claude token counts.** `count_tokens` gets the masked text; the count is adjusted for the placeholders locally
+  and marked as an estimate (`exact: false` in the MCP server).
+- **The lock check.** A rewrite that drops or changes a private value, or leaves a placeholder in, is refused, so a
+  value can't be lost on the way through the model.
+
+### Design decisions
+
+- **Names are off by default, measured.** On the 1,000 eval prompts, Presidio's `PERSON` on the small spaCy model
+  flagged 129 spans, many not names: "Format", "Convert", "Django", "Kafka", "Java", "int(number". Masking "Convert"
+  changes the request. Emails, phone numbers and IP addresses: 9 spans, all real. No secret pattern fired on any eval
+  prompt. Presidio adds 2.5 ms per prompt at p50 (5.8 ms p95) and loads in 0.2 s.
+- **Emails by regex, not Presidio.** Presidio's email recognizer missed an email in a URL path, ran another into the
+  path before it, and validates domains with `tldextract`, which downloads the public suffix list on first use.
+- **Phone numbers at score 0.4.** That's a number the `phonenumbers` library validated with no "phone" or "tel" near
+  it; at 0.5 "call 1-800-799-7233" was missed. Nothing else on the eval set scores under 0.6.
+- **Mask at the one place requests are sent**, not in each agent. Every agent request goes through `createMessage`,
+  so a new agent is covered without thinking about it, and traces record what was actually sent (the masked text).
+- **Deterministic masking keeps the cache.** The same value always gets the same placeholder in a run, and the
+  Optimizer's history is re-masked the same way every turn, so its cached conversation is sent byte for byte the
+  same. The note goes after the cached system prompt, so that cache holds too. Thinking blocks are signed by the
+  API, so they're never changed (they already hold placeholders).
+- **Nothing detected until a request is made**, so the free pass costs nothing extra. A prompt with nothing private
+  is sent exactly as before.
+- **A placeholder the prompt already uses** (a template's own `[EMAIL_1]`) is skipped when numbering.
+
+### Known gaps
+
+- Names, addresses and customer IDs aren't masked by default (see above). A larger spaCy model would make `PERSON`
+  usable; it's a 500 MB+ download.
+- Eval-only calls outside `runPipeline` (the Opus judge, `--answers`) aren't redacted; they run on the eval set.
+- The prompt is still saved to Supabase as written, and local / LangSmith traces of `runPipeline` record it (dev only).
+
+---
+
 ## Tracing: local, OpenTelemetry or LangSmith (`tracing.py`, `local_tracing.py`, `otel_tracing.py`)
 
 ### Status: OpenTelemetry backend with the GenAI semantic conventions added, safe for production with content capture off (11/16/2026). Local SQLite tracing and the `scripts/traces.py` viewer added (11/15/2026). LangSmith tracing wired up for dev and eval runs (11/10/2026). Neither is used in production
