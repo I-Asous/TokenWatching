@@ -23,3 +23,6 @@ dist/
 
 # Local trace store (agents/local_tracing.py), holds prompts in plain text
 evals/traces.sqlite*
+
+# The Overseer's verdict cache (scripts/oversee.py), holds prompts in plain text
+evals/validator_cache.sqlite*

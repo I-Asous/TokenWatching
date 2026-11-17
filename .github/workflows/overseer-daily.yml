@@ -1,0 +1,128 @@
+name: Overseer (daily)
+
+# Once a day, the Overseer (scripts/oversee.py) teaches the Validator from its mistakes on labeled pairs, then opens
+# a PR with the new lessons and merges it on its own when every guard passes. Nobody needs to look at it.
+#
+# Spends at most --budget-usd a day (default $0.10) from the ANTHROPIC_API_KEY repository secret. The Validator
+# verdict cache is kept between runs, so a day with nothing new to judge costs close to nothing.
+#
+# One-time setup: Settings > Actions > General > Workflow permissions > "Allow GitHub Actions to create and approve
+# pull requests". Without it, the run still learns and reports, but can't open the PR.
+#
+# A PR opened with the workflow's token doesn't trigger CI, so this job runs the same lint and tests itself before
+# merging. A guard that fails leaves the PR open, unmerged, with the reason in its description.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      budget_usd:
+        description: Most dollars to spend on Validator calls
+        default: "0.10"
+      max_calls:
+        description: Most live Validator calls
+        default: "500"
+      generate:
+        description: New labeled pairs to make first (each is judged once, about $0.0002)
+        default: "14"
+      auto_merge:
+        description: Merge the PR when every guard passes
+        type: boolean
+        default: true
+
+concurrency:
+  group: overseer-daily
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  oversee:
+    name: Teach the Validator
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BUDGET_USD: ${{ inputs.budget_usd || '0.10' }}
+      MAX_CALLS: ${{ inputs.max_calls || '500' }}
+      GENERATE: ${{ inputs.generate || '14' }}
+      AUTO_MERGE: ${{ github.event_name == 'schedule' || inputs.auto_merge }}
+      LANGSMITH_TRACING: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install dependencies
+        run: |
+          pip install -r requirements-dev.txt
+          python -m spacy download en_core_web_sm
+          python -m nltk.downloader cmudict
+      - name: Check API key
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::ANTHROPIC_API_KEY secret is not set"
+            exit 1
+          fi
+
+      - name: Restore the verdict cache
+        uses: actions/cache/restore@v4
+        with:
+          path: evals/validator_cache.sqlite
+          key: overseer-verdicts-${{ github.run_id }}
+          restore-keys: overseer-verdicts-
+
+      - name: Run the Overseer
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          stamp=$(date -u +%Y-%m-%dT%H%M%S)
+          echo "SUMMARY=evals/results/oversee-$stamp.summary.json" >> "$GITHUB_ENV"
+          python scripts/oversee.py \
+            --generate "$GENERATE" --confirm --audit --max-active 8 \
+            --max-calls "$MAX_CALLS" --budget-usd "$BUDGET_USD" \
+            --summary "evals/results/oversee-$stamp.summary.json" --markdown overseer-report.md
+          cat overseer-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the verdict cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: evals/validator_cache.sqlite
+          key: overseer-verdicts-${{ github.run_id }}
+
+      - name: Lint and test the changes
+        run: |
+          pylint --rcfile=pylintrc.toml $(git ls-files '*.py')
+          pytest -q
+
+      - name: Open the PR, and merge it if every guard passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- config/lessons.jsonl && \
+             [ -z "$(git status --porcelain -- evals/results/overseer-pairs.jsonl)" ]; then
+            echo "No lesson or pair changed today: nothing to merge."
+            exit 0
+          fi
+          branch="overseer/daily-$(date -u +%Y-%m-%d-%H%M)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add config/lessons.jsonl evals/results/overseer-pairs.jsonl "$SUMMARY"
+          git commit -m "Overseer: daily lessons update $(date -u +%Y-%m-%d)"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "Overseer: daily lessons update $(date -u +%Y-%m-%d)" --body-file overseer-report.md
+
+          ok=$(python -c "import json, sys; print(json.load(open(sys.argv[1]))['autoMergeOk'])" "$SUMMARY")
+          if [ "$ok" = "True" ] && [ "$AUTO_MERGE" = "true" ]; then
+            gh pr merge "$branch" --squash --delete-branch
+          else
+            echo "::warning::Not merged automatically: guards failed or auto-merge is off. See the PR."
+          fi
