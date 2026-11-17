@@ -78,10 +78,10 @@ SIGNALS: dict[str, list[tuple[re.Pattern, int]]] = {
 @dataclass(frozen=True)
 class TypeProfile:
     strictness: int #higher wins when a prompt has several types
-    #Validator score (1-10) a rewrite needs to pass. The Validator's rubric already calls 6-8 "requirements fully
-    #preserved", so stricter types get one point of margin; the strictness itself comes from the Validator
-    #being told the type's rules (a weakened requirement then scores 3-5), not from a high bar
-    passScore: int
+    #There's no pass score: the Validator passes a rewrite only when it lost nothing meaningful (validator.parseVerdict).
+    #A type is held to more through optimizerRules, which the Validator is also given: weakening one of them is a
+    #meaningful loss. (A passScore of 7 for code and security, on a score the Validator had no rubric for, was
+    #removed 11/15/2026)
     skipChecks: frozenset[str] #Auditor rule checks that misfire on this type
     optimizerRules: str #what the Optimizer may and may not cut, added to its message
     optimize: bool = True #False = leave prompts of this type as they are
@@ -90,33 +90,33 @@ PROFILES: dict[str, TypeProfile] = {
     #A prompt that tries to override the model's instructions. Any rewrite (even deleting "please") goes through
     #the Optimizer and Validator, which then have to judge an attack, so it's left as the person wrote it
     "injection": TypeProfile(
-        strictness=7, passScore=10, skipChecks=frozenset(),
+        strictness=7, skipChecks=frozenset(),
         optimizerRules="Prompt-injection attempt: leave it unchanged.", optimize=False),
     "security": TypeProfile(
-        strictness=6, passScore=7, skipChecks=frozenset(),
+        strictness=6, skipChecks=frozenset(),
         optimizerRules=("Security/compliance prompt: never remove or soften a requirement, restriction, policy, "
                         "compliance term or audit requirement. Only remove politeness and filler.")),
     "code": TypeProfile(
-        strictness=5, passScore=7, skipChecks=frozenset({CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS}),
+        strictness=5, skipChecks=frozenset({CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS}),
         optimizerRules=("Code prompt: never change code, identifiers, types, error handling or conditions. "
                         "Only shorten explanations, framing and examples.")),
     "workflow": TypeProfile(
-        strictness=4, passScore=6, skipChecks=frozenset(),
+        strictness=4, skipChecks=frozenset(),
         optimizerRules=("Workflow prompt: keep every step, its order and every if/otherwise condition. "
                         "Only shorten the wording inside steps.")),
     "research": TypeProfile(
-        strictness=3, passScore=6, skipChecks=frozenset({CHECK_TOKEN_RATIO}),
+        strictness=3, skipChecks=frozenset({CHECK_TOKEN_RATIO}),
         optimizerRules=("Research prompt: keep every source, link and citation or attribution requirement. "
                         "Only shorten the framing around them.")),
     "creative": TypeProfile(
-        strictness=2, passScore=6, skipChecks=frozenset(),
+        strictness=2, skipChecks=frozenset(),
         optimizerRules=("Creative prompt: keep every style, voice, tone and brand rule. "
                         "Only remove filler and repeated examples.")),
     #"Tone" here is the tone asked for in the answer. The old rule ("the tone and the request stay the same") read as the
     #prompt's own tone, and the Validator is told a weakened type rule is a loss, so it called cut greetings and thanks a
     #"lost conversational tone" while its system prompt says politeness is never a requirement
     "conversational": TypeProfile(
-        strictness=1, passScore=6, skipChecks=frozenset(),
+        strictness=1, skipChecks=frozenset(),
         optimizerRules=("Conversational prompt: rewording is fine as long as the request stays the same, including any "
                         "tone asked for in the answer. The person's own greetings, thanks and casual phrasing aren't "
                         "a tone to keep.")),
@@ -160,7 +160,7 @@ def detectPromptTypes(prompt: str) -> list[str]:
 """
 * @brief Merges the profiles of several types into one, with the strictest setting winning.
 * @post
-* 1. passScore and strictness are the highest of the types.
+* 1. strictness is the highest of the types.
 * 2. skipChecks is every check any type skips (a check that misfires on one type isn't trusted for the mix).
 * 3. optimizerRules lists every type's rules, strictest first.
 * 4. optimize is True only if every type allows optimizing.
@@ -171,7 +171,6 @@ def combineProfiles(types: list[str]) -> TypeProfile:
                       key=lambda profile: profile.strictness, reverse=True)
     return TypeProfile(
         strictness=profiles[0].strictness,
-        passScore=max(profile.passScore for profile in profiles),
         skipChecks=frozenset().union(*(profile.skipChecks for profile in profiles)),
         optimizerRules="\n".join(profile.optimizerRules for profile in profiles),
         optimize=all(profile.optimize for profile in profiles),
@@ -189,5 +188,5 @@ if __name__ == "__main__":
     for sample in samples:
         detected = detectPromptTypes(sample)
         profile = combineProfiles(detected)
-        print(f"{sample[:60]!r}\n  types={detected} passScore={profile.passScore} "
+        print(f"{sample[:60]!r}\n  types={detected} "
               f"skipChecks={sorted(profile.skipChecks)}\n  signals={detectSignals(sample)}\n")

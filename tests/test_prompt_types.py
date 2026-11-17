@@ -72,10 +72,9 @@ def test_curly_apostrophes():
     curly = detectSignals("Don’t forget to cite sources.")
     assert curly == detectSignals("Don't forget to cite sources.")
 
-#Combining takes the highest pass score, every skipped check, every rule, strictest first
+#Combining takes the highest strictness, every skipped check, every rule, strictest first
 def test_combineProfiles_strictest_wins():
     combined = combineProfiles(["creative", "code", "research"])
-    assert combined.passScore == PROFILES["code"].passScore == 7
     assert combined.strictness == PROFILES["code"].strictness
     assert {CHECK_READABILITY, CHECK_TOKEN_RATIO} <= combined.skipChecks
     rules = combined.optimizerRules.splitlines()
@@ -85,7 +84,7 @@ def test_combineProfiles_strictest_wins():
 #Optimizing is allowed only if every type allows it
 def test_combineProfiles_optimize_needs_every_type(monkeypatch):
     monkeypatch.setitem(PROFILES, "security", PROFILES["security"].__class__(
-        strictness=6, passScore=8, skipChecks=frozenset(), optimizerRules="x", optimize=False))
+        strictness=6, skipChecks=frozenset(), optimizerRules="x", optimize=False))
     assert combineProfiles(["security", "creative"]).optimize is False
     assert combineProfiles(["creative"]).optimize is True
 

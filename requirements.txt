@@ -10,3 +10,7 @@ supabase==2.31.0
 email-validator
 pyjwt[crypto]
 preshed<3.0.14
+mcp>=2.3,<3
+opentelemetry-sdk>=1.44,<2
+opentelemetry-exporter-otlp-proto-http>=1.44,<2
+presidio-analyzer>=2.2.360,<3

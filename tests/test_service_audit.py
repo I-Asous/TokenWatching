@@ -19,7 +19,7 @@ def record_saves(monkeypatch):
 # Each issue is saved with the id of the audit it belongs to
 def test_audit_issues_are_saved_with_their_audit(monkeypatch):
     issues = record_saves(monkeypatch)
-    audit = AuditResult(token_count=10, estimatedCost=0.01, issues=["filler", "vague"])
+    audit = AuditResult(token_count=10, localTokenCount=10, estimatedCost=0.01, issues=["filler", "vague"])
     assert service.save_audit(None, "user_me", 7, audit) == {"audit_id": 5}
     assert [(row.audit_id, row.issue_type, row.user_id) for row in issues] == [
         (5, "filler", "user_me"), (5, "vague", "user_me")]
@@ -28,5 +28,5 @@ def test_audit_issues_are_saved_with_their_audit(monkeypatch):
 # An audit with no issues saves no issue rows
 def test_audit_without_issues_saves_no_issues(monkeypatch):
     issues = record_saves(monkeypatch)
-    service.save_audit(None, "user_me", 7, AuditResult(token_count=10, estimatedCost=0.01))
+    service.save_audit(None, "user_me", 7, AuditResult(token_count=10, localTokenCount=10, estimatedCost=0.01))
     assert not issues

@@ -28,3 +28,18 @@ class OrchestrationHooks:
     # USE WHEN THE ORCHESTRATOR IS DONE AND REACHED A CONCLUSION
     # this is in quotes bc of type checking t_t
     def finishJob(self, result: "OrchestrationResult"): pass
+
+# keeps every API request the agents make, so a run's token use and cost can be reported
+# (scripts/run_pipeline.py, the MCP server's clarify_prompt)
+class CallCollector(OrchestrationHooks):
+    def __init__(self):
+        self.calls: list[LLMCall] = []
+
+    def saveLLMCall(self, call: LLMCall):
+        self.calls.append(call)
+
+    # USD for every call, failed ones included (they have no cost); None when a call's model has no price
+    def totalCost(self) -> float | None:
+        if any(call.cost is None and call.succeeded for call in self.calls):
+            return None
+        return sum(call.cost or 0 for call in self.calls)

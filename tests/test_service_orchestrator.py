@@ -78,6 +78,77 @@ def test_failed_or_optimizer_calls_are_not_linked(run):
     assert saved[2][1].error_message == "timeout" and saved[2][1].succeeded is False
     assert saved[3][1].llm_call_id is None
 
+
+def failing(*args, **kwargs):
+    raise RuntimeError("Database error: connection reset")
+
+#A save that fails is counted and logged, never raised, and nothing saved after it links to a row that isn't there
+def test_failed_saves_dont_fail_the_run_or_mislink(run, monkeypatch):
+    runner, saved = run
+    runner.saveOptimization(optimization())
+    monkeypatch.setattr(service, "create_llm_call", failing)
+    runner.saveLLMCall(VALIDATOR_CALL)
+    runner.saveValidation(validation(passed=False))
+    monkeypatch.setattr(service, "create_optimized_prompt", failing)
+    runner.saveOptimization(optimization("Write a sea poem."))
+    runner.saveValidation(validation())
+
+    #the Validator call, the second draft, and the second verdict (a validation needs its draft's row)
+    assert runner.failed_saves == 3
+    validations = [row for table, row in saved if table == "validation"]
+    #the first verdict is saved without its Validator call; the second isn't pinned on the first draft
+    assert [(row.optimized_prompt_id, row.llm_call_id) for row in validations] == [(1, None)]
+    assert runner.final_optimized_prompt_id is None
+
+#The person hears about each stage before the database is written, and a failed status write doesn't stop the run.
+#A closed socket (on_stage raising) still stops it, so a cancelled run doesn't keep spending the person's key
+def test_updateStage_tells_the_person_first(run, monkeypatch):
+    runner, _saved = run
+    order = []
+    monkeypatch.setattr(service, "update_orchestration_status", lambda db, runId, status: order.append(f"db {status}"))
+    runner.on_stage = lambda status: order.append(f"sent {status}")
+    runner.updateStage("auditing")
+    assert order == ["sent auditing", "db auditing"]
+
+    monkeypatch.setattr(service, "update_orchestration_status", failing)
+    runner.updateStage("optimizing")
+    assert runner.failed_saves == 1 and runner.status == "optimizing"
+
+    def closed(status):
+        raise RuntimeError("websocket closed")
+    runner.on_stage = closed
+    with pytest.raises(RuntimeError):
+        runner.updateStage("validating")
+
+#With the database failing on every write after the run's row, the pipeline's result still comes back
+def test_execute_returns_the_result_when_history_writes_fail(run, monkeypatch):
+    runner, _saved = run
+    monkeypatch.setattr(service, "create_prompt", lambda db, row: [{"prompt_id": 1}])
+    monkeypatch.setattr(service, "create_orchestration", lambda db, row: [{"run_id": 7}])
+    for name in ("update_orchestration_status", "save_audit", "create_llm_call", "create_optimized_prompt",
+                 "create_validation", "update_orchestration"):
+        monkeypatch.setattr(service, name, failing)
+    def pipeline(prompt, target, hook, **kwargs):
+        hook.updateStage("optimizing")
+        hook.saveOptimization(optimization())
+        hook.saveLLMCall(VALIDATOR_CALL)
+        hook.saveValidation(validation())
+        hook.finishJob(service.OrchestrationResult(originalPrompt=prompt, finalPrompt="Write a poem.",
+                                                   wasOptimized=True, auditResult=None))
+        return "the result"
+    monkeypatch.setattr(service, "runPipeline", pipeline)
+    assert runner.execute() == "the result"
+    #the status, the draft, the Validator call, the verdict and the finished run
+    assert runner.failed_saves == 5
+
+#The pipeline is told each attached file's uploaded name, or the stored file's name when the extension sent none
+def test_attachmentNames(run):
+    runner, _ = run
+    runner.context = [ContextCreate(type="file", file_link="user_me/1.py", metadata={"name": " app.py "}),
+                      ContextCreate(type="file", file_link="user_me/2.txt"),
+                      ContextCreate(type="file", file_link="user_me/3.md", metadata={"name": 7})]
+    assert runner.attachmentNames() == ["app.py", "2.txt", "3.md"]
+
 #The user's key is in place while the pipeline runs and cleared afterwards, even when the run fails
 @pytest.mark.parametrize("fails", [False, True])
 def test_api_key_only_applies_during_the_run(run, monkeypatch, fails):

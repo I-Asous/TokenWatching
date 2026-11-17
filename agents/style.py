@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from agents.auditor import loadNlp, BREVITY_WORDS, THOROUGH_WORDS
 from agents.intent import looksEnglish, WANT_VERBS
 from agents.locks import CODE_BLOCK_RE
@@ -90,6 +90,9 @@ class StyleRequirement:
     negated: bool #True for "not casual": the rewrite has to keep the "not". For length, True means "not short"
     words: tuple[str, ...] #the prompt's own words for it, with their "not" ("short", "not long")
     sentences: int #how many sentences ask for it; more than one is a repeat the rewrite can say once
+    #The text of those sentences (as vagueness.proseOf reads the prompt), so the Auditor can say where a repeat is.
+    #Left out of equality, so a requirement compares by what it asks for
+    sentenceTexts: tuple[str, ...] = field(default=(), compare=False)
 
 #The first word of a list: "polished and businesslike" -> "polished", so every word of the list is judged by its place
 def firstConjunct(token):
@@ -234,7 +237,7 @@ def findStyle(prompt: str) -> list[StyleRequirement]:
     if not looksEnglish(doc):
         return []
 
-    found: dict[tuple[str, bool], tuple[str, list[str], set[int]]] = {}
+    found: dict[tuple[str, bool], tuple[str, list[str], dict[int, str]]] = {}
     for sentence in doc.sents:
         if not isAboutAnswer(sentence):
             continue
@@ -246,12 +249,12 @@ def findStyle(prompt: str) -> list[StyleRequirement]:
             negated = isNegated(token)
             key = (group, not asksFor(token, negated))
             word = f"{'no' if token.pos_ in ('NOUN', 'PROPN') else 'not'} {token.lower_}" if negated else token.lower_
-            _, words, sentences = found.setdefault(key, (family, [], set()))
+            _, words, sentences = found.setdefault(key, (family, [], {}))
             if word not in words:
                 words.append(word)
-            sentences.add(sentence.start)
+            sentences[sentence.start] = sentence.text.strip()
 
-    requirements = [StyleRequirement(family, group, negated, tuple(words), len(sentences))
+    requirements = [StyleRequirement(family, group, negated, tuple(words), len(sentences), tuple(sentences.values()))
                     for (group, negated), (family, words, sentences) in found.items()]
     return sorted(requirements, key=lambda requirement: FAMILY_ORDER.index(requirement.family))
 

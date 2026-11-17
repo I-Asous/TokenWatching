@@ -1,6 +1,7 @@
 import re
 import textwrap
 from dataclasses import dataclass
+from agents import redaction
 from agents.auditor import loadNlp
 
 #Words that turn a sentence into a rule the rewrite has to keep ("Always use parameterized queries")
@@ -302,6 +303,9 @@ def checkSteps(steps: list[str], rewrite: str) -> list[str]:
 * 4. Numbered steps must all survive, in order.
 * 5. Every number must still appear in the rewrite's prose (written as digits or as a word),
 *    and the rewrite may not add a number the original didn't have.
+*   5b. Every private value (agents/redaction.py: secrets, emails, phone numbers...) must still appear exactly, and no
+*       redaction placeholder ([EMAIL_1]) may be left in: the model sees placeholders, so one it dropped or mangled
+*       would lose the value.
 * 6. A list of readable reasons is returned, one per broken lock (empty if the rewrite keeps everything).
 *    The reasons are written so they can be passed straight back to the Optimizer as a RejectedAttempt.
 """
@@ -336,6 +340,12 @@ def findBrokenLocks(prompt: str, rewrite: str) -> list[str]:
 
     steps = [lock.text for lock in locks if lock.kind == "step"]
     reasons += checkSteps(steps, rewrite)
+
+    for value in redaction.privateValues(prompt):
+        if value not in rewrite:
+            reasons.append(f'private value dropped or changed (keep it exactly as written): "{value}"')
+    for placeholder in redaction.strayPlaceholders(prompt, rewrite):
+        reasons.append(f'placeholder left in the rewrite instead of its value: "{placeholder}"')
 
     #A number the person never gave is a guess ("a short story" -> "a 500-word story"), and guessing changes the request
     originalNumbers = {lock.text for lock in locks if lock.kind == "number"}

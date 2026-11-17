@@ -32,17 +32,17 @@ class FakeMessages:
 #Every test starts with empty caches --> counts from one test can't leak in nother
 @pytest.fixture(autouse=True)
 def clearCaches():
-    for cached in (tokens.countTokens, tokens.estimateTokens, tokens.claudeMessageOverhead):
+    for cached in (tokens.countClaudeTokens, tokens.estimateTokens, tokens.claudeMessageOverhead):
         cached.cache_clear()
     yield
-    for cached in (tokens.countTokens, tokens.estimateTokens, tokens.claudeMessageOverhead):
+    for cached in (tokens.countClaudeTokens, tokens.estimateTokens, tokens.claudeMessageOverhead):
         cached.cache_clear()
 
 
 @pytest.fixture
 def fakeClient(monkeypatch):
     def install(fail=False):
-        fake = SimpleNamespace(messages=FakeMessages(fail))
+        fake = SimpleNamespace(messages=FakeMessages(fail), api_key="fake-key")
         monkeypatch.setattr(tokens, "client", fake)
         return fake.messages
     return install
@@ -80,6 +80,22 @@ def test_countTokens_claude_falls_back_on_api_error(fakeClient):
     text = "Write a short story about a dragon."
     assert tokens.countTokens(text, tokens.CLAUDE) == tokens.estimateTokens(text, tokens.CLAUDE)
 
+#No ANTHROPIC_API_KEY: the SDK would raise TypeError (not an APIError), so the estimate is used without a call
+def test_countTokens_claude_without_key_uses_estimate(fakeClient):
+    messages = fakeClient()
+    tokens.client.api_key = None
+    text = "Write a short story about a dragon."
+    assert tokens.countTokensWithSource(text, tokens.CLAUDE) == (tokens.estimateTokens(text, tokens.CLAUDE), False)
+    assert messages.calls == []
+
+#countTokensWithSource says when a count is the local estimate instead of the target's own
+def test_countTokensWithSource_marks_estimates(fakeClient):
+    assert tokens.countTokensWithSource("Write a poem", tokens.CHATGPT)[1] is True
+    fakeClient()
+    assert tokens.countTokensWithSource("Write a short story", tokens.CLAUDE) == (4, True)
+    fakeClient(fail=True)
+    assert tokens.countTokensWithSource("Write a long story", tokens.CLAUDE)[1] is False
+
 #ChatGPT estimates are exact, the same o200k_base count as countTokens
 def test_estimateTokens_chatgpt_is_exact():
     text = "Write a short story about a dragon."
@@ -107,3 +123,23 @@ def test_estimateTokens_unknown_target():
 def test_countTokens_unknown_target():
     with pytest.raises(ValueError):
         tokens.countTokens("hi", "gemini")
+
+#A failed Claude count falls back to the estimate without caching it, so the next count tries the API again
+def test_countTokens_claude_failure_is_not_cached(fakeClient):
+    failing = fakeClient(fail=True)
+    assert tokens.countTokens("Write a short story", tokens.CLAUDE) == tokens.estimateTokens("Write a short story", tokens.CLAUDE)
+    working = fakeClient()
+    assert tokens.countTokens("Write a short story", tokens.CLAUDE) == 4
+    assert failing.calls and working.calls
+
+#The count is only displayed, so it gives up fast and isn't retried: the local estimate stands in
+def test_count_client_does_not_wait():
+    assert tokens.client.timeout == tokens.COUNT_TIMEOUT_SECONDS
+    assert tokens.client.max_retries == 0
+
+#localSaving: tokens cut on the local count, and the percent of the original
+def test_localSaving():
+    assert tokens.localSaving("", "") == (0, 0.0)
+    saved, percent = tokens.localSaving("Please write a poem.", "Write a poem.")
+    assert saved == tokens.localTokenCount("Please write a poem.") - tokens.localTokenCount("Write a poem.")
+    assert percent == round(saved / tokens.localTokenCount("Please write a poem.") * 100, 2)

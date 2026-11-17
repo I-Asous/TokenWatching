@@ -115,6 +115,9 @@ test("only an accepted optional rewrite can replace the previous result", () => 
   assert.equal(keepsPreviousResult({ ...result, wasOptimized: false }), true);
   assert.equal(keepsPreviousResult({ ...result, error: "Validator unavailable" }), true);
   assert.equal(keepsPreviousResult(result), false);
+  // the backend's fallback to the free cleanup the person already has isn't a new rewrite
+  assert.equal(keepsPreviousResult(result, result.finalPrompt), true);
+  assert.equal(keepsPreviousResult(result, "an earlier cleanup"), false);
 });
 
 test("Claude targets are preserved for cleanup and optional rewrites", async () => {

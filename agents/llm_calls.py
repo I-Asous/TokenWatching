@@ -9,6 +9,9 @@ from pathlib import Path
 import yaml
 from anthropic import APIError
 
+from agents import redaction
+from agents.tracing import llmSpan
+
 logger = logging.getLogger(__name__)
 
 PRICES_FILE = Path(__file__).resolve().parent.parent / "config" / "prices.yaml"
@@ -38,8 +41,8 @@ OnCall = Callable[[LLMCall], None]
 """
 * @brief Turns config/prices.yaml into a USD price per token for each usage field the API reports.
 * @post
-* 1. Cache reads are the input price less cache_read_discount, cache writes the input price times
-*    cache_write_multiplier (the agents use the 5-minute cache).
+* 1. Cache reads are the input price less cache_read_discount, 5-minute cache writes the input price times
+*    cache_write_multiplier, and 1-hour writes (the Optimizer's system prompt) times cache_write_1h_multiplier.
 * 2. The eval (scripts/eval_baseline.py) prices its runs with this too, so both agree on what a call cost.
 """
 def tokenPrices(config: dict) -> dict[str, dict[str, float]]:
@@ -52,8 +55,27 @@ def tokenPrices(config: dict) -> dict[str, dict[str, float]]:
             "output_tokens": price["output"] / 1_000_000,
             "cache_read_input_tokens": inputPrice * (1 - modifiers["cache_read_discount"]),
             "cache_creation_input_tokens": inputPrice * modifiers["cache_write_multiplier"],
+            "cache_creation_1h_input_tokens": inputPrice * modifiers["cache_write_1h_multiplier"],
         }
     return prices
+
+#The usage fields a call is priced by (tokenPrices). cache_creation_input_tokens is the 5-minute writes only here:
+#the API's total is split by TTL (usageCounts), since a 1-hour write costs more
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+              "cache_creation_1h_input_tokens")
+
+#A response's usage as USAGE_KEYS counts. The API reports cache writes as one total plus a per-TTL breakdown
+#(usage.cache_creation); without the breakdown every write counts as a 5-minute one
+def usageCounts(usage) -> dict[str, int]:
+    written = getattr(usage, "cache_creation_input_tokens", None) or 0
+    oneHour = min(getattr(getattr(usage, "cache_creation", None), "ephemeral_1h_input_tokens", None) or 0, written)
+    return {
+        "input_tokens": getattr(usage, "input_tokens", None) or 0,
+        "output_tokens": getattr(usage, "output_tokens", None) or 0,
+        "cache_read_input_tokens": getattr(usage, "cache_read_input_tokens", None) or 0,
+        "cache_creation_input_tokens": written - oneHour,
+        "cache_creation_1h_input_tokens": oneHour,
+    }
 
 #Read once per process. A missing or broken file leaves costs unset instead of failing the run
 @lru_cache(maxsize=1)
@@ -64,28 +86,39 @@ def loadPrices(path: Path = PRICES_FILE) -> dict[str, dict[str, float]]:
         logger.warning("Couldn't load prices from %s, LLM call costs won't be recorded: %s", path, error)
         return {}
 
+"""
+* @brief The USD price of one prompt token, for what a prompt costs to send when the person hasn't set their own rate.
+* @post
+* 1. It's the input price of config/prices.yaml's saved_token_model, which stands in for the model the person is
+*    prompting. The eval (scripts/eval_baseline.py) values a saved token at the same price, so a prompt's cost and
+*    the value of the tokens cut from it agree.
+* 2. Read once per process. A missing or broken file returns None (logged), and the caller decides what to show.
+"""
+@lru_cache(maxsize=1)
+def promptTokenPrice(path: Path = PRICES_FILE) -> float | None:
+    try:
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return config["models"][config["saved_token_model"]]["input"] / 1_000_000
+    except (OSError, yaml.YAMLError, KeyError, TypeError) as error:
+        logger.warning("Couldn't load the prompt token price from %s: %s", path, error)
+        return None
+
 def elapsedMs(started: float) -> int:
     return round((time.monotonic() - started) * 1000)
 
 #The record for a request that returned: its usage, priced, and whether the reply is usable
 def callFromResponse(agent: str, model: str, response, latencyMs: int) -> LLMCall:
-    usage = response.usage
-    counts = {
-        "input_tokens": usage.input_tokens or 0,
-        "output_tokens": usage.output_tokens or 0,
-        "cache_read_input_tokens": usage.cache_read_input_tokens or 0,
-        "cache_creation_input_tokens": usage.cache_creation_input_tokens or 0,
-    }
+    counts = usageCounts(response.usage)
+    written = counts["cache_creation_input_tokens"] + counts["cache_creation_1h_input_tokens"]
     price = loadPrices().get(model)
     succeeded = response.stop_reason not in UNUSABLE_STOP_REASONS
     return LLMCall(
         agent=agent,
         model=model,
-        inputTokens=(counts["input_tokens"] + counts["cache_read_input_tokens"]
-                     + counts["cache_creation_input_tokens"]),
+        inputTokens=counts["input_tokens"] + counts["cache_read_input_tokens"] + written,
         outputTokens=counts["output_tokens"],
         cacheReadTokens=counts["cache_read_input_tokens"],
-        cacheWriteTokens=counts["cache_creation_input_tokens"],
+        cacheWriteTokens=written,
         cost=sum(price[key] * count for key, count in counts.items()) if price else None,
         latencyMs=latencyMs,
         succeeded=succeeded,
@@ -102,13 +135,22 @@ def callFromResponse(agent: str, model: str, response, latencyMs: int) -> LLMCal
 *    and the error is re-raised for the agent's caller to handle.
 * 4. Without onCall, nothing is measured, so callers and tests that don't record calls work as before.
 * 5. With runApiKey set, the request is sent with that key instead of the client's own (a copy of the client).
+* 6. With local tracing on (agents/tracing.py), the request and its reply (or error) are recorded as an "llm" span.
+* 7. Inside a redaction session (runPipeline's, agents/redaction.py), private values are masked in what's sent and
+*    restored in the reply's text and tool calls before it's returned. The trace records what was actually sent and
+*    received: the masked versions.
 """
 def createMessage(client, agent: str, onCall: OnCall | None, **request):
     if apiKey := runApiKey.get():
         client = client.with_options(api_key=apiKey)
+    redactor = redaction.current()
+    sent = redactor.maskRequest(request) if redactor else request
     started = time.monotonic()
     try:
-        response = client.messages.create(**request)
+        #With local tracing on, the request and reply are recorded as an "llm" span (agents/tracing.py)
+        with llmSpan(agent, sent) as span:
+            response = client.messages.create(**sent)
+            span.outputs = response
     except APIError as error:
         if onCall:
             onCall(LLMCall(agent=agent, model=request["model"], latencyMs=elapsedMs(started),
@@ -116,4 +158,6 @@ def createMessage(client, agent: str, onCall: OnCall | None, **request):
         raise
     if onCall:
         onCall(callFromResponse(agent, request["model"], response, elapsedMs(started)))
+    if redactor:
+        redactor.unmaskResponse(response)
     return response
