@@ -171,3 +171,53 @@ def test_api_key_only_applies_during_the_run(run, monkeypatch, fails):
         runner.execute()
     assert seen == ["sk-ant-user"]
     assert runApiKey.get() is None
+
+
+#Stubs the saving steps and the pipeline, and records which ones ran; existing holds the files in storage
+def stubRun(monkeypatch, existing=("user_me/a.pdf",)):
+    ran = []
+    monkeypatch.setattr(service, "context_file_exists", lambda db, path: path in existing)
+    monkeypatch.setattr(service, "create_prompt", lambda db, row: ran.append("prompt") or [{"prompt_id": 1}])
+    monkeypatch.setattr(service, "create_contexts", lambda db, rows: ran.append("context"))
+    monkeypatch.setattr(service, "create_orchestration", lambda db, row: ran.append("run") or [{"run_id": 7}])
+    monkeypatch.setattr(service, "runPipeline", lambda *args, **kwargs: ran.append("pipeline"))
+    return ran
+
+def attach(runner, path):
+    runner.context = [ContextCreate(type="file", file_link=path)]
+
+#A file in another user's folder stops the run before anything is saved
+def test_context_from_another_user_is_rejected(run, monkeypatch):
+    runner, _saved = run
+    ran = stubRun(monkeypatch, existing=("victim/a.pdf",))
+    attach(runner, "victim/a.pdf")
+    with pytest.raises(Exception, match="not your file"):
+        runner.execute()
+    assert not ran
+
+#Paths that aren't "user/file" (like a ../ trick) stop the run before anything is saved
+@pytest.mark.parametrize("path", ["user_me/../victim/a.pdf", "a.pdf", "user_me/sub/a.pdf"])
+def test_context_with_bad_path_is_rejected(run, monkeypatch, path):
+    runner, _saved = run
+    ran = stubRun(monkeypatch)
+    attach(runner, path)
+    with pytest.raises(Exception, match="not a valid file link"):
+        runner.execute()
+    assert not ran
+
+#A file that isn't in storage stops the run before anything is saved
+def test_missing_context_file_is_rejected(run, monkeypatch):
+    runner, _saved = run
+    ran = stubRun(monkeypatch, existing=())
+    attach(runner, "user_me/a.pdf")
+    with pytest.raises(Exception, match="doesn't even exist"):
+        runner.execute()
+    assert not ran
+
+#The user's own file that exists lets the run go ahead
+def test_own_context_file_is_accepted(run, monkeypatch):
+    runner, _saved = run
+    ran = stubRun(monkeypatch)
+    attach(runner, "user_me/a.pdf")
+    runner.execute()
+    assert ran == ["prompt", "context", "run", "pipeline"]
