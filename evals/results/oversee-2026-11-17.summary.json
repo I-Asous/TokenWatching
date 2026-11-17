@@ -1,0 +1,40 @@
+{
+  "pairs": 298,
+  "trainPairs": 223,
+  "heldOutPairs": 75,
+  "goals": {
+    "catchRate": 0.95,
+    "falseAlarmRate": 0.03
+  },
+  "savedBaseline": {
+    "catchRate": 0.875,
+    "falseAlarmRate": 0.029,
+    "badPairs": 40,
+    "goodPairs": 35,
+    "errors": 0
+  },
+  "activeLessonsAtStart": 1,
+  "iterations": [],
+  "startHeldOut": {
+    "catchRate": 0.975,
+    "falseAlarmRate": 0.0,
+    "badPairs": 40,
+    "goodPairs": 35,
+    "errors": 0
+  },
+  "stopReason": "goals met",
+  "finalHeldOut": {
+    "catchRate": 0.975,
+    "falseAlarmRate": 0.0,
+    "badPairs": 40,
+    "goodPairs": 35,
+    "errors": 0
+  },
+  "lessonsKept": 0,
+  "lessonsRetired": 0,
+  "activeLessons": 1,
+  "liveCalls": 217,
+  "cachedCalls": 80,
+  "failedCalls": 0,
+  "costUsd": 0.048554
+}

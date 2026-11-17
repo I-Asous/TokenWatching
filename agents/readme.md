@@ -895,6 +895,69 @@ Missing slots depend on the task (`intent.py`): fix needs the input and what goe
 
 ---
 
+## Agent 4: the Overseer (`scripts/oversee.py`, `agents/lessons.py`)
+
+Added 11/17/2026. A goal-based loop that teaches the Validator from its mistakes, a little like RLHF but with no training: the reward is the label on each calibration pair, and what changes is a lesson memory the Validator reads, never its prompt or thresholds.
+
+**Built to cost almost nothing.** The Overseer itself makes no model calls:
+
+| Step | How | API calls |
+|---|---|---|
+| Ground truth | `label` in `evals/results/calibration-large.jsonl` | 0 |
+| Current mistakes | the Validator verdicts saved in the same file | 0 |
+| Diagnose | missed bad rewrites grouped by mutation, rejected good ones by category | 0 |
+| Write a lesson | a fixed rule per group (`MUTATION_LESSONS`, `CATEGORY_LESSONS`) + the group's shortest example; the why comes from the saved Opus verdict | 0 |
+| Pick lessons live | word overlap (Jaccard) + prompt-type match, at most 2 and 300 tokens | 0 |
+| Check a lesson | the Haiku Validator on the group's other train pairs + the held-out pairs, cached by request | ~80 a try, about $0.015 |
+
+**The loop:**
+1. Pairs are split 70/30 into train and held-out by a hash of `baseId`, so a prompt's good and bad rewrites stay together and no lesson carries a held-out answer. A pair is never judged with a lesson made from its own case.
+2. Goals, on held-out: catch rate ≥ 0.95, false-alarm rate ≤ 0.03 (`--goal-catch`, `--goal-false-alarm`).
+3. Each iteration drafts one lesson for the biggest group of train mistakes (two or more pairs), re-judges, and keeps it (`active`) only if the group has fewer mistakes and held-out catch doesn't fall and false alarms don't rise. Otherwise it's `retired`, and stays in the file as a record.
+4. It stops when the goals are met, no group is left, `--max-iterations` is reached, or the next check wouldn't fit in `--max-calls` / `--budget-usd` (checked before anything is sent).
+
+**Where the money goes, and how it's kept down:**
+- Verdicts are cached in `evals/validator_cache.sqlite` (gitignored) by `sha256(model, system prompt, message)`. A pair with no lesson keeps its saved verdict. Once a run has kept lessons, the next run re-judges every pair under them once; an unchanged loop after that makes no calls.
+- `--dry-run` prints the baseline, the mistake groups, the candidate lessons and the first iteration's estimated cost, and opens the cache read-only.
+- The Message Batches API would halve the price, but at about a cent an iteration it isn't worth the waiting and the code.
+
+**Live cost:** `SubmissionValidator` picks lessons once per request (`selectLessons`, local) and sends them with each review, in the message, so the Validator's system prompt doesn't change. That's at most about 300 input tokens a call. `VALIDATOR_LESSONS=off` turns it off for A/B runs or a rollback.
+
+**Known limits:**
+- The Validator isn't deterministic, and the groups are small (the biggest has 6 train pairs), so a lesson can be kept on luck. `generate_pairs` can add pairs to a group before a lesson is tried on it. Each lesson records the numbers it was kept on (`metrics`); retire one by setting its `status` to `retired`.
+- After a lesson is kept, only its group and the held-out set are re-judged in that run, so a lesson that breaks other train pairs shows up in the next run's mistake groups, not in this one.
+- Only the Validator learns. The Optimizer could read the same lessons, but checking that costs a full Optimizer run per pair.
+- The reward is the calibration set only. User feedback could be a second source later, with the same lesson format.
+
+### Running every day with no one watching (`.github/workflows/overseer-daily.yml`)
+
+At 06:17 UTC GitHub Actions runs `oversee.py --generate 14 --confirm --audit --max-active 8 --max-calls 500 --budget-usd 0.10`, then opens a PR with `config/lessons.jsonl`, the new pairs and the run's report, and squash-merges it when every guard passes. A failed guard leaves the PR open with the reason; the run's report is also the job summary.
+
+What keeps it safe without a reviewer:
+- **Spend:** `--budget-usd` and `--max-calls` are checked before every batch of calls. The verdict cache is kept between runs (`actions/cache`), so a quiet day costs about $0.003 (14 new pairs judged once).
+- **New data every day:** `--generate` makes new labeled pairs across every mutation and good rewrites, seeded by the date, so the loop keeps finding mistakes after the calibration set is learned.
+- **Luck:** `--confirm` re-checks a lesson that passed with fresh calls and keeps it only if it passes again.
+- **Lessons that stop helping:** `--audit` re-judges the held-out pairs without the active lesson audited longest ago and retires it if they do strictly better without it.
+- **Growth:** `--max-active 8` caps the memory; only 2 are shown per call.
+- **Merging:** `guardProblems` blocks the merge when held-out results ended worse than they started, more than 5% of calls failed, or held-out pairs have no verdict. The job also runs pylint and the tests itself, since a PR opened with the workflow's token doesn't trigger CI.
+- **Production:** lessons live in `config/`, which the backend image copies (they were in `evals/` before, which it doesn't, so production never had them). `VALIDATOR_LESSONS=off` turns them off without a deploy of new lessons.
+
+Commits and PRs are made as `github-actions[bot]`. One-time setup: Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests", and the `ANTHROPIC_API_KEY` repository secret (also used by `validator-live.yml`).
+
+### The Overseer's tools (`scripts/overseer_tools.py`, `mcp_server/overseer.py`)
+
+Free tools that let an agent (Claude Code, through the `overseer` MCP server) decide what to look at instead of the
+loop's fixed "biggest group first". None calls the Claude API:
+
+- `list_mistakes`: the mistake groups, with each pair's verdict under the active lessons when `oversee.py` cached one (`source: cache`), its saved verdict when no lesson applies (`saved`), or its saved verdict from before the lessons (`stale`).
+- `inspect_pair`: the why behind a mistake: the Validator's reason next to the Opus judge's lost and added items, the lock check and the local judges.
+- `generate_pairs`: fixes the small-group problem. It mutates eval cases not used yet (or the same case with a new seed, id `kind:case~2`) and saves the pairs with local checks only. `oversee.py` judges pairs without a saved verdict before the loop starts (`--no-extra-pairs` leaves them out). Some mutations run out: make-required applies to only 3 cases, all already in the calibration set.
+- `query_traces` and `trace_disagreements`: real traffic. NLI catches 98% of bad rewrites but fails 40% of good ones on calibration-large, so a `likelyFalseReject` (NLI passed what the Validator failed) is strong and a `possibleMissedLoss` is a lead only. On the first 7 real verdicts, all 5 disagreements were `possibleMissedLoss` on polite prompts: NLI's known false alarms.
+
+### Tests (`tests/test_lessons.py`, `tests/test_oversee.py`, `tests/test_overseer_tools.py`, offline)
+
+---
+
 ## Next steps (with examples)
 
 Updated 10/4/2026. Done since the last version of this list:

@@ -9,6 +9,7 @@ from agents.auditor import (auditPrompt, runRuleCheck, cuttableIssues, estimateR
                             MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE, MIN_REMOVABLE_FOR_SHARE)
 from agents.optimizer import optimizePrompt, rewriteResult, OptimizationResult, Answer, Rewrite, MAX_TOOL_TURNS
 from agents.validator import validatePrompt, ValidationResult, ValidatorReplyError
+from agents.lessons import selectLessons
 from agents.locks import extractLocks, shorten
 from agents.local_rewrite import localRewrite, isFillerOnlyEdit
 from agents.intent import detectIntent, describeIntent
@@ -253,11 +254,15 @@ def localIsFinished(localResult: OptimizationResult, skipChecks: frozenset[str])
 *    a rewrite only if it's there. A failed one goes back to the Optimizer as the refusal, in the same conversation.
 * 4. A failed Validator call (or an unusable reply, ValidatorReplyError) sets apiFailed and is raised, so the
 *    run's error says the Validator failed.
+* 5. The Overseer's lessons (agents/lessons.py) that best fit the prompt are picked once, locally, on the first
+*    Validator call and sent with every review of this request. None are sent when VALIDATOR_LESSONS is off.
 """
 class SubmissionValidator:
     def __init__(self, clarified: str, target: str, typeRules: str, hook: OrchestrationHooks,
-                 attempts: list[ValidationResult]):
+                 attempts: list[ValidationResult], promptTypes=()):
         self.clarified = clarified
+        self.promptTypes = tuple(promptTypes)
+        self.lessons = None
         self.target = target
         self.typeRules = typeRules
         self.hook = hook
@@ -276,10 +281,13 @@ class SubmissionValidator:
         elif not rewrite.warnings and rewrite.coveredDeletions and SKIP_REVIEW_FOR_COVERED_DELETIONS:
             validation = coveredDeletionValidation(self.clarified, draft.optimizedPrompt)
         else:
+            if self.lessons is None:
+                self.lessons = selectLessons(self.clarified, self.promptTypes)
             try:
                 validation = validatePrompt(self.clarified, draft.optimizedPrompt,
                                             typeRules=self.typeRules,
-                                            onCall=self.hook.saveLLMCall)
+                                            onCall=self.hook.saveLLMCall,
+                                            lessons=self.lessons)
             except (APIError, ValidatorReplyError):
                 self.apiFailed = True
                 raise
@@ -538,7 +546,8 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, answers
     error = None
     #Validates each submission inside the Optimizer's own tool loop, so a rejection goes back into the same
     #conversation and the Optimizer revises there (up to optimizer.MAX_VALIDATIONS reviews, MAX_TOOL_TURNS turns)
-    submissionValidator = SubmissionValidator(clarified, target, profile.optimizerRules, hook, attempts)
+    submissionValidator = SubmissionValidator(clarified, target, profile.optimizerRules, hook, attempts,
+                                              promptTypes=promptTypes)
 
     hook.updateStage("optimizing")
     try:

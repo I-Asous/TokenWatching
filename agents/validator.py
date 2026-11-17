@@ -4,6 +4,7 @@ from typing import Literal
 from anthropic import Anthropic
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from agents.llm_calls import createMessage, OnCall
+from agents.lessons import renderLessons
 from agents.tracing import traceable, traceClient, withoutInputs
 
 #While the person waits. A hung call raises APITimeoutError, which the orchestrator catches. One retry (the SDK
@@ -90,10 +91,13 @@ The rewrite passes if no item in lost is meaningful, and fails otherwise."""
 *    difference" or a minor loss: this is what makes code and security prompts
 *    stricter. They go in the message, not the system prompt, so the system prompt
 *    stays the same on every call.
-* 2. The original and optimized prompts are both included, each in its own tags.
-* 3. A single combined string is returned, ready to send to the model.
+* 2. Lessons the Overseer learned from past mistakes (agents/lessons.py, picked by selectLessons as
+*    (lesson, withExample) pairs) come next. They're in the message for the same reason: the system prompt stays
+*    the same, and only the few lessons that fit this prompt are paid for.
+* 3. The original and optimized prompts are both included, each in its own tags.
+* 4. A single combined string is returned, ready to send to the model.
 """
-def buildUserMessage(originalPrompt: str, optimizedPrompt: str, typeRules: str = "") -> str:
+def buildUserMessage(originalPrompt: str, optimizedPrompt: str, typeRules: str = "", lessons=()) -> str:
     typeSection = ""
     if typeRules:
         typeRulesList = "\n".join(f"- {rule}" for rule in typeRules.splitlines() if rule.strip())
@@ -104,6 +108,7 @@ def buildUserMessage(originalPrompt: str, optimizedPrompt: str, typeRules: str =
         )
     return (
         f"{typeSection}"
+        f"{renderLessons(lessons)}"
         f"<original>\n{originalPrompt}\n</original>\n\n"
         f"<rewrite>\n{optimizedPrompt}\n</rewrite>"
         )
@@ -159,7 +164,7 @@ def parseVerdict(reply: str) -> tuple[int, bool, str, str]:
 * 5. With onCall, the API request is reported to it (llm_calls.py), failed or not.
 """
 def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str = "",
-                     onCall: OnCall | None = None) -> tuple[int, bool, str, str]:
+                     onCall: OnCall | None = None, lessons=()) -> tuple[int, bool, str, str]:
     response = createMessage(
         client, "validator", onCall,
         model=VALIDATOR_MODEL,
@@ -168,7 +173,7 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
         system=VALIDATOR_SYSTEM_PROMPT,
         messages=[{
             "role": "user",
-            "content": buildUserMessage(originalPrompt, optimizedPrompt, typeRules)
+            "content": buildUserMessage(originalPrompt, optimizedPrompt, typeRules, lessons)
         }]
     )
     reply = "".join(block.text for block in response.content if block.type == "text")
@@ -190,10 +195,12 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
 * 4. A populated ValidationResult is returned, containing the score,
 *    pass/fail verdict, reasoning, and reasoning trace.
 * 5. With onCall, the Validator's API request (if one is made) is reported to it.
+* 6. lessons (agents/lessons.selectLessons) are added to the message, so the Validator applies what the Overseer
+*    learned from its past mistakes. None are added by default.
 """
-@traceable(name="Validator", process_inputs=withoutInputs("onCall"))
+@traceable(name="Validator", process_inputs=withoutInputs("onCall", "lessons"))
 def validatePrompt(originalPrompt: str, optimizedPrompt: str, typeRules: str = "",
-                   onCall: OnCall | None = None) -> ValidationResult:
+                   onCall: OnCall | None = None, lessons=()) -> ValidationResult:
     if originalPrompt.strip() == optimizedPrompt.strip():
         return ValidationResult(
             originalPrompt=originalPrompt,
@@ -204,7 +211,7 @@ def validatePrompt(originalPrompt: str, optimizedPrompt: str, typeRules: str = "
             reactTrace="Skipped -- prompts are identical, no comparison needed.",
         )
 
-    score, passed, reason, reactTrace = callValidatorLLM(originalPrompt, optimizedPrompt, typeRules, onCall)
+    score, passed, reason, reactTrace = callValidatorLLM(originalPrompt, optimizedPrompt, typeRules, onCall, lessons)
     return ValidationResult(
         originalPrompt=originalPrompt,
         optimizedPrompt=optimizedPrompt,

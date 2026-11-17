@@ -38,6 +38,7 @@ class FakeAgents:
         self.typeRules = []
         self.validatorRules = []
         self.validatorOnCalls = []
+        self.validatorLessons = []
         self.prompts = []
         self.offers = []
         self.submissions = 0
@@ -106,7 +107,8 @@ class FakeAgents:
             changes=["removed filler"] if rewrite != prompt else [],
         )
 
-    def validatePrompt(self, originalPrompt, optimizedPrompt, typeRules="", onCall=None):
+    def validatePrompt(self, originalPrompt, optimizedPrompt, typeRules="", onCall=None, lessons=()):
+        self.validatorLessons.append(lessons)
         self.validatorRules.append(typeRules)
         self.validatorOnCalls.append(onCall)
         passed, reason = self.verdicts[len(self.validatorCalls)]
@@ -228,7 +230,7 @@ def test_runPipeline_all_attempts_fail_returns_original(fakeAgents):
 #A failed Validator call returns the original prompt and isn't fed back to the Optimizer as a rejection
 def test_runPipeline_validator_api_error_returns_original(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)] * 2)
-    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None):
+    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None, lessons=()):
         raise APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
     monkeypatch.setattr(orchestrator, "validatePrompt", fail)
     result = orchestrator.runPipeline(PROMPT)
@@ -243,7 +245,7 @@ def test_runPipeline_validator_api_error_returns_original(fakeAgents, monkeypatc
 #An unusable Validator reply (cut off, no text) is handled like a failed call, not as a crash or a rejection
 def test_runPipeline_validator_reply_error_returns_original(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)] * 2)
-    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None):
+    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None, lessons=()):
         raise ValidatorReplyError("Validator reply unusable (stop reason: max_tokens)")
     monkeypatch.setattr(orchestrator, "validatePrompt", fail)
     result = orchestrator.runPipeline(PROMPT)
