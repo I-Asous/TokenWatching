@@ -27,7 +27,7 @@ Token Watching sits on top of the AI tools people already use (ChatGPT, Claude.a
 
 1. Counts its tokens the way the target model does, and prices them at the rate you set
 2. Cuts the filler for free: local edits that can't change what the prompt asks for, with no LLM call
-3. On request ("Make it clearer"), rewrites the prompt with an AI pass for a clearer, more direct prompt, and checks the rewrite still asks for the same thing (free local checks, then an AI Validator)
+3. On request ("Make it clearer"), rewrites the prompt with an AI pass for a clearer, more direct prompt, and checks the rewrite still asks for the same thing (free local checks, then an AI Validator). Secrets and personal data in the prompt (API keys, passwords, emails, phone numbers, card numbers) are swapped for placeholders on this machine before the AI pass sees them, and put back in the result
 4. Optionally puts the result back into the chat box for you to review and send (off by default, in Settings)
 
 The same tools work outside the browser too: an [MCP server](mcp_server/README.md) exposes token counting, the audit, the free cleanup and "Make it clearer" to Claude Desktop, Claude Code, VS Code / GitHub Copilot, Cursor and any other MCP client.
@@ -289,6 +289,7 @@ Configured in [`.github/dependabot.yml`](.github/dependabot.yml). Review and mer
 ## Tech Stack
 
 - **Agents:** Python 3.12+, Anthropic SDK (Claude Haiku 5.5 for the Optimizer and the Validator), `tiktoken` and Claude's `count_tokens` for token counting, spaCy and textstat for the local checks
+- **Privacy:** Microsoft Presidio plus regex rules for secrets, masking private data before any Claude call and restoring it after
 - **Observability:** OpenTelemetry with the GenAI semantic conventions (OTLP to Jaeger, Grafana, Datadog, Azure Monitor, LangSmith, ...), plus LangSmith and a local SQLite trace store for dev and evals
 - **MCP:** Model Context Protocol server (official `mcp` Python SDK, stdio) exposing the pipeline as tools
 - **Backend:** FastAPI (REST + WebSocket) serving the agent pipeline, Supabase (Postgres, row-level security), Clerk token verification

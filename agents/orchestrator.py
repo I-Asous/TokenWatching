@@ -18,6 +18,7 @@ from agents.prompt_types import detectPromptTypes, combineProfiles, DEFAULT_TYPE
 from agents.tokens import countTokens, localSaving, localTokenCount, DEFAULT_TARGET
 
 from agents.hooks.orchestrator import OrchestrationHooks
+from agents import redaction
 from agents.tracing import traceable, withoutInputs, addMetadata
 
 logger = logging.getLogger(__name__)
@@ -423,6 +424,10 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    whatever the prompt's length or audit issues (auditGate), and even when the local rewrite looks finished
 *    (localIsFinished), on the same turn budget a prompt sent for a look gets when nothing cuttable was flagged.
 *    The safety rules still apply: a type that may not be optimized or a prompt that isn't English never reaches it.
+* 8. Every Claude request the run makes has the prompt's and the answers' private values (secrets, emails, phone
+*    numbers..., agents/redaction.py) replaced with placeholders, and the replies get the values back, so the
+*    Optimizer and the Validator never see them. Everything local (audit, edits, lock check, the result) uses the
+*    real text. REDACT_PRIVATE_DATA=false turns it off.
 """
 @traceable(name="runPipeline", process_inputs=withoutInputs("hook"))
 def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHooks | None = None,
@@ -431,6 +436,15 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
                 attachments: list[str] | None = None,
                 freeResultShown: bool = False,
                 forceOptimizer: bool = False) -> OrchestrationResult:
+    with redaction.session(prompt, *(answer.answer for answer in answers or [])):
+        return runStages(prompt, target, hook, answers, llm, inputTokenRate, attachments, freeResultShown,
+                         forceOptimizer)
+
+
+#runPipeline's steps, inside its redaction session
+def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, answers: list[Answer] | None, llm: bool,
+              inputTokenRate: float | None, attachments: list[str] | None, freeResultShown: bool,
+              forceOptimizer: bool) -> OrchestrationResult:  # pylint: disable=too-many-arguments,too-many-positional-arguments
 
     # we do this so if we want to run it without hooks, we can!
     hook = hook or OrchestrationHooks()

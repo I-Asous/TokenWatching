@@ -169,4 +169,6 @@ can run in production.
 | `OTEL_TRACES_EXPORTER` | `otlp` (default), `console` (stderr) or `none`; comma-separate for several |
 | `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | The service name (default `token-watching`) and extra resource attributes, e.g. `deployment.environment.name=prod` |
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` | Records prompts, replies and function arguments on spans. Off by default; leave it off in production |
+| `REDACT_PRIVATE_DATA=false` | Turns off private data redaction (`agents/redaction.py`). On by default: secrets and personal data are masked before every Claude call and restored after |
+| `REDACT_ENTITIES` | Comma-separated Presidio entities to mask, replacing the default `EMAIL_ADDRESS,PHONE_NUMBER,CREDIT_CARD,IBAN_CODE,IP_ADDRESS,US_SSN`. Add `PERSON` for names (noisy with the small spaCy model). Secrets are always masked |
 | `TYPESAFE_API_KEY` | Only for the Jev judge in calibration |
