@@ -17,14 +17,6 @@ load_dotenv(PROJECT_ROOT / ".env")
 def get_supabase() -> Client:
     return create_client(os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_KEY"))
 
-@cache
-def get_supabase_admin() -> Client:
-    """Return a server-only client for backend operations that need to bypass RLS."""
-    service_key = os.environ.get("SUPABASE_SECRET_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
-    if not service_key:
-        raise RuntimeError("Set SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY in the project-root .env for guest prompt inserts")
-    return create_client(os.environ.get("SUPABASE_URL"), service_key)
-
 
 ## TODO: implement caching?
 # this creates a client wiht the user token so we can make sure any action is based on what the user is allowed to do
