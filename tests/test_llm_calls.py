@@ -29,15 +29,16 @@ def fakeClient(response=None, error=None):
         return response
     return SimpleNamespace(messages=SimpleNamespace(create=create)), requests
 
-#Cache reads cost the input price less the discount, cache writes the input price times the multiplier
+#Cache reads cost the input price less the discount, cache writes the input price times the multiplier for their TTL
 def test_tokenPrices_applies_cache_modifiers():
     config = {"models": {"m": {"input": 2.0, "output": 10.0}},
-              "modifiers": {"cache_read_discount": 0.9, "cache_write_multiplier": 1.25}}
+              "modifiers": {"cache_read_discount": 0.9, "cache_write_multiplier": 1.25, "cache_write_1h_multiplier": 2.0}}
     prices = tokenPrices(config)["m"]
     assert prices["input_tokens"] == pytest.approx(2 / 1_000_000)
     assert prices["output_tokens"] == pytest.approx(10 / 1_000_000)
     assert prices["cache_read_input_tokens"] == pytest.approx(0.2 / 1_000_000)
     assert prices["cache_creation_input_tokens"] == pytest.approx(2.5 / 1_000_000)
+    assert prices["cache_creation_1h_input_tokens"] == pytest.approx(4 / 1_000_000)
 
 #Both agents' models have a price, so their calls get a cost
 def test_loadPrices_prices_the_agents_models():
@@ -66,6 +67,23 @@ def test_createMessage_reports_usage_and_cost():
                                       + 1000 * price["cache_read_input_tokens"]
                                       + 50 * price["cache_creation_input_tokens"])
     assert call.latencyMs >= 0
+
+#1-hour cache writes (the Optimizer's system prompt) are priced at the 1-hour rate, the rest of the writes at the
+#5-minute one; both count as cache writes and input
+def test_createMessage_prices_one_hour_cache_writes():
+    written = usage(10, 5, cacheWrite=300)
+    written.cache_creation = SimpleNamespace(ephemeral_5m_input_tokens=100, ephemeral_1h_input_tokens=200)
+    client, _ = fakeClient(SimpleNamespace(stop_reason="end_turn", usage=written))
+    calls = []
+    createMessage(client, "optimizer", calls.append, model=MODEL, max_tokens=10)
+
+    [call] = calls
+    assert (call.inputTokens, call.cacheWriteTokens) == (310, 300)
+    price = loadPrices()[MODEL]
+    assert price["cache_creation_1h_input_tokens"] > price["cache_creation_input_tokens"]
+    assert call.cost == pytest.approx(10 * price["input_tokens"] + 5 * price["output_tokens"]
+                                      + 100 * price["cache_creation_input_tokens"]
+                                      + 200 * price["cache_creation_1h_input_tokens"])
 
 #A refused or cut-off reply was still billed, so its tokens are kept, but it's marked failed
 @pytest.mark.parametrize("stopReason", ["refusal", "max_tokens"])
@@ -102,7 +120,7 @@ def test_createMessage_without_onCall():
 
 #The Validator reports its request through validatePrompt's onCall
 def test_validatePrompt_reports_its_call(monkeypatch):
-    reply = SimpleNamespace(type="text", text='{"lost": [], "score": 9, "reason": "Same request."}')
+    reply = SimpleNamespace(type="text", text='{"lost": [], "reason": "Same request."}')
     response = SimpleNamespace(stop_reason="end_turn", content=[reply], usage=usage(200, 30))
     client, _ = fakeClient(response)
     monkeypatch.setattr(validator, "client", client)
@@ -113,16 +131,18 @@ def test_validatePrompt_reports_its_call(monkeypatch):
     assert [(call.agent, call.model, call.inputTokens) for call in calls] == [
         ("validator", validator.VALIDATOR_MODEL, 200)]
 
-#The Optimizer reports every turn of its tool loop, not just the last
+#The Optimizer reports every turn of its tool loop, not just the last. Each turn here submits an edit that can't be
+#applied, so it's refused until the same refusal ends the run (optimizer.MAX_REFUSALS_OF_A_KIND)
 def test_optimizePrompt_reports_each_turn(monkeypatch):
-    text = SimpleNamespace(type="text", text="Here is my rewrite.")
-    response = SimpleNamespace(stop_reason="end_turn", content=[text], usage=usage(50, 10))
+    unusable = SimpleNamespace(type="tool_use", id="toolu_1", name=optimizer.SUBMIT_TOOL,
+                               input={"edits": [{"sentence": 9, "op": "delete", "find": "", "replaceWith": ""}]})
+    response = SimpleNamespace(stop_reason="tool_use", content=[unusable], usage=usage(50, 10))
     client, requests = fakeClient(response)
     monkeypatch.setattr(optimizer, "client", client)
     calls = []
     optimizer.optimizePrompt("Please write a poem about the sea.", [], onCall=calls.append)
 
-    assert len(calls) == len(requests) == optimizer.MAX_TOOL_TURNS
+    assert len(calls) == len(requests) == optimizer.MAX_REFUSALS_OF_A_KIND > 1
     assert {call.agent for call in calls} == {"optimizer"}
 
 #With runApiKey set (the backend does it for one user's run) the request goes out on a copy of the client with

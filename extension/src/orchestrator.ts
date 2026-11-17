@@ -2,7 +2,9 @@ export type OrchestrationRequest = {
   prompt: string;
   target: string;
   optimizeFurther?: boolean;
-  // The user's own Anthropic key, only sent with the AI pass.
+  // USD per 1,000 input tokens set in Settings for this target, so the cost the backend saves matches PromptCost
+  inputTokenRate?: number | null;
+  // the user's own Anthropic key, only sent with optimizeFurther
   apiKey?: string;
   answers?: Array<{ question: string; answer: string }>;
 };
@@ -58,8 +60,10 @@ export function optimizationMessage(result: OrchestrationResponse): string {
   return "Original prompt kept; no further changes needed.";
 }
 
-export function keepsPreviousResult(result: OrchestrationResponse): boolean {
-  return Boolean(result.error) || !result.wasOptimized;
+// An optional rewrite replaces the previous result only when one was accepted and it differs from what the person
+// already has: with no better rewrite, the backend falls back to the same free cleanup they were shown first
+export function keepsPreviousResult(result: OrchestrationResponse, previousPrompt?: string | null): boolean {
+  return Boolean(result.error) || !result.wasOptimized || result.finalPrompt === previousPrompt;
 }
 
 export function runOrchestration(

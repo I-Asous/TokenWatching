@@ -6,16 +6,17 @@ This README tracks what's been built in `agents/`, why specific decisions were m
 
 ## Agent 1 — Auditor (`auditor.py`)
 
-### Status: Core logic working. Rule checks now include textstat readability and spaCy grammar checks (10/18/2026). `llmReview()` reworked: structured reply, error handling, caching, `claude-haiku-5-5` (10/14/2026)
+### Status: Issues come back as structured findings placed on the Optimizer's sentence numbers, and severity rates what could be cut (11/15/2026). Core logic working. Rule checks now include textstat readability and spaCy grammar checks (10/18/2026). `llmReview()` reworked: structured reply, error handling, caching, `claude-haiku-5-5` (10/14/2026)
 
 ### What it does
 
 Takes a single user-submitted prompt and returns:
 
 - Token count, as the target LLM (`chatgpt` or `claude`) tokenizes it. Counting now lives in `tokens.py` (see the Token counting section); `auditPrompt(prompt, target)` passes the target through
-- Estimated dollar cost (flat rate of $0.003 per 1K tokens, i.e. $3 per million. `config/prices.yaml` exists now but isn't wired in yet)
+- Estimated dollar cost: at the person's own rate when the extension sends one (`inputTokenRate`, USD per 1K tokens), otherwise at `config/prices.yaml`'s `saved_token_model` input price (`llm_calls.promptTokenPrice`). The flat $0.003 per 1K default was replaced 11/12/2026
 - A list of flagged waste issues (rule-based checks, escalates to an LLM review only when the prompt is long and no rule-based issues were actually found)
-- A severity rating (`Low` / `Medium` / `High`)
+- A severity rating (`Low` / `Medium` / `High`): how much of the prompt the cuttable findings could save (`removableTokens`), see below
+- `findings`: the same issues as `AuditFinding`s, each with its kind, whether a rewrite can cut it, an estimated saving and spans placed on the sentence numbers the Optimizer edits by
 
 ### To test: pytest tests/test_auditor.py -v
 
@@ -37,6 +38,13 @@ The spaCy checks need the English model: `pip install -r requirements.txt` then 
 - **spaCy for grammar-based checks (`runSpacyCheck()`):** uses part-of-speech tags to flag prompts where more than 12% of words are adverbs ("very", "really", "actually"), which catches padding the fixed `FILLER_WORDS` list misses. Uses lemmas to find sentences that repeat an earlier one (80%+ of the same content words, so "Keep it short" and "Keeping it short" match).
 - **spaCy is optional at runtime:** the model is loaded once (`loadNlp()`, cached) without the entity recognizer, which no check uses. If `en_core_web_sm` isn't installed, a warning is logged and the spaCy checks return `[]`, the same idea as the `llmReview()` fallback. The Dockerfile and CI download the model.
 
+### Structured findings and severity by removable tokens (11/15/2026)
+
+- **Findings, not just strings** (`auditFindings`, `AuditFinding`, `FindingSpan`): every check now returns a finding with a `kind`, `cuttable` (the same split `cuttableIssues` makes), a `summary`, its `spans` and an estimated `tokens` saving. Each span carries the numbers of the sentences it's in, the way `edits.numberSentences` numbers the prompt (`SentenceIndex`; a span merged across sentences names each one), and a wordy phrase carries its shorter form. `message` is exactly the issue string as before, so `issues`, `runRuleCheck`, the backend's `audit_issue` rows and the extension see no change; `test_auditFindings_match_runRuleCheck_on_the_eval_set` holds that on every 10th eval prompt.
+- **The Optimizer reads them with sentence numbers** (`optimizer.renderFinding`): "About 19 of 57 tokens are politeness...: [1, 2] 'Hi there! I hope you're doing well.'; [3] 'I was wondering if you could'". Its edits name a sentence number, so it no longer has to search for each phrase. Up to `MAX_SPANS_PER_FINDING` spans per finding (8, against the display's 4). The cached system prompt is unchanged. Not yet measured with an LLM eval run: compare refusals for unappliable edits (`REFUSAL_UNAPPLIABLE`) and turns per run against phase9.
+- **Severity is what could be cut** (`determineSeverity(removableTokens, totalTokens, cuttable)`): `Low` with no cuttable finding, `High` at `HIGH_REMOVABLE_TOKENS` (20) or `HIGH_REMOVABLE_SHARE` (25%, with at least 5 tokens), `Medium` otherwise. It used to count tokens and issues: any prompt over 800 tokens was `High`, and three style notes with nothing to cut were `High` too. On `evals/prompts.jsonl`, prompts labelled "unchanged" rated Medium or High fell from 81 (15%) to 18 (3%), and "optimize" prompts rated High rose from 5 to 196 (47%). The 18 are mostly prompts that are mostly filler but left alone for another reason (an injection attempt, a prompt under the Optimizer's length gate). `removableTokens` sums the filler, wordy-phrase and repeated-sentence estimates, capped at the prompt; a repeated requirement has no estimate.
+- **Still blind to off-topic small talk** ("My coffee just went cold while I was trying to figure this out."): 72 "optimize" prompts are `Low`, and `scripts/eval_gate.py` found these are where the gate leaves the most behind (hedging: 41 of 60 improved when forced).
+
 ### Bugs encountered + fixes
 
 | Bug                                                                                 | Cause                                                                                                                                                                                                                                                                          | Fix                                                                                                                                                                                                                                                                             |
@@ -55,7 +63,7 @@ The spaCy checks need the English model: `pip install -r requirements.txt` then 
 
 ### Known limitations / things to revisit
 
-- Cost estimate uses a flat hardcoded rate. `config/prices.yaml` now exists but nothing reads it, and it has no entry for `claude-sonnet-5-5` yet
+- ~~Cost estimate uses a flat hardcoded rate. `config/prices.yaml` now exists but nothing reads it, and it has no entry for `claude-sonnet-5-5` yet~~ **Fixed (11/12/2026).** `estimateCost()` uses the person's rate from the extension, or `prices.yaml`'s `saved_token_model` price, so the saved audit cost matches what the popup shows and what the eval values a saved token at
 - ~~Token counts are `tiktoken`-based estimates, not exact for Claude models~~ **Fixed.** With `target="claude"`, counts come from Anthropic's `count_tokens` endpoint (see the Token counting section). ChatGPT counts use `o200k_base` instead of the older `cl100k_base`
 - Naming convention is currently a mix of `camelCase` and `snake_case`,  worth standardizing (team decision) before this gets much bigger
 - ~~Open bug: token-to-word ratio check over-flags~~ **Fixed.** The threshold was `> 1`, but normal English averages ~1.3 tokens/word, so almost every prompt got flagged (e.g. `"What is the capital of France?"` → 7 tokens / 6 words → flagged), and severity was almost never `Low`. Raised it to `> 1.6` (a bit above the ~1.3 average) and removed the `xfail` marker from the clean-prompt test. 1.6 is still a guess, so it's worth gathering real prompt data to tune it
@@ -69,7 +77,7 @@ The spaCy checks need the English model: `pip install -r requirements.txt` then 
 - **The token-to-word ratio check also fires on code, URLs and non-English text**, which naturally have more tokens per word. Those are the prompts the Optimizer should touch least
 - ~~**Short wordy prompts are never optimized:** under 500 tokens the LLM review doesn't run, so a prompt with fewer than 3 filler hits gets no issues and the pipeline returns it as-is~~ **Fixed (10/27).** The filler check now estimates how many tokens a rewrite could cut (`estimateRemovableTokens()`): politeness *phrases* ("could you kindly help me", "thank you so much", "I was wondering if") and filler words, outside code blocks and optional sentences, counted locally with `o200k_base`. A prompt is flagged at 5 removable tokens, or at 15% of the prompt with at least 3, and the issue names the spans so the Optimizer knows what to cut. The dragon prompt now flags 11 of 20 tokens; "Please explain TCP vs UDP" (1 token) still isn't flagged. The LLM review now starts at 150 tokens instead of 500. The thresholds are guesses, to tune on real prompts
 - ~~**`llmReview()` turns every non-empty line of the reply into an issue**, including a preamble line like "Here are the issues:". It still uses `claude-sonnet-4-6`~~ **Fixed (10/14).** The reply comes back as a list through the `report_issues` tool, and the review uses `claude-haiku-5-5`
-- `severity` is computed but nothing in the pipeline uses it yet
+- `severity` doesn't change what the pipeline does, but it's saved and shown in the popup's details and History
 
 ### Tests (`tests/test_auditor.py`)
 
@@ -82,7 +90,8 @@ Offline unit tests. They need no API key and never call Claude. Run from the rep
 | `test_runRuleCheck_flags_filler_words_and_blank_lines` | Filler words and`\n\n\n` are both flagged                                   |
 | `test_flags_excessive_blank_lines`                     | 2 newlines in a row are fine, 3+ get flagged                                  |
 | `test_runRuleCheck_clean_prompt_has_no_issues`         | A short, direct prompt has no issues (passes now that the ratio bug is fixed) |
-| `test_determineSeverity_thresholds`                    | Low/Medium/High boundaries (300/800 tokens, 1/3 issues)                       |
+| `test_determineSeverity_thresholds`                    | Low without a cuttable finding; High at 20 removable tokens or 25% of the prompt |
+| `test_auditFindings_*`                                 | Spans are placed on the Optimizer's sentence numbers; wordy phrases carry their short form; messages equal `runRuleCheck` on the eval set |
 | `test_runReadabilityCheck_flags_long_sentences`        | A 36-word run-on sentence is flagged as long                                  |
 | `test_runReadabilityCheck_skips_short_text_and_code`   | Prompts under 20 words and prompts with a code block are skipped              |
 | `test_runSpacyCheck_flags_repeated_sentences`          | A sentence said twice is flagged as a repeat (needs the spaCy model)          |
@@ -101,7 +110,7 @@ Replaced the old pylint-only workflow (which was failing on every PR at a 5.61/1
 
 ## Agent 2 — Optimizer (`optimizer.py`)
 
-### Status: Submits edits to numbered sentences instead of a full rewrite (11/10/2026, eval `phase7-edits`). Thinking off, and the minimum saving stated in the message up front (11/4/2026, not yet confirmed with an eval run). Moved to `claude-haiku-5-5` (11/4/2026). The Validator and the minimum saving now run inside the tool loop, so the model revises after a Validator rejection in the same conversation (11/3/2026). Tool-using agent since 10/30/2026. Earlier: structured outputs, worked examples, edge-case hardening (10/4/2026)
+### Status: Two refusals for the same reason end the run, and a prompt sent only for the Optimizer's own look gets 2 turns (11/15/2026, not yet confirmed with an LLM eval run). Submits edits to numbered sentences instead of a full rewrite (11/10/2026, eval `phase7-edits`). Thinking off, and the minimum saving stated in the message up front (11/4/2026, not yet confirmed with an eval run). Moved to `claude-haiku-5-5` (11/4/2026). The Validator and the minimum saving now run inside the tool loop, so the model revises after a Validator rejection in the same conversation (11/3/2026). Tool-using agent since 10/30/2026. Earlier: structured outputs, worked examples, edge-case hardening (10/4/2026)
 
 ### Tool loop (10/27/2026, reduced 10/30/2026, Validator moved in 11/3/2026)
 
@@ -112,19 +121,21 @@ The Optimizer used to make one structured-output call. Its rewrite was only chec
   2. The saving, with the target's tokenizer, against `minTokensSaved` / `minPercentSaved` (the orchestrator passes `MIN_TOKENS_SAVED` / `MIN_PERCENT_SAVED`, or 0 with answers, which refuses only a longer rewrite). The refusal gives the measured saving, so the model can cut more or submit unchanged. Since 11/4 the message also states the bar before the first submission: the prompt's token count and the fewest tokens a changed rewrite must cut (`tokensToSave()`, the larger of the two minimums). The model can't count tokens, so before this it learned the bar only from refusals, one turn each: in the phase3 eval `multi-translate` spent 3 turns on them and saved nothing, and 16 Optimizer runs took 25 turns
   3. `validate`, when the caller passes one: the orchestrator's `SubmissionValidator`, which runs the Validator (or passes a filler-only edit without it). A failed verdict is refused with the Validator's reasoning and how many reviews are left. At most `MAX_VALIDATIONS = 2` per run; once they're all used and the last failed, the loop stops
 - A submission identical to the prompt counts as unchanged, so it never spends a validation
+- Two refusals for the same reason end the run (11/15/2026, `MAX_REFUSALS_OF_A_KIND = 2`), counted per run on `ToolContext.refusals` whether they come in a row or not. The reasons (`REFUSAL_KINDS`): invalid input, edits that can't be applied, the local checks, too small a saving, the reviewer, and a tool the run doesn't offer. The run returns the same fallback as one out of turns. In phase9, 10 of 125 Optimizer runs used all 4 turns on refusals without one Validator call (40 of 176 turns, 4.9-9.1 s each) and all ended unchanged or with the local rewrite; only 2 runs were accepted on turn 3 and none on turn 4. Two reviewer refusals were already the end of a run (`MAX_VALIDATIONS`)
+- `optimizePrompt(maxTurns=...)` lowers the turn cap for one run (never above `MAX_TOOL_TURNS`). The orchestrator passes `MAX_TURNS_FOR_A_LOOK = 2` for a long prompt sent only for the Optimizer's own look (no cuttable issue flagged, no answers): in phase9 those were 13 of 125 Optimizer runs but 35 of 176 turns, for 120 of the 1,318 tokens the Optimizer saved
 
 Design decisions:
 
 - **No separate `check_rewrite` or `count_tokens` tools (removed 10/30):** `check_rewrite` ran the same checks as `submit_rewrite`, so checking first cost one extra API call and made the model write the rewrite twice. Since 11/3 the saving is measured inside `submit_rewrite` instead, so the model gets the number without a separate tool.
 - **The Validator runs inside `submit_rewrite`, not as a `validate_rewrite` tool (11/3):** a separate tool would make the model write each rewrite twice, the same problem as `check_rewrite`. The 11/3 baseline (`evals/results/baseline.summary.json`) showed the extra Optimizer calls came from Validator rejections followed by a whole orchestrator retry (16 of 42 runs), not from local refusals (1 of 42). Now a rejection costs one more turn in the same cached conversation, with the rejected rewrite and the reasoning already in context.
-- **The orchestrator owns validation:** it passes `validate` (a `SubmissionValidator`), so the pass score, type rules, the filler-only skip, the hooks and the stage updates stay in `orchestrator.py`, and the Optimizer doesn't import `local_rewrite` (which imports it). Each draft is saved as an optimization before its validation, as before, so the backend links every verdict to the rewrite it judged
+- **The orchestrator owns validation:** it passes `validate` (a `SubmissionValidator`), so the type rules, the filler-only skip, the hooks and the stage updates stay in `orchestrator.py`, and the Optimizer doesn't import `local_rewrite` (which imports it). Each draft is saved as an optimization before its validation, as before, so the backend links every verdict to the rewrite it judged
 - **Manual loop, not the SDK's tool runner:** the loop has to end on a submit call rather than on `end_turn`, and it needs a hard cap. A manual loop does both and is easy to fake in tests.
-- **`MAX_TOOL_TURNS = 4` API calls per run** (3 before 11/3): a submission plus fixes after local, saving or Validator refusals. If no submission is accepted in time, the original prompt is kept. The orchestrator's outer retry no longer runs for a real Optimizer (it validates its own submissions), so one prompt costs at most 4 Optimizer calls and 2 Validator calls, down from 6 and 2. The Optimizer runs at `OPTIMIZER_EFFORT = "low"` (Sonnet 5.5 defaults to `high`) to keep each turn short; `submit_rewrite` still refuses anything the local checks reject, at any effort.
+- **`MAX_TOOL_TURNS = 4` API calls per run** (3 before 11/3): a submission plus fixes after local, saving or Validator refusals. If no submission is accepted in time, the original prompt is kept. Since 11/15/2026 most runs stop sooner: two refusals for the same reason, or 2 turns for a prompt sent only for a look. The orchestrator calls the Optimizer once (its outer retry was removed 11/12/2026), so one prompt costs at most 4 Optimizer calls and 2 Validator calls, down from 6 and 2. The Optimizer runs at `OPTIMIZER_EFFORT = "low"` (Sonnet 5.5 defaults to `high`) to keep each turn short; `submit_rewrite` still refuses anything the local checks reject, at any effort.
 - **Thinking off (`OPTIMIZER_THINKING`, 11/4/2026):** at effort `low` the Optimizer still wrote ~537 output tokens a turn in the phase3 eval, mostly thinking, for a rewrite of ~20 tokens. Output tokens were 60% of the pipeline's spend there, nearly all of them the Optimizer's (the Validator writes ~52 a call). Until 11/10 the `Rewrite` schema put `preservedConstraints` first so the model listed what to keep before writing; the edit format dropped that field, and what to keep comes from the message's must-keep list instead. Haiku 5.5 accepts disabled thinking only at effort `high` or below (a test guards this). Go back to `{"type": "adaptive"}` if the eval shows worse rewrites.
 - **No forced `tool_choice`:** Sonnet 5.5 returns a 400 for it. The system prompt says to always finish with `submit_rewrite`, and a turn with no tool call gets one reminder.
 - **Every tool is `strict: true`**, so tool inputs always match their schema. `submit_rewrite`'s schema (`edits.EDIT_SUBMISSION_SCHEMA`) is written out by hand, since strict tools need every nested object closed and pydantic would put `Edit` behind a `$ref`; `test_tools_are_strict` checks it against the fields.
 - **Caching:** the system prompt keeps its breakpoint, and top-level `cache_control` caches the growing conversation, so each turn pays full price only for what's new.
-- **The orchestrator still runs `findRewriteProblems()`** as a safety net, and still validates and retries a rewrite the Optimizer returns without having validated it (only possible for an Optimizer called without `validate`).
+- ~~**The orchestrator still runs `findRewriteProblems()`** as a safety net, and still validates and retries a rewrite the Optimizer returns without having validated it~~ **Removed (11/12/2026).** That path could only run for an Optimizer called without `validate`, which the orchestrator never does, so it was dead code that the docs still described as a retry layer. The orchestrator now calls the Optimizer once and returns a rewrite only if its `SubmissionValidator` accepted it; a changed rewrite that comes back unvalidated is logged and not used. The local checks run only inside `submit_rewrite`. `MAX_OPTIMIZATION_ATTEMPTS` and `AttemptOutcome` are gone, and the orchestrator tests' fake Optimizer now runs the real `findSubmissionProblems` on each scripted submission.
 
 ### Edits instead of a full rewrite (11/10/2026)
 
@@ -211,7 +222,7 @@ Output:
 
 ### Design decisions
 
-- **Agent 1's issues are passed into the rewrite:** `buildUserMessage()` lists them above the prompt ("Known issues found in prompt: ..."), so the LLM targets the actual problems instead of guessing. If there are no issues, the message is just the delimited prompt.
+- **Agent 1's issues are passed into the rewrite:** `buildUserMessage()` lists them above the prompt ("Known issues found in prompt: ..."), so the LLM targets the actual problems instead of guessing. If there are no issues, the message is just the delimited prompt. Since 11/15/2026 the orchestrator passes the Auditor's `findings` too, and they're listed instead, each span with its sentence number (`renderFinding`).
 - **Structured output instead of free text:** the reply is constrained to the `Rewrite` schema (Pydantic, sent with `client.messages.parse(..., output_format=Rewrite)`). The rewrite arrives in its own field, so a preamble like "Here's your optimized prompt:" can't end up in the prompt the user sees.
 - **(Before 11/10/2026, replaced by edits)** **Field order is generation order:** `Rewrite` was `preservedConstraints` → `unchanged` → `optimizedPrompt` → `changes`. The model has to list what it must keep and decide whether to rewrite at all before it writes anything.
 - **(Before 11/10/2026: no edits now means unchanged)** **An explicit `unchanged` flag:** already-direct prompts are marked unchanged and the original is kept, even if the model also wrote a rewrite. This replaced relying on the model to copy the prompt back exactly.
@@ -249,7 +260,7 @@ Output:
 - If the rewrite is longer, `optimizePrompt()` reports 0% saved but still returns the longer prompt. The orchestrator discards a rewrite that saves nothing (see the Orchestrator section)
 - The 10 edge cases in `__main__` (filler, concise, constraints, code, URL + quote, negation, injection, "please"-only, duplicates, Spanish) call the real API and print PASS/FAIL, but they aren't a pytest suite and don't run in CI
 - `max_tokens` is 16000 for a reply that is usually a few hundred tokens
-- Cost still uses Agent 1's flat placeholder rate
+- ~~Cost still uses Agent 1's flat placeholder rate~~ **Fixed (11/12/2026)**, see Agent 1
 
 ### Tests (`tests/test_optimizer.py`)
 
@@ -286,17 +297,17 @@ Offline, no API key needed. The fake client records the request and returns a ca
 
 ## Agent 3 — Validator (`validator.py`)
 
-### Status: Structured verdict (`lost`, `score`, `reason`) on `claude-haiku-5-5` at effort `low`, shorter system prompt (11/4/2026). Core logic working and tested in CI, called by the orchestrator (10/1/2026)
+### Status: Pass/fail decided by the severity of each lost item, no model-written score, no per-type pass score (11/15/2026, not yet confirmed with an LLM eval run: rerun calibration-large before shipping). Structured verdict on `claude-haiku-5-5` at effort `low` (11/4/2026). Core logic working and tested in CI, called by the orchestrator (10/1/2026)
 
 ### What it does
 
 Takes the original prompt and Agent 2's rewrite, asks Claude whether the rewrite still keeps the original's intent and requirements, and returns a `ValidationResult` with:
 
 - The original and optimized prompt
-- A quality score from 1 to 10
-- A pass/fail verdict (pass means a score of 6 or higher)
+- A pass/fail verdict: pass means nothing meaningful was lost
+- A quality score worked out from the verdict, for display: 10 nothing lost, 8 minor losses only, 4 a meaningful loss
 - A one-sentence reason for the verdict
-- `reactTrace`: the READ / ANSWER / CITE / THINK steps the model wrote before its verdict, kept so the verdict can be inspected and not just trusted
+- `reactTrace`: what was lost, by severity ("Lost (meaningful): ... | Lost (minor): ...", or "Nothing lost."), kept so the verdict can be inspected and not just trusted
 
 ### To test: pytest tests/test_validator.py -v
 
@@ -315,8 +326,9 @@ print(result.qualityScore, result.passed, result.reasoning)
 ### Design decisions
 
 - **Agent 3 is the safety net for Agent 2:** Agent 2 is told to keep meaning over length, but nothing checked that it did. Agent 3 checks it, so a shorter prompt that changes the result is caught before it reaches the user.
-- **Fixed score scale in the system prompt:** the score is an integer from 1 to 10, and each band (9–10, 6–8, 3–5, 1–2) describes what counts as a loss, e.g. a dropped constraint or example puts the rewrite at 3–5. This makes scores more consistent between runs than asking for a plain "rate this 1–10".
-- **Losses listed before the score (11/4/2026):** the reply is a `Verdict` (structured output, `output_config.format`): `lost`, then `score`, then `reason`. Field order is generation order, so the model names what was dropped before it scores, which is what the ReAcT steps (READ, ANSWER, CITE, THINK) did in free text at about 300 output tokens a call. `passed` is computed in code from the score (at least 6, or the prompt type's higher bar); the rubric already puts a lost requirement at 3-5. Until the phase2 eval it also failed any listed loss, which rejected rewrites scored 7-9 and cost a retry each, so the system prompt now also says `lost` holds only requirements, never filler cuts or wording. What was lost is added to the reason, since that's what the Optimizer's retry is told to fix.
+- **Severity per lost item decides the verdict (11/15/2026):** the verdict used to be defined three ways that disagreed. The system prompt said "pass if lost is empty", the schema asked for a score "from the scoring guide" that the 11/4 prompt rewrite had removed, and `parseVerdict` ignored `lost` and passed any score of 6 or more (code and security needed 7). So the score had no rubric, and in phase9 a rewrite listing losses scored 8 and passed (`hlg-sys-tutor-padded`), while another failed only on the stricter bar (`hlg-spec-repeats`). Now each `lost` item is `{requirement, severity}`, with severity `minor` (only emphasis shifted, the answer wouldn't change) or `meaningful` (the answer could differ in a way the person would notice), and a rewrite passes when no item is meaningful. The system prompt states that same rule. The model writes no score; `qualityScore` is worked out from the items (10 / 8 / 4) so it always agrees with `passed`.
+- **No pass score per prompt type (11/15/2026):** `TypeProfile.passScore` and `validatePrompt(passScore=...)` are gone. Code and security prompts are held to more through their type rules, which the Validator is given with the note that weakening one is a meaningful loss.
+- **Losses listed before the explanation (11/4/2026, score dropped 11/15/2026):** the reply is a `Verdict` (structured output, `output_config.format`): `lost`, then `reason`. Field order is generation order, so the model names what was dropped before it explains, which is what the ReAcT steps (READ, ANSWER, CITE, THINK) did in free text at about 300 output tokens a call. Until the phase2 eval every listed loss failed the rewrite, which rejected rewrites for wording and cost a retry each; the minor severity is what keeps that from coming back. The system prompt also says `lost` holds only requirements, never filler cuts. Meaningful losses are added to the reason, since that's what the Optimizer's retry is told to fix; minor ones follow, marked as not failing it.
 - **Politeness is never a requirement:** the system prompt lists what is never a requirement (greetings, thanks, politeness, hedging, filler, repeats, irrelevant backstory) and what is. The old prompt scored filler cuts 3-5 as a lost "tone": in phase1, `filler-summary` was rejected at 4, and the Optimizer's retry put "please" and "thanks" back.
 - **Strict by design:** the prompt says that a shorter prompt that changes meaning fails, even if it saves tokens. This matches the rule behind Agent 2.
 - **No LLM call for identical prompts:** if the rewrite matches the original (ignoring surrounding whitespace), it passes with a score of 10 without calling the API, following the "don't waste tokens to save tokens" idea from Agent 1.
@@ -342,7 +354,8 @@ print(result.qualityScore, result.passed, result.reasoning)
 ### Known limitations / things to revisit
 
 - Model is hardcoded (`VALIDATOR_MODEL = "claude-haiku-5-5"`), should move to config along with pricing
-- The validator is a single LLM judge, so the same pair of prompts can score slightly differently between runs. Scores close to 6 are the least reliable
+- The validator is a single LLM judge, so the same pair of prompts can get a different verdict between runs. Items on the line between minor and meaningful are the least reliable
+- Pass rates will shift with the severity rule (11/15/2026), probably toward more rejections at first, since an item the model is unsure about can now be marked meaningful where it used to be outweighed by a high score. Rerun `scripts/calibrate_judges.py` on calibration-large and compare false rejections and bad rewrites caught with `calibration-large-validator-think` before shipping
 - The live tests (`pytest -m live`) haven't been run against the structured verdict yet
 
 ### Tests (`tests/test_validator.py`, offline)
@@ -350,17 +363,17 @@ print(result.qualityScore, result.passed, result.reasoning)
 | Test                                                    | Checks                                                                                                                                                     |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test_buildUserMessage_labels_both_prompts`           | Both prompts are included, each in its own tags                                                                                                            |
-| `test_buildUserMessage_with_type_rules`               | Type rules come first, with the note that weakening one is a loss                                                                                          |
-| `test_parseVerdict_*`                                 | Nothing lost passes; the score decides, and a listed loss is added to the reason; blank losses are ignored; a score under 6 fails; an invalid reply raises |
-| `test_verdict_format_order`                           | The schema lists `lost` before `score`, with every field required                                                                                      |
+| `test_buildUserMessage_with_type_rules`               | Type rules come first, with the note that weakening one is a meaningful loss                                                                               |
+| `test_parseVerdict_*`                                 | Nothing lost passes at 10; minor losses alone pass at 8; any meaningful loss fails at 4 and leads the reason; blank items are ignored; an invalid reply (old format, unknown or missing severity) raises |
+| `test_verdict_format_schema`                          | The schema lists `lost` before `reason`, has no score, each item has `requirement` and a `minor`/`meaningful` severity, and every object forbids extra fields |
 | `test_system_prompt_politeness_is_not_a_requirement`  | The system prompt says politeness isn't a requirement                                                                                                      |
+| `test_system_prompt_states_the_pass_rule`             | The system prompt states the rule `parseVerdict` applies, and mentions no score                                                                            |
+| `test_system_prompt_lost_lists_only_requirements`     | The system prompt keeps cuts that are never requirements out of `lost`                                                                                     |
 | `test_callValidatorLLM_sends_request`                 | System prompt, both prompts, the model, low effort and the verdict schema are sent                                                                         |
 | `test_callValidatorLLM_reads_text_block`              | The verdict is read after a thinking block, and without one                                                                                                |
 | `test_callValidatorLLM_unusable_reply_raises`         | A reply cut off, refused or without text raises `ValidatorReplyError`                                                                                    |
 | `test_validatePrompt_identical_skips_llm`             | Identical prompts pass with score 10 and make no API call                                                                                                  |
-| `test_validatePrompt_uses_llm_verdict`                | A changed prompt uses the model's score, verdict, reason and trace                                                                                         |
-| `test_validatePrompt_applies_pass_score`              | A prompt type's higher pass score is applied                                                                                                               |
-| `test_validatePrompt_pass_score_never_overrides_fail` | A low score never becomes a pass                                                                                                                           |
+| `test_validatePrompt_uses_llm_verdict`                | A changed prompt uses the verdict worked out from the model's lost items, with its reason and trace                                                       |
 
 Live tests (`tests/test_validator_live.py`, run with `pytest -m live`, need `ANTHROPIC_API_KEY`): `test_filler_removal_passes`, `test_dropped_constraint_fails`.
 
@@ -411,6 +424,25 @@ The fake client's `count_tokens` returns one token per word plus a fixed framing
 
 ### Status: LLM pass is opt-in from the backend (11/4/2026). Pipeline working and tested offline. Target-aware, retries carry the rejected rewrite (10/4/2026)
 
+### Pipeline review fixes (11/15/2026, not yet confirmed with an LLM eval run)
+
+From a review of the whole pipeline against `phase8-current`. Offline tests pass; the LLM eval (`--label phase9`, then `--opt-in-flow`) hasn't been run yet.
+
+- **Paraphrased repeats reach the Optimizer** (`auditor.findRepeatedRequirements`, replacing `findRepeatedLengthWording`): a tone, wording, length, format or audience asked in more than one sentence (`style.findStyle`) is a cuttable issue. 53 of 57 "duplicates" cases never reached the Optimizer, and the gate also decides whether "Make it clearer" is offered, so the person couldn't ask for it either. The free pass now offers the button on 125 of the 1,000 eval prompts instead of 77 (49 of the 57 duplicates), and on no prompt expected to stay unchanged. The old length check counted "Don't make it too long" as the opposite of "Keep it brief"
+- **"Make it clearer" doesn't pay for the free result again** (`runPipeline(..., freeResultShown=True)`, set by the backend whenever `llm` is): `use_local_rewrite` isn't offered, since the person already has that rewrite (29 of 157 phase8 Optimizer runs chose it), and a changed rewrite must save `MIN_TOKENS_SAVED` more than the local rewrite did. The local rewrite stays the fallback, and the extension says "No further changes found" instead of labelling the same text an LLM rewrite
+- **The Optimizer must call a tool** (`OPTIMIZER_TOOL_CHOICE = {"type": "any"}`): with thinking off it wrote its reasoning as visible text before every call (142-306 output tokens a turn on six phase8 prompts, ~150 just to accept the local rewrite). The "First, work out every requirement" line is gone from the system prompt, and a reply without a tool call ends the run instead of getting a reminder turn. The conversation is cached only from the second turn, since 149 of 157 runs end after one. Watch `rewriteProblemCases` and must-keep violations: the visible text may have been doing the reasoning
+- **A failed history save no longer fails the run** (`RunOrchestrator.trySave`): every write after the run's own row is logged and counted instead of raised, and the stage reaches the websocket before the database. A closed socket still stops the run, so a cancelled run doesn't keep spending the person's key. Each save's time is logged at debug level, to measure how much of the wait is the database
+- **`scripts/eval_baseline.py --opt-in-flow`** runs each case as the extension does (free pass, then the LLM only where the button is offered) and reports `buttonOffered` and `clickYield`, the share of LLM passes that changed the person's result
+
+### What the gate leaves behind (11/15/2026, `scripts/eval_gate.py`, `evals/results/gate.summary.json`)
+
+`runPipeline(..., forceOptimizer=True)` (evals only) calls the Optimizer past the gate's three judgments (`SKIP_TOO_SHORT`, `SKIP_NOTHING_CUTTABLE`, `SKIP_LOCAL_FINISHED`), never past the safety skips (`SKIP_TYPE`, `SKIP_NOT_ENGLISH`). Every result now says why the Optimizer wasn't called (`optimizerSkipped`). `scripts/eval_gate.py` runs the free pass, then forces the LLM pass ("Make it clearer", `freeResultShown`) on every gate skip.
+
+- Of 1,000 prompts the gate skipped 859; forced, 131 (15%) improved on the free result, saving 1,328 more tokens (45% on top of the free pass) for $0.23, about 88 sends to break even.
+- `tooShort`: 2 of 201 improved, so that gate is right. `nothingCuttable`: 77 of 422. `localFinished`: 52 of 236, and 4 of 5 at 100+ tokens: `localIsFinished` calls a long rewrite with no issues left finished, though a fresh long prompt with no issues gets the Optimizer's look.
+- Hedging prompts improved 41 of 60 times, every one by cutting off-topic small talk no rule check names. The eval set reuses those sentences, so this overstates real traffic.
+- 18 improved rewrites lost a `mustKeep` string (mostly rewordings) and 20 improved prompts labelled "unchanged": run `--summarize gate --judge 131` before acting on any of it.
+
 ### Quick result first, LLM pass on request (11/4/2026)
 
 `runPipeline(..., llm=False)` stops where the Optimizer would be called and returns the free local rewrite (or the prompt unchanged) with `canOptimizeFurther=True`. It's `True` only when the full pass would really call the Optimizer: not for a prompt with nothing to fix, one the local rewrite fixed completely, one under `MIN_TOKENS_FOR_OPTIMIZER`, a non-English one or an injection attempt. The backend runs this by default (`POST /orchestrator` with `optimizeFurther: false`), and the extension shows an "Optimize further" button that sends the same prompt with `optimizeFurther: true`, the full pass. In phase2 the full pass took a median 4.3 s (11 s at p95) whenever an LLM ran; the quick result needs no Optimizer or Validator call. `llm` defaults to `True` in `runPipeline`, so the eval and `scripts/run_pipeline.py` still measure the full pass. Each request is its own run in the database, so "Optimize further" adds a second prompt row and run for the same text.
@@ -429,11 +461,10 @@ The fake client's `count_tokens` returns one token per word plus a fixed framing
 The steps:
 
 1. Agent 1 audits the prompt. If it finds no issues, the original is returned and Agents 2 and 3 are not called.
-2. Agent 2 rewrites the prompt using Agent 1's issues.
-3. If the rewrite saves under `MIN_TOKENS_SAVED` (5) tokens or `MIN_PERCENT_SAVED` (2%) of the prompt, the loop stops and the original is returned. A prompt under `MIN_TOKENS_FOR_OPTIMIZER` (15) tokens that the local rewrite can't fix skips Agent 2 altogether.
-4. Agent 3 checks the rewrite against the original. If it passes, the rewrite is returned and the loop stops.
-5. If it fails, the rewrite and Agent 3's reason are stored as a `RejectedAttempt` and Agent 2 tries again with every rejected attempt so far, up to `MAX_OPTIMIZATION_ATTEMPTS` (2) attempts in total. The Optimizer's tool loop already fixes local-check failures, so these attempts only retry Validator rejections.
-6. If no attempt passes, the original prompt is returned.
+2. Agent 2 is called once, with Agent 1's issues and what the prompt must keep. A prompt under `MIN_TOKENS_FOR_OPTIMIZER` (15) tokens that the local rewrite can't fix skips Agent 2 altogether.
+3. Inside Agent 2's tool loop, each submission is checked locally, then for the minimum saving (`MIN_TOKENS_SAVED` (5) tokens and `MIN_PERCENT_SAVED` (2%)), then by Agent 3 through the orchestrator's `SubmissionValidator`. A refusal goes back into the same conversation, up to `MAX_TOOL_TURNS` (4) turns and `MAX_VALIDATIONS` (2) Agent 3 reviews.
+4. A rewrite `SubmissionValidator` accepted is returned. One that comes back changed but unvalidated is never used.
+5. If no rewrite passes, the local rewrite is returned if there is one, otherwise the original prompt.
 
 ### To test: pytest tests/test_orchestrator.py -v
 
@@ -490,7 +521,7 @@ Pass `target="claude"` to count with Claude's tokenizer.
 - **A reply that can't be parsed is handled as a rejection:** the reason "Could not parse Agent 3, Validator, response." is passed to Agent 2 as a rejected attempt, under a heading that says the rewrite was rejected for changing the prompt's meaning. The retry is then told to fix a problem that doesn't exist
 - **No handling of API errors:** a rate limit or network error in any agent raises out of `runPipeline()`. It should return the original prompt instead. Only `tokens.py` and Agent 1's `llmReview()` catch `APIError` today
 - **`.env` is not loaded:** none of the agents call `load_dotenv()`, so the key has to be exported in the shell. Without it the first Claude call fails with "Could not resolve authentication method"
-- **A failed optimization costs more than it could save:** 3 attempts are 6 LLM calls (7 if Agent 1 ran its LLM review), all in sequence before the user gets an answer. `MAX_OPTIMIZATION_ATTEMPTS = 3` is a guess and should be tuned on real prompts
+- ~~**A failed optimization costs more than it could save:** 3 attempts are 6 LLM calls (7 if Agent 1 ran its LLM review), all in sequence before the user gets an answer. `MAX_OPTIMIZATION_ATTEMPTS = 3` is a guess and should be tuned on real prompts~~ **Fixed.** The orchestrator calls the Optimizer once: at most 4 Optimizer calls and 2 Validator calls (`MAX_TOOL_TURNS`, `MAX_VALIDATIONS`), and `MAX_OPTIMIZATION_ATTEMPTS` is gone (11/12/2026)
 - ~~**No minimum saving:** only a rewrite that saves 0 tokens is skipped~~ **Fixed (10/30).** A rewrite must save at least 5 tokens and 2% of the prompt, and a prompt under 15 tokens skips the Optimizer. The percentage is low because a long code block with a polite wrapper can save many tokens but few percent. All three values are guesses, to tune on real runs
 - ~~**Whether to optimize depends only on Agent 1's rule checks for prompts under 500 tokens:** e.g. the dragon prompt has 2 filler hits (the threshold is 3), so no issue is flagged and the prompt is returned as-is~~ **Fixed (10/27)**, see Agent 1's limitations: the Auditor now estimates removable tokens, and the LLM review starts at 150 tokens
 - **No cost on the result:** the docstring mentions cost savings, but `OrchestrationResult` only has `tokensSaved` and `percentSaved`
@@ -507,66 +538,131 @@ Pass `target="claude"` to count with Claude's tokenizer.
 | `test_runPipeline_first_attempt_passes`               | A rewrite that passes first time becomes `finalPrompt` and the loop stops                                       |
 | `test_runPipeline_forwards_target`                    | The target is passed to the Auditor and the Optimizer                                                             |
 | `test_runPipeline_defaults_to_chatgpt`                | Without a target, the pipeline uses `chatgpt`                                                                   |
-| `test_runPipeline_retries_with_validator_feedback`    | A rejected rewrite is retried, and Agent 2 gets that rewrite and the Validator's reason                           |
-| `test_runPipeline_passes_all_rejected_attempts`       | Every earlier rejection is passed on, not just the latest one                                                     |
+| `test_runPipeline_retries_with_validator_feedback`    | A rejected rewrite goes back to Agent 2, which revises it in the same call                                         |
 | `test_runPipeline_does_not_mutate_audit_issues`       | The retry feedback is not added to `auditResult.issues`                                                         |
-| `test_runPipeline_all_attempts_fail_returns_original` | After `MAX_OPTIMIZATION_ATTEMPTS` rejections the original is returned with `wasOptimized = False` and 0 saved |
-| `test_runPipeline_respects_max_attempts`              | With the limit set to 1, Agent 2 is called once                                                                   |
+| `test_runPipeline_all_attempts_fail_returns_original` | After `MAX_VALIDATIONS` rejections the original is returned with `wasOptimized = False` and 0 saved            |
+| `test_runPipeline_unvalidated_rewrite_is_never_returned` | Agent 2 is called once, and a changed rewrite it returns unvalidated is never used                            |
 | `test_runPipeline_no_savings_returns_original`        | A rewrite that is unchanged or longer (2 cases) is not validated, retried or returned                             |
 
 Current result: `63 passed, 2 deselected` across all five offline test files (auditor 6, optimizer 31, validator 9, orchestrator 11, tokens 6). The 2 deselected are the live validator tests.
 
 ---
 
-## Tracing with LangSmith (`tracing.py`)
+## Tracing: local, OpenTelemetry or LangSmith (`tracing.py`, `local_tracing.py`, `otel_tracing.py`)
 
-### Status: Wired up for dev and eval runs (11/10/2026). Not used in production
+### Status: OpenTelemetry backend with the GenAI semantic conventions added, safe for production with content capture off (11/16/2026). Local SQLite tracing and the `scripts/traces.py` viewer added (11/15/2026). LangSmith tracing wired up for dev and eval runs (11/10/2026). Neither is used in production
 
 ### What it does
 
-Each `runPipeline` call becomes one trace in LangSmith, showing every step and the full content of each Claude call:
+Each `runPipeline` call becomes one trace, showing every step and the full content of each Claude call:
 
 ```
 runPipeline                     metadata: target, llm, promptTypes, dbRunId (the backend's run_id)
 ├─ Auditor
 ├─ localRewrite
 └─ Optimizer
-   ├─ ChatAnthropic             one per turn: system prompt, messages, tools, reply, token usage
-   ├─ runTool                   submit_rewrite / use_local_rewrite / ask_user, and what it returned
+   ├─ optimizer [llm]           one per turn: system prompt, messages, tools, reply, token usage
+   ├─ runTool                   submit_rewrite / use_local_rewrite / ask_user, and what it returned (refusals too)
    │  └─ validateSubmission
    │     └─ Validator
-   │        └─ ChatAnthropic
-   └─ ChatAnthropic             the next turn, after a refusal or a Validator rejection
+   │        └─ validator [llm]
+   └─ optimizer [llm]           the next turn, after a refusal or a Validator rejection
 ```
 
 The database already keeps each call's tokens, cost and latency (`saveLLMCall`). A trace adds what the DB doesn't store:
-the exact request and reply, so you can see why the Validator rejected a rewrite or what the Optimizer saw on its retry.
+the exact request and reply, so you can see why the Validator rejected a rewrite or why the Optimizer used 4 turns.
 
-### To use
+Two backends, picked on every call (`tracing.activeBackend`), so call sites never change:
 
-`langsmith` is in `requirements-dev.txt` only. Add to `.env`:
+- **Local** (`LOCAL_TRACING=true`): spans go to a SQLite file on this machine, `LOCAL_TRACES_DB` or `evals/traces.sqlite`
+  (gitignored). Stdlib only, no account, no quota. Takes priority over LangSmith when both are on.
+- **OpenTelemetry** (`OTEL_TRACING=true`): spans by the GenAI semantic conventions, sent over OTLP to whatever
+  `OTEL_EXPORTER_OTLP_ENDPOINT` points at. Takes priority over LangSmith.
+- **LangSmith** (`LANGSMITH_TRACING=true`, plus `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT`; `langsmith` is in
+  `requirements-dev.txt` only).
+
+### OpenTelemetry (`otel_tracing.py`)
+
+The same tree as OpenTelemetry spans named by the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/),
+so any OpenTelemetry backend shows it as an LLM trace without code that knows about the vendor:
+
+| Step | Span | Main attributes |
+|---|---|---|
+| `runPipeline` | `invoke_workflow runPipeline` | `gen_ai.operation.name`, `gen_ai.workflow.name`, and `tokenwatching.*` (target, llm, promptTypes, dbRunId, tags) |
+| Optimizer, Validator | `invoke_agent Optimizer` / `invoke_agent Validator` | `gen_ai.agent.name`, `gen_ai.provider.name=anthropic` |
+| Each Optimizer tool call | `execute_tool submit_rewrite` (etc.) | `gen_ai.tool.name`, `gen_ai.tool.type=function` |
+| Each Claude API call | `chat claude-haiku-5-5` (kind CLIENT) | request model and max_tokens; response id, model, `finish_reasons`; `gen_ai.usage.input_tokens` (cache included), `output_tokens`, `cache_read.input_tokens`, `cache_creation.input_tokens`; `tokenwatching.cost_usd`, `tokenwatching.agent` |
+| A Validator verdict | event `gen_ai.evaluation.result` on the Validator span | `gen_ai.evaluation.name=intent_preserved`, `score.value`, `score.label` (pass/fail) |
+| Auditor, localRewrite, ... | internal span under its own name | |
+
+Under the MCP server, the MCP SDK's own `tools/call <tool>` span is the parent, so a call is one trace from the
+client's request down to each Claude call.
+
+To use:
 
 ```
-LANGSMITH_TRACING=true
-LANGSMITH_API_KEY=<your key>
-LANGSMITH_PROJECT=tokenwatching-dev
+docker run -d --rm --name jaeger -p 16686:16686 -p 4318:4318 jaegertracing/jaeger:latest     # local backend, UI on :16686
+OTEL_TRACING=true python3 scripts/run_pipeline.py "Please write me a poem about cats, thanks!"
+OTEL_TRACING=true OTEL_TRACES_EXPORTER=console python3 scripts/run_pipeline.py "..."   # spans to stderr, no backend
 ```
 
-Then run `scripts/run_pipeline.py` (traces tagged `run_pipeline`) or `scripts/eval_baseline.py` (traces tagged
-`eval` and the `--label`, with `caseId`, `category`, `expect` and `repeat` as metadata). In LangSmith, filter on
-the label tag to see one eval run, or on `caseId` to compare one case across runs.
+Other backends need only `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` (check each vendor's docs
+for the current values): a Datadog Agent or Grafana Alloy with its OTLP receiver on, Honeycomb, or LangSmith's OTLP
+endpoint (`https://api.smith.langchain.com/otel`, headers `x-api-key=...,Langsmith-Project=...`). For Azure Monitor /
+Application Insights, call the Azure Monitor OpenTelemetry distro's `configure_azure_monitor()` at startup, or run an
+OpenTelemetry Collector with its Azure Monitor exporter. `setup()` uses a provider the app already registered.
+
+Design decisions:
+
+- **Content is opt-in, so it can run in production.** Prompts, replies, system prompts, tool arguments and function
+  inputs/outputs go on spans only with `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` (the variable the
+  GenAI instrumentations use). Without it a span holds names, timings, models, token counts, cost and errors.
+- **Standard configuration only.** Exporter, endpoint, headers, service name and resource attributes come from the
+  `OTEL_*` variables, so switching vendors is a config change. `OTEL_TRACING` is the only switch of our own.
+- **`input_tokens` is the total.** The conventions want every input token counted, while Anthropic's
+  `input_tokens` leaves cached tokens out, so cache reads and writes are added in and also given apart. Cost uses
+  `config/prices.yaml` the same way `llm_calls.callFromResponse` does, so a dashboard and the DB agree.
+- **Attribute names are constants in the module**, not imports from `opentelemetry-semantic-conventions`, whose GenAI
+  attributes are deprecated there (they moved to the GenAI conventions repo).
+- **The global provider is set up on first use**, or at startup in the MCP server, so the SDK's first `tools/call`
+  span already has a provider. Batched spans are flushed at exit, so a short script loses none.
+
+### To use (local)
+
+```
+LOCAL_TRACING=true python3 scripts/run_pipeline.py "Please write me a poem about cats, thanks!"
+LOCAL_TRACING=true python3 scripts/eval_baseline.py --label phase10 --only long
+
+python3 scripts/traces.py list [--tag phase10] [--case long-system] [--errors]   # newest traces
+python3 scripts/traces.py show 9932057e [--full] [--system]                     # one trace as a tree
+python3 scripts/traces.py serve                                                  # web viewer, http://127.0.0.1:8765
+python3 scripts/traces.py prune --older-than 14d
+```
+
+`show` takes the first few characters of a trace id. Each step gets a one-line summary: an llm span's model, tokens,
+stop reason and tool calls; a `runTool` span's "refused: ..." or "ok"; a Validator span's verdict. `--full` adds
+every step's inputs and outputs and prints each Claude call as a chat (system prompts shortened unless `--system`).
+`serve` lists traces, shows the step tree and each step's inputs, outputs and metadata, with Claude calls as a chat.
+
+Eval runs: each case is one `evalCase` trace (in the opt-in flow, both passes are under it), tagged `eval` and the
+`--label`, with `caseId`, `category`, `expect` and `repeat` as metadata. Each record in the `.jsonl` gets its
+`traceId`, so `show <traceId>` opens the run behind any result.
 
 ### Design decisions
 
-- **Dev and evals only.** The prompts are what people type into ChatGPT and Claude.ai, so traces would send them to a
-  third party. The production image installs `requirements.txt` alone, so it doesn't have `langsmith` and every
-  helper in `tracing.py` does nothing. Before adding it to `requirements.txt`, hide traces' inputs and outputs first.
-- **Off unless asked.** With the package installed, nothing is sent unless `LANGSMITH_TRACING=true`.
-- **The clients are wrapped (`wrap_anthropic`), not `createMessage`.** The wrapper records the request and reply in
-  the form LangSmith shows as a chat, with token usage. The eval's `CallRecorder` still wraps the same `create`, on
-  top of that wrapper.
+- **Local and LangSmith: dev and evals only.** Both store the prompts people type in plain text. The production image installs
+  `requirements.txt` alone, so it can't reach LangSmith, and local tracing is off unless `LOCAL_TRACING` is set.
+  Keep it unset on the server.
+- **Off unless asked.** Every helper is a no-op with neither backend on, and no trace file is created.
+- **Local Claude calls are recorded in `llm_calls.createMessage` (`tracing.llmSpan`), not by wrapping the client.**
+  The backend sends each person's calls on `client.with_options(api_key=...)`, a copy a client wrapper isn't on, and
+  every Optimizer and Validator request goes through `createMessage`. For LangSmith the clients are still wrapped
+  (`wrap_anthropic`), and `llmSpan` records nothing, so no call is recorded twice.
+- **A span is written when it ends**, so a crash can leave a run's finished steps without its root; `show` still
+  prints them. Recording never raises: values JSON can't encode are stored as their fields or repr, a field over
+  1,000,000 characters is cut to a preview, and a write that fails is logged once.
 - **Arguments that aren't data are left out** of span inputs (`withoutInputs`): the hook (it holds the Supabase
-  client), `validate`, `onCall` and the Optimizer's `ToolContext`.
+  client), `validate`, `onCall` and the Optimizer's `ToolContext`, plus `self` on methods.
 
 ---
 

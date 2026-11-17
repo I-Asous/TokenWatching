@@ -2,6 +2,8 @@ import { useAuth } from '@clerk/chrome-extension';
 import { useCallback, useEffect, useRef } from 'react';
 import { runOrchestration, type OrchestrationRequest } from './orchestrator';
 import { loadApiKey } from './settings';
+import { inputTokenRate } from './pricing';
+import { loadPreferences } from './settings';
 
 export function useApi() {
   const { getToken } = useAuth();
@@ -45,7 +47,9 @@ export function useOrchestrator() {
         delete request.apiKey;
       }
       const apiBaseUrl = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
-      return await runOrchestration(apiBaseUrl, token, request, onStage, controller.signal);
+      // Send the rate the popup prices this prompt at, so the backend saves the same cost
+      const rate = inputTokenRate((await loadPreferences()).inputTokenPrices, body.target);
+      return await runOrchestration(apiBaseUrl, token, { ...body, inputTokenRate: rate }, onStage, controller.signal);
     } finally {
       controllers.current.delete(controller);
     }

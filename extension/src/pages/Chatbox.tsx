@@ -270,6 +270,20 @@ function Chatbox() {
         clarificationRounds: item.clarificationRounds + 1,
       } : item));
       setSendMessage(accepted ? "Rewrite ready." : "Your current shorter result was kept.");
+      const previous = turns.find((turn) => turn.id === turnId);
+      // the same text as the free cleanup isn't a new rewrite: nothing to fill into the chat, nothing to relabel
+      const keep = keepsPreviousResult(result, previous?.result);
+      const applied = keep ? null : await autoApplyResult(previous?.promptSource ?? null, result, promptTarget);
+      setTurns((current) => current.map((turn) => turn.id !== turnId ? turn
+        : keep || !applied
+          ? { ...turn, optimizingFurther: false, canOptimizeFurther: Boolean(result.error), furtherDetails: result,
+            furtherMessage: result.error ? "The optional rewrite failed. Your previous result was kept."
+              : result.wasOptimized ? "No further changes found. Your previous result was kept."
+                : "No replacement was accepted. Your previous result was kept." }
+          : { ...turn, result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized,
+            optimizationMessage: optimizationMessage(result), optimizingFurther: false,
+            canOptimizeFurther: false, rewrittenByLlm: true, furtherDetails: null,
+            promptSource: applied.source, applyMessage: applied.message }));
     } catch (error) {
       setTurns((current) => current.map((item) => item.id === turnId ? {
         ...item, optimizingFurther: false,

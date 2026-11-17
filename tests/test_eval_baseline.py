@@ -12,7 +12,7 @@ from agents.validator import ValidationResult
 
 def makeResult(**overrides) -> OrchestrationResult:
     fields = dict(originalPrompt="Please write a haiku about autumn.", finalPrompt="Write a haiku about autumn.",
-                  wasOptimized=True, auditResult=AuditResult(token_count=8, estimatedCost=0.0, issues=["filler"]),
+                  wasOptimized=True, auditResult=AuditResult(token_count=8, localTokenCount=8, estimatedCost=0.0, issues=["filler"]),
                   tokensSaved=1, percentSaved=12.5)
     fields.update(overrides)
     return OrchestrationResult(**fields)
@@ -166,7 +166,7 @@ def test_loadPricing_prices_the_agents_models():
 
 def test_summarize_costs():
     pricing = ({"m": {"input_tokens": 1.0, "output_tokens": 2.0, "cache_read_input_tokens": 0.5,
-                      "cache_creation_input_tokens": 3.0}}, 0.25)
+                      "cache_creation_input_tokens": 3.0, "cache_creation_1h_input_tokens": 4.0}}, 0.25)
     base = {"category": "filler", "expect": "optimize", "expectMet": True, "missingMustKeep": [],
             "rewriteProblems": [], "originalTokens": 20, "percentSaved": 0.0, "attemptPassed": [],
             **eval_baseline.summarizeCalls([])}

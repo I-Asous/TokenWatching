@@ -20,3 +20,6 @@ dist/
 
 # deepeval (eval-only) local state
 .deepeval/
+
+# Local trace store (agents/local_tracing.py), holds prompts in plain text
+evals/traces.sqlite*
