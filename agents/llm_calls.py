@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 from anthropic import APIError
 
+from agents import redaction
 from agents.tracing import llmSpan
 
 logger = logging.getLogger(__name__)
@@ -135,15 +136,20 @@ def callFromResponse(agent: str, model: str, response, latencyMs: int) -> LLMCal
 * 4. Without onCall, nothing is measured, so callers and tests that don't record calls work as before.
 * 5. With runApiKey set, the request is sent with that key instead of the client's own (a copy of the client).
 * 6. With local tracing on (agents/tracing.py), the request and its reply (or error) are recorded as an "llm" span.
+* 7. Inside a redaction session (runPipeline's, agents/redaction.py), private values are masked in what's sent and
+*    restored in the reply's text and tool calls before it's returned. The trace records what was actually sent and
+*    received: the masked versions.
 """
 def createMessage(client, agent: str, onCall: OnCall | None, **request):
     if apiKey := runApiKey.get():
         client = client.with_options(api_key=apiKey)
+    redactor = redaction.current()
+    sent = redactor.maskRequest(request) if redactor else request
     started = time.monotonic()
     try:
         #With local tracing on, the request and reply are recorded as an "llm" span (agents/tracing.py)
-        with llmSpan(agent, request) as span:
-            response = client.messages.create(**request)
+        with llmSpan(agent, sent) as span:
+            response = client.messages.create(**sent)
             span.outputs = response
     except APIError as error:
         if onCall:
@@ -152,4 +158,6 @@ def createMessage(client, agent: str, onCall: OnCall | None, **request):
         raise
     if onCall:
         onCall(callFromResponse(agent, request["model"], response, elapsedMs(started)))
+    if redactor:
+        redactor.unmaskResponse(response)
     return response
