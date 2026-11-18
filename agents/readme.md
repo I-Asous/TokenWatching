@@ -827,7 +827,7 @@ It's used in two places:
 
 ## Vagueness detection (`vagueness.py`)
 
-### Status: Working and tested offline. The report is on every `OrchestrationResult` and in the backend response; the extension doesn't show it yet (10/26/2026)
+### Status: Working and tested offline. The report is on every `OrchestrationResult` and in the backend response; the extension asks its questions under a vague result and sends the answers back (11/18/2026)
 
 ### What it does
 

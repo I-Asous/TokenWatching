@@ -847,6 +847,32 @@ input:not(:placeholder-shown) + .lableLine {
 .optimize-further-button:hover { background: #40549f; }
 .optimize-further-button:disabled { opacity: 0.55; cursor: wait; }
 .optimize-further-button:focus-visible { outline: 2px solid #5268bc; outline-offset: 3px; }
+.optimize-further-button:disabled:not(:hover) { cursor: not-allowed; }
+
+.clarifying-questions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid #cbd5ed;
+  border-radius: 8px;
+  background: #f5f7fd;
+  color: #24324f;
+  font-size: 12px;
+}
+.clarifying-questions label { display: flex; flex-direction: column; gap: 4px; }
+.clarifying-questions input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid #b7c2e0;
+  border-radius: 6px;
+  font: inherit;
+}
+.clarifying-questions input:focus-visible { outline: 2px solid #5268bc; outline-offset: 1px; }
+.clarifying-questions small { color: #5a6788; }
+.clarifying-questions .optimize-further-button { align-self: flex-start; margin-top: 2px; }
 
 .progress { display: flex; align-items: center; gap: 10px; color: #354a76; }
 .spinner {

@@ -105,7 +105,7 @@ The extension's default response (`agents/local_rewrite.py`). It deletes the gre
 
 ### Vague Prompts
 
-`agents/vagueness.py` rates how vague a prompt is ("fix this" with nothing attached, "make it better") and suggests clarifying questions. The Optimizer never fills a gap with a guess: it keeps the prompt as vague as it was, or calls `ask_user`. The API takes the answers back (`answers` on the request) and works them into the rewrite. The extension currently shows the questions and asks the person to add the details and submit again.
+`agents/vagueness.py` rates how vague a prompt is ("fix this" with nothing attached, "make it better") and suggests clarifying questions. The Optimizer never fills a gap with a guess: it keeps the prompt as vague as it was, or calls `ask_user`. The API takes the answers back (`answers` on the request) and works them into the rewrite. The extension shows the questions under a vague result with a field for each (`ClarifyingQuestions.tsx`). Answering sends the original prompt again with every answer so far: with an Anthropic API key the AI rewrite works them in, and without one the free pass adds them to the end of the prompt ("Make it clearer" can still work them in later). When the AI rewrite asks its own questions (`needsClarification`), they get the same fields.
 
 ### Token Counting and Cost
 

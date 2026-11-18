@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useOrchestrator } from "../api";
-import { keepsPreviousResult, optimizationMessage, STAGE_MESSAGES, type OrchestrationResponse } from "../orchestrator";
+import { clarifyingQuestions, keepsPreviousResult, mergeAnswers, optimizationMessage, STAGE_MESSAGES,
+  type ClarifyingAnswer, type OrchestrationResponse } from "../orchestrator";
+import ClarifyingQuestions from "../components/ClarifyingQuestions";
 import ValidationScore from "../components/ValidationScore";
 import RemovedPromptText from "../components/RemovedPromptText";
 import DetailsHeader from "../components/DetailsHeader";
@@ -26,6 +28,10 @@ type ChatTurn = {
   furtherMessage: string | null;
   promptSource: PromptSource | null;
   applyMessage: string | null;
+  // answers given so far to clarifying questions, sent with the original prompt on every later run
+  answers: ClarifyingAnswer[];
+  // questions still open under the result
+  questions: string[];
 };
 
 const MAX_PROMPT_LENGTH = 20000;
@@ -124,7 +130,7 @@ function Chatbox() {
       { id: turnId, prompt: txtPrompt, target, result: null, status: "processing", wasOptimized: null,
         optimizationMessage: null, details: null, stage: null, canOptimizeFurther: false,
         optimizingFurther: false, furtherDetails: null, rewrittenByLlm: false, furtherMessage: null,
-        promptSource: null, applyMessage: null },
+        promptSource: null, applyMessage: null, answers: [], questions: [] },
     ]);
 
     try {
@@ -144,6 +150,7 @@ function Chatbox() {
               promptSource,
               canOptimizeFurther: Boolean(result.canOptimizeFurther),
               optimizationMessage: optimizationMessage(result),
+              questions: clarifyingQuestions(result),
             }
           : turn,
       ));
@@ -174,11 +181,20 @@ function Chatbox() {
     setSendMessage("");
     setTurns((current) => current.map((turn) => turn.id === turnId
       ? { ...turn, optimizingFurther: true, stage: null, furtherMessage: null } : turn));
+    const previous = turns.find((turn) => turn.id === turnId);
     try {
-      const result = await runOrchestrator({ prompt, target: promptTarget, optimizeFurther: true, apiKey },
+      // answers given to the free questions are worked in by the rewrite
+      const result = await runOrchestrator({ prompt, target: promptTarget, optimizeFurther: true, apiKey,
+        answers: previous?.answers ?? [] },
         (stage) => setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, stage } : turn)));
       window.dispatchEvent(new Event("prompt-history-updated"));
-      const previous = turns.find((turn) => turn.id === turnId);
+      // the rewrite chose to ask instead: nothing is rewritten until the person answers its questions
+      if (result.needsClarification) {
+        setTurns((current) => current.map((turn) => turn.id !== turnId ? turn
+          : { ...turn, optimizingFurther: false, canOptimizeFurther: false, furtherDetails: result,
+            questions: clarifyingQuestions(result, turn.answers), furtherMessage: optimizationMessage(result) }));
+        return;
+      }
       // the same text as the free cleanup isn't a new rewrite: nothing to fill into the chat, nothing to relabel
       const keep = keepsPreviousResult(result, previous?.result);
       const applied = keep ? null : await autoApplyResult(previous?.promptSource ?? null, result, promptTarget);
@@ -190,12 +206,52 @@ function Chatbox() {
                 : "No replacement was accepted. Your previous result was kept." }
           : { ...turn, result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized,
             optimizationMessage: optimizationMessage(result), optimizingFurther: false,
-            canOptimizeFurther: false, rewrittenByLlm: true, furtherDetails: null,
+            canOptimizeFurther: false, rewrittenByLlm: true, furtherDetails: null, questions: [],
             promptSource: applied.source, applyMessage: applied.message }));
     } catch (error) {
       setSendError(error instanceof Error ? error.message : "Could not reach the backend.");
       setTurns((current) => current.map((turn) => turn.id === turnId
         ? { ...turn, optimizingFurther: false, furtherMessage: "The optional rewrite failed. Your previous result was kept." } : turn));
+    } finally {
+      setIsSending(false);
+    }
+  }
+
+  // Runs the original prompt again with every answer so far. With an API key the AI rewrite works them in;
+  // without one the free pass adds them to the end of the prompt. Either result includes the answers, so it
+  // replaces the previous one even when the rewrite failed
+  async function answerQuestions(turnId: number, added: ClarifyingAnswer[]) {
+    if (isSending) return;
+    const turn = turns.find((item) => item.id === turnId);
+    if (!turn) return;
+    const answers = mergeAnswers(turn.answers, added);
+    const apiKey = await loadApiKey().catch(() => "");
+    setIsSending(true);
+    setSendError("");
+    setSendMessage("");
+    setTurns((current) => current.map((item) => item.id === turnId
+      ? { ...item, optimizingFurther: true, stage: null, furtherMessage: null } : item));
+    try {
+      const result = await runOrchestrator(
+        { prompt: turn.prompt, target: turn.target, answers, ...(apiKey ? { optimizeFurther: true, apiKey } : {}) },
+        (stage) => setTurns((current) => current.map((item) => item.id === turnId ? { ...item, stage } : item)));
+      window.dispatchEvent(new Event("prompt-history-updated"));
+      const rewritten = Boolean(apiKey && result.wasOptimized && !result.error);
+      setTurns((current) => current.map((item) => item.id !== turnId ? item
+        : { ...item, result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized,
+          optimizationMessage: optimizationMessage(result), optimizingFurther: false, answers,
+          questions: clarifyingQuestions(result, answers), canOptimizeFurther: Boolean(result.canOptimizeFurther),
+          rewrittenByLlm: rewritten, furtherDetails: null,
+          furtherMessage: result.needsClarification ? optimizationMessage(result)
+            : rewritten ? "Your answers were worked into the prompt." : "Your answers were added to the prompt." }));
+      const applied = await autoApplyResult(turn.promptSource, result, turn.target);
+      setTurns((current) => current.map((item) => item.id === turnId
+        ? { ...item, promptSource: applied.source, applyMessage: applied.message } : item));
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : "Could not reach the backend.");
+      setTurns((current) => current.map((item) => item.id === turnId
+        ? { ...item, optimizingFurther: false, furtherMessage: "Your answers couldn't be added. Your previous result was kept." }
+        : item));
     } finally {
       setIsSending(false);
     }
@@ -208,7 +264,7 @@ function Chatbox() {
     const hasAuditData = Boolean(details.auditResult?.severity || details.auditResult?.issues?.length
       || typeof details.auditResult?.token_count === "number" || selectedDetails.prompt !== details.finalPrompt);
     const hasOptimizerData = Boolean(optimizerAttempts.length || details.changes?.length || details.promptTypes?.length
-      || details.questions?.length || typeof details.tokensSaved === "number");
+      || details.questions?.length || selectedDetails.answers.length || typeof details.tokensSaved === "number");
 
     return (
       <div className="Board1 optimization-details">
@@ -246,8 +302,13 @@ function Chatbox() {
             </p>}
             {Boolean(details.changes?.length) && <ul>{details.changes?.map((change, index) => <li key={index}>{change}</li>)}</ul>}
           </>}
-          {details.needsClarification && <>
-            <ul>{details.questions?.map((question, index) => <li key={index}>{question}</li>)}</ul>
+          {(selectedDetails.answers.length > 0 || details.needsClarification) && <>
+            <strong>Clarifying questions</strong>
+            <ul>
+              {selectedDetails.answers.map((item, index) => <li key={`a${index}`}>{item.question} → {item.answer}</li>)}
+              {details.needsClarification && clarifyingQuestions(details, selectedDetails.answers)
+                .map((question, index) => <li key={`q${index}`}>{question}</li>)}
+            </ul>
           </>}
           {details.promptTypes?.length ? <p>Prompt type: {details.promptTypes.join(", ")}</p> : null}
           <PromptCost target={selectedDetails.target} originalTokens={details.auditResult?.token_count} tokensSaved={details.tokensSaved} />
@@ -301,6 +362,9 @@ function Chatbox() {
                         : turn.optimizationMessage}
                     </small>
                     {turn.optimizingFurther && <StageProgress stage={turn.stage} />}
+                    {turn.questions.length > 0 && !turn.optimizingFurther && <ClarifyingQuestions
+                      key={turn.questions.join("\n")} questions={turn.questions} disabled={isSending}
+                      aiRewrite={Boolean(hasApiKey)} onSubmit={(answers) => void answerQuestions(turn.id, answers)} />}
                     {turn.canOptimizeFurther && !turn.optimizingFurther && <button type="button"
                       className="optimize-further-button" disabled={isSending}
                       onClick={() => void optimizeFurther(turn.id, turn.prompt, turn.target)}>Make it clearer</button>}
