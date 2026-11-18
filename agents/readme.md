@@ -827,7 +827,7 @@ It's used in two places:
 
 ## Vagueness detection (`vagueness.py`)
 
-### Status: Working and tested offline. The report is on every `OrchestrationResult` and in the backend response; the extension doesn't show it yet (10/26/2026)
+### Status: Working and tested offline. The report is on every `OrchestrationResult` and in the backend response; the extension asks its questions under a vague result and sends the answers back (11/18/2026)
 
 ### What it does
 
@@ -835,7 +835,7 @@ It's used in two places:
 
 | Kind            | Points | Example                                              | Question                                                                       |
 | --------------- | ------ | ---------------------------------------------------- | ------------------------------------------------------------------------------ |
-| missing slot    | 2      | "Compare React and Vue." (no criteria)               | "What should they be judged on: price, speed, ease of use, or something else?" |
+| missing slot    | 2      | "Review my PR." (nothing to look for)                | "What should I look for in the PR: bugs, readability, design, performance, or something else?" |
 | empty reference | 2      | "Fix **this**." with nothing attached          | "What does "this" refer to? Paste it or name it."                              |
 | judgement word  | 1      | "Make it **better**."                          | "What would "better" look like when it's done?"                                |
 | fuzzy amount    | 1      | "Add **a few** examples."                      | "How much is "a few"? Give a number if it matters."                            |
@@ -843,7 +843,7 @@ It's used in two places:
 | open scope      | 1      | "Add **anything else you think is relevant**." | "What exactly should ... cover?"                                               |
 | optional        | 0      | "**Maybe** add tests."                         | none: it's protected, not vague                                                |
 
-Missing slots depend on the task (`intent.py`): fix needs the input and what goes wrong, generate needs a length (long-form writing), a language (code) and an audience (writing for readers), transform needs a direction ("improve" toward what?) or a target language/format, compare needs criteria, classify needs categories, and an `unclear` task is missing the action itself. The report has the `score`, a `level` ("clear" under 2, "somewhat vague" from 2, "vague" from 4), up to 3 `questions` (highest points first) and the `optionalParts`.
+Missing slots depend on the task (`intent.py`): fix needs the input and what goes wrong, generate needs a length (long-form writing), a language (code) and an audience (writing for readers), transform needs a direction ("improve" toward what?) or a target language/format, compare needs criteria, classify needs categories, and an `unclear` task is missing the action itself (unless it describes a problem: "my script keeps crashing, can you help?" is a fix). Each slot's question offers options that fit what the task is about (`domainOf()`: code, writing, design, data or study, read from the object first and then the sentence), so a PR review is asked about bugs and readability rather than price, and "fix the formatting" isn't asked for an error message. Two slots apply to any task: a programming request with no language ("Explain recursion", "How do I reverse a list?", "I want to learn to code") asks which language, unless the person's own code is the subject (pasting it shows the language); and a broad school subject with no topic ("Help me with my math homework", "Teach me the basics of chemistry") asks which topic, with options that fit the subject. The report has the `score`, a `level` ("clear" under 2, "somewhat vague" from 2, "vague" from 4), up to 3 `questions` (highest points first) and the `optionalParts`.
 
 ### The Optimizer never resolves vagueness
 
@@ -860,7 +860,9 @@ Missing slots depend on the task (`intent.py`): fix needs the input and what goe
 - **Templates, not an LLM, for the questions:** each signal already knows what's missing, so the question costs nothing
 - **Slots are looked for in the whole prompt:** "Write a blog post. It's for developers." fills the audience in another sentence
 - **Code, URLs, quoted and pasted text are the user's material, not their wording:** they're removed before looking for vague words, and they count as attached input for "this" / "the file"
-- **One gap counts once:** "Fix this." reports the empty "this", not also "what to fix". Repeated length words ("quick... short... nothing too long or detailed") are one signal
+- **One gap counts once:** "Fix this." reports the empty "this", not also "what to fix". A direction question that quotes a judgement word ('What should "cleaner" mean for the code...') replaces that word's own question. Repeated length words ("quick... short... nothing too long or detailed") are one signal
+- **Material first:** among questions with equal points, "What does 'it' refer to?" comes before the rest, since nothing else can be answered until the person says what "it" is
+- **Small talk isn't vague:** "Good morning", "I hope your day is going great" and "Thanks, that's perfect!" aren't judgement words (`isSmallTalk()`)
 - **Checked against the Optimizer's own examples:** all of them score 0 or 1, so specific prompts don't get questions
 
 ### Known limitations / things to revisit

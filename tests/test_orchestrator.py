@@ -397,7 +397,7 @@ def test_runPipeline_attaches_vagueness(fakeAgents):
     fakeAgents(issues=[])
     result = orchestrator.runPipeline("Make it better.")
     assert result.vagueness.level == "vague"
-    assert result.vagueness.questions[0].startswith("Improve it toward what")
+    assert result.vagueness.questions[0] == 'What does "it" refer to? Paste it or name it.'
 
 #A rewrite that turns an option into a requirement is refused without a Validator call
 def test_runPipeline_dropped_option_skips_validator(fakeAgents):

@@ -6,7 +6,7 @@ const { outputFiles } = buildSync({
   entryPoints: [new URL("../src/orchestrator.ts", import.meta.url).pathname],
   bundle: true, platform: "node", format: "esm", write: false,
 });
-const { runOrchestration, keepsPreviousResult } = await import(
+const { runOrchestration, keepsPreviousResult, clarifyingQuestions, mergeAnswers, MAX_ANSWERS } = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`
 );
 
@@ -129,4 +129,47 @@ test("Claude targets are preserved for cleanup and optional rewrites", async () 
     socket.message({ stage: "done", result });
     await promise;
   }
+});
+
+test("answers to clarifying questions are sent with the original prompt", async () => {
+  const answers = [{ question: "Which math topic is it?", answer: "Algebra" }];
+  const { promise, socket } = start({ prompt: "Help me with my math homework.", target: "chatgpt", answers });
+  socket.open();
+  assert.deepEqual(socket.request.answers, answers);
+  assert.equal(socket.request.prompt, "Help me with my math homework.");
+  socket.message({ stage: "done", result });
+  await promise;
+});
+
+const vague = { level: "vague", score: 4, questions: ["Which math topic is it?", "Who is it for?"] };
+
+test("the free questions are asked only for a vague prompt", () => {
+  assert.deepEqual(clarifyingQuestions({ ...result, vagueness: vague }), vague.questions);
+  assert.deepEqual(clarifyingQuestions({ ...result, vagueness: { ...vague, level: "somewhat vague" } }), vague.questions);
+  assert.deepEqual(clarifyingQuestions({ ...result, vagueness: { ...vague, level: "clear" } }), []);
+  assert.deepEqual(clarifyingQuestions(result), []);
+});
+
+test("the AI rewrite's own questions win over the free ones", () => {
+  const asked = { ...result, vagueness: vague, needsClarification: true, questions: ["What's the deadline?"] };
+  assert.deepEqual(clarifyingQuestions(asked), ["What's the deadline?"]);
+});
+
+test("answered questions aren't asked again, and nothing is asked past the limit", () => {
+  const withVagueness = { ...result, vagueness: vague };
+  assert.deepEqual(clarifyingQuestions(withVagueness, [{ question: " which MATH topic is it? ", answer: "Algebra" }]),
+    ["Who is it for?"]);
+  const many = Array.from({ length: MAX_ANSWERS }, (_, index) => ({ question: `Q${index}?`, answer: "yes" }));
+  assert.deepEqual(clarifyingQuestions(withVagueness, many), []);
+});
+
+test("answers are merged: blanks dropped, a newer answer replaces the older one, at most 10 sent", () => {
+  const merged = mergeAnswers(
+    [{ question: "Who is it for?", answer: "Kids" }, { question: "How long?", answer: "Short" }],
+    [{ question: " who is it for? ", answer: " Adults " }, { question: "Which tone?", answer: "   " }]);
+  assert.deepEqual(merged, [{ question: "How long?", answer: "Short" }, { question: "who is it for?", answer: "Adults" }]);
+  const many = Array.from({ length: 12 }, (_, index) => ({ question: `Q${index}?`, answer: "yes" }));
+  const capped = mergeAnswers([], many);
+  assert.equal(capped.length, 10);
+  assert.equal(capped[0].question, "Q2?");
 });
