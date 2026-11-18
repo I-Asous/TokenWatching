@@ -1,7 +1,4 @@
-import "chart.js/auto";
-import { Chart, type Plugin } from "chart.js";
 import { useEffect, useState } from "react";
-import { Bar } from "react-chartjs-2";
 import { useApi } from "../api";
 import type { PromptActivity } from "../types";
 import { usePreferences } from "../hooks/usePreferences";
@@ -9,32 +6,25 @@ import { formatUsd, inputTokenCost, inputTokenRate } from "../pricing";
 
 type StatsRange = "today" | "week" | "month";
 
-Chart.defaults.font.family = "Inter, Arial, sans-serif";
-
-const beforeBarColor = "#A7C7E7";
-const afterBarColor = "#B7E4C7";
-
-const barValueLabels: Plugin<"bar"> = {
-  id: "barValueLabels",
-  afterDatasetsDraw(chart) {
-    const ctx = chart.ctx;
-    ctx.save();
-    ctx.font = "600 10px Inter, Arial, sans-serif";
-    ctx.fillStyle = "#171717";
-    ctx.textAlign = "center";
-
-    chart.data.datasets.forEach((dataset, datasetIndex) => {
-      const meta = chart.getDatasetMeta(datasetIndex);
-      ctx.fillStyle = datasetIndex === 1 ? "#2E7D32" : "#171717";
-      meta.data.forEach((bar, index) => {
-        const { x, y } = bar.getProps(["x", "y"], true);
-        ctx.fillText(Number(dataset.data[index]).toLocaleString(undefined, { maximumFractionDigits: 0 }), x, y - 7);
-      });
-    });
-
-    ctx.restore();
-  },
+type ChartBucket = {
+  key: string;
+  label: string;
+  sublabel?: string | undefined;
+  isCurrent: boolean;
+  isUpcoming: boolean;
+  original: number;
+  optimized: number;
 };
+
+const PLOT_HEIGHT = 150;
+
+function formatTokens(value: number): string {
+  return value.toLocaleString(undefined, { maximumFractionDigits: 0 });
+}
+
+function formatDiff(value: number): string {
+  return value > 0 ? `\u2212${formatTokens(value)}` : `+${formatTokens(-value)}`;
+}
 
 function dateKey(value: string | Date): string {
   const date = typeof value === "string" ? new Date(value) : value;
@@ -98,11 +88,6 @@ export default function Stats() {
       ? "This Week"
       : new Date(Number(selectedMonth.slice(0, 4)), Number(selectedMonth.slice(5, 7)) - 1, 1)
           .toLocaleString(undefined, { month: "long", year: "numeric" });
-  const chartHeading = selectedRange === "today"
-    ? "Amount Saved Today"
-    : selectedRange === "week"
-      ? "Amount Saved This Week"
-      : `Amount Saved in ${periodName}`;
   const periodTokensSaved = sumSaved(periodRecords);
   const pricedSavings = preferences ? periodRecords.flatMap((record) => {
     const cost = inputTokenCost(record.tokens_saved, inputTokenRate(preferences.inputTokenPrices, record.target));
@@ -121,45 +106,54 @@ export default function Stats() {
 
   const [year = new Date().getFullYear(), month = new Date().getMonth() + 1] = selectedMonth.split("-").map(Number);
   const daysInMonth = new Date(year, month, 0).getDate();
-  const weekCount = Math.ceil(daysInMonth / 7);
-  const monthChartLabels = Array.from({ length: weekCount }, (_, index) => {
-    const startDay = index * 7 + 1;
-    const endDay = Math.min(startDay + 6, daysInMonth);
-    const monthName = new Date(year, month - 1, 1).toLocaleString(undefined, { month: "short" });
-    return `${monthName} ${startDay}–${endDay}`;
-  });
-  const chartLabels = selectedRange === "today"
-    ? ["Today"]
-    : selectedRange === "week"
-      ? Array.from({ length: 7 }, (_, index) => {
-          const day = new Date(weekStart);
-          day.setDate(day.getDate() + index);
-          return day.toLocaleDateString(undefined, { weekday: "short", day: "numeric" });
-        })
-      : monthChartLabels;
-  const chartWeeks = selectedRange === "today"
-    ? [todayRecords]
-    : selectedRange === "week"
-      ? Array.from({ length: 7 }, (_, index) => {
-          const day = new Date(weekStart);
-          day.setDate(day.getDate() + index);
-          const key = dateKey(day);
-          return weekRecords.filter((record) => dateKey(record.org_prompt_input_time) === key);
-        })
-      : monthChartLabels.map((_, index) => {
-          const startDay = index * 7 + 1;
-          const endDay = Math.min(startDay + 6, daysInMonth);
-          return monthRecords.filter((record) => {
-            const day = new Date(record.org_prompt_input_time).getDate();
-            return day >= startDay && day <= endDay;
-          });
+  const isCurrentMonth = selectedMonth === thisMonth();
+  const todayDate = new Date().getDate();
+  const sumOriginal = (items: PromptActivity[]) =>
+    items.reduce((sum, record) => sum + (record.org_prompt_tokens ?? 0), 0);
+  const sumOptimized = (items: PromptActivity[]) =>
+    items.reduce((sum, record) => sum + (record.optimized_prompt_tokens ?? record.org_prompt_tokens ?? 0), 0);
+
+  const chartBuckets: ChartBucket[] = selectedRange === "week"
+    ? Array.from({ length: 7 }, (_, index) => {
+        const day = new Date(weekStart);
+        day.setDate(day.getDate() + index);
+        const key = dateKey(day);
+        const dayRecords = weekRecords.filter((record) => dateKey(record.org_prompt_input_time) === key);
+        return {
+          key,
+          label: day.toLocaleDateString(undefined, { weekday: "short", day: "numeric" }),
+          sublabel: key === today ? "Today" : undefined,
+          isCurrent: key === today,
+          isUpcoming: key > today,
+          original: sumOriginal(dayRecords),
+          optimized: sumOptimized(dayRecords),
+        };
+      })
+    : Array.from({ length: Math.ceil(daysInMonth / 7) }, (_, index) => {
+        const startDay = index * 7 + 1;
+        const endDay = Math.min(startDay + 6, daysInMonth);
+        const bucketRecords = monthRecords.filter((record) => {
+          const day = new Date(record.org_prompt_input_time).getDate();
+          return day >= startDay && day <= endDay;
         });
-  const originalTokenValues = chartWeeks.map((week) =>
-    week.reduce((sum, record) => sum + (record.org_prompt_tokens ?? 0), 0),
-  );
-  const afterTokenValues = chartWeeks.map((week) =>
-    week.reduce((sum, record) => sum + (record.optimized_prompt_tokens ?? record.org_prompt_tokens ?? 0), 0),
-  );
+        const isCurrent = isCurrentMonth && todayDate >= startDay && todayDate <= endDay;
+        return {
+          key: `${selectedMonth}-${startDay}`,
+          label: `${startDay}\u2013${endDay}`,
+          sublabel: isCurrent ? "Now" : undefined,
+          isCurrent,
+          isUpcoming: isCurrentMonth && startDay > todayDate,
+          original: sumOriginal(bucketRecords),
+          optimized: sumOptimized(bucketRecords),
+        };
+      });
+  const chartOriginalTotal = chartBuckets.reduce((sum, bucket) => sum + bucket.original, 0);
+  const chartOptimizedTotal = chartBuckets.reduce((sum, bucket) => sum + bucket.optimized, 0);
+  const chartSaved = chartOriginalTotal - chartOptimizedTotal;
+  const chartSavedPercent = chartOriginalTotal > 0 ? Math.round((chartSaved / chartOriginalTotal) * 100) : 0;
+  const chartMax = Math.max(1, ...chartBuckets.map((bucket) => Math.max(bucket.original, bucket.optimized)));
+  const barHeight = (value: number) => (value > 0 ? Math.max(3, Math.round((value / chartMax) * PLOT_HEIGHT)) : 0);
+  const chartEyebrow = selectedRange === "week" ? "Saved this week" : `Saved in ${periodName}`;
 
   return (
     <div className="Board1 stats-page">
@@ -218,13 +212,17 @@ export default function Stats() {
         </section>
       </div>
 
-      {selectedRange !== "today" && (
-        <div className="stats-heading">
-          <h4>{chartHeading}</h4>
-          {selectedRange === "month" && (
-            <label className="stats-filter">
-              Month
+      {isLoading && <p role="status">Loading stats…</p>}
+      {loadError && <p role="alert">Could not load stats: {loadError}</p>}
+      {!isLoading && !loadError && records.length === 0 && <p>No prompt data yet.</p>}
+
+      {selectedRange !== "today" && !isLoading && !loadError && (
+        <section className="savings-chart-card" aria-label={`Original and optimized tokens for ${periodName.toLowerCase()}`}>
+          <div className="savings-chart-header">
+            <h5 className="savings-chart-eyebrow">{chartEyebrow}</h5>
+            {selectedRange === "month" && (
               <input
+                className="savings-chart-month"
                 type="month"
                 value={selectedMonth}
                 max={thisMonth()}
@@ -233,54 +231,69 @@ export default function Stats() {
                 }}
                 aria-label="Choose stats month"
               />
-            </label>
-          )}
-        </div>
-      )}
-
-      {isLoading && <p role="status">Loading stats…</p>}
-      {loadError && <p role="alert">Could not load stats: {loadError}</p>}
-      {!isLoading && !loadError && records.length === 0 && <p>No prompt data yet.</p>}
-
-      {selectedRange !== "today" && (
-        <div className="stats-bar-chart" aria-label={`Original and optimized tokens for ${periodName.toLowerCase()}`}>
-          <Bar
-            data={{
-              labels: chartLabels,
-              datasets: [
-                {
-                  label: "Original tokens",
-                  data: originalTokenValues,
-                  backgroundColor: beforeBarColor,
-                  borderRadius: 5,
-                },
-                {
-                  label: "After optimization",
-                  data: afterTokenValues,
-                  backgroundColor: afterBarColor,
-                  borderRadius: 5,
-                },
-              ],
-            }}
-            options={{
-              responsive: true,
-              maintainAspectRatio: false,
-              layout: { padding: { top: 18 } },
-              plugins: { legend: { display: true, position: "top" } },
-              scales: {
-                y: {
-                  beginAtZero: true,
-                  ticks: {
-                    precision: 0,
-                    callback: (value) => Number(value).toLocaleString(undefined, { maximumFractionDigits: 0 }),
-                  },
-                  title: { display: true, text: "Tokens" },
-                },
-              },
-            }}
-            plugins={[barValueLabels]}
-          />
-        </div>
+            )}
+          </div>
+          <div className="savings-chart-headline">
+            <strong>{formatTokens(chartSaved)} {Math.abs(chartSaved) === 1 ? "token" : "tokens"}</strong>
+            {chartSaved !== 0 && (
+              <span className={chartSaved > 0 ? "savings-pill" : "savings-pill savings-pill-negative"}>
+                {chartSaved > 0 ? "\u2212" : "+"}{Math.abs(chartSavedPercent)}%
+              </span>
+            )}
+          </div>
+          <p className="savings-chart-summary">
+            {formatTokens(chartOriginalTotal)} {chartOriginalTotal === 1 ? "token" : "tokens"} → {formatTokens(chartOptimizedTotal)} after optimization
+          </p>
+          <ul className="savings-chart-legend">
+            <li><span className="legend-swatch legend-swatch-original" />Original</li>
+            <li><span className="legend-swatch legend-swatch-optimized" />Optimized</li>
+            <li><span className="legend-swatch legend-swatch-upcoming" />Upcoming</li>
+          </ul>
+          <div className="savings-chart-plot" style={{ ["--plot-height" as string]: `${PLOT_HEIGHT}px` }}>
+            {chartBuckets.map((bucket) => {
+              const diff = bucket.original - bucket.optimized;
+              return (
+                <div key={bucket.key} className="savings-chart-column">
+                  <div className="savings-chart-bars">
+                    {bucket.isUpcoming ? (
+                      <div className="savings-chart-upcoming" aria-label={`${bucket.label}: upcoming`} />
+                    ) : bucket.original > 0 || bucket.optimized > 0 ? (
+                      <div className="savings-chart-group">
+                        {diff !== 0 && (
+                          <span className={diff > 0 ? "savings-pill savings-pill-small" : "savings-pill savings-pill-small savings-pill-negative"}>
+                            {formatDiff(diff)}
+                          </span>
+                        )}
+                        <div className="savings-chart-pair">
+                          <div className="savings-chart-bar-wrap">
+                            <span className="savings-chart-value">{formatTokens(bucket.original)}</span>
+                            <div
+                              className="savings-chart-bar savings-chart-bar-original"
+                              style={{ height: barHeight(bucket.original) }}
+                              title={`${bucket.label}: ${formatTokens(bucket.original)} original tokens`}
+                            />
+                          </div>
+                          <div className="savings-chart-bar-wrap">
+                            <span className="savings-chart-value savings-chart-value-optimized">{formatTokens(bucket.optimized)}</span>
+                            <div
+                              className="savings-chart-bar savings-chart-bar-optimized"
+                              style={{ height: barHeight(bucket.optimized) }}
+                              title={`${bucket.label}: ${formatTokens(bucket.optimized)} tokens after optimization`}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className={bucket.isCurrent ? "savings-chart-label current" : "savings-chart-label"}>
+                    <span>{bucket.label}</span>
+                    {bucket.sublabel && <span className="savings-chart-sublabel">{bucket.sublabel}</span>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
     </div>
   );
