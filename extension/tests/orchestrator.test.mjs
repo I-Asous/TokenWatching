@@ -50,6 +50,15 @@ test("free cleanup authenticates, streams progress, returns details and closes",
   assert.equal(socket.onclose, null);
 });
 
+test("attached files are sent with the run", async () => {
+  const context = [{ type: "file", file_link: "user/a.pdf", metadata: { name: "spec.pdf", size: 3, mime: "application/pdf" } }];
+  const { promise, socket } = start({ prompt: "Summarize this", target: "claude", context });
+  socket.open();
+  assert.deepEqual(socket.request.context, context);
+  socket.message({ stage: "done", result });
+  await promise;
+});
+
 test("optional rewrite requests the full pass and retains validation details", async () => {
   const { promise, socket, stages } = start({ prompt: result.originalPrompt, target: "chatgpt", optimizeFurther: true });
   socket.open();
