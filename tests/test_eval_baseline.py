@@ -2,6 +2,7 @@
 Offline tests for the eval runner (scripts/eval_baseline.py) and its eval set. No API calls:
 runPipeline and the agents' clients are faked.
 """
+import json
 from types import SimpleNamespace
 import pytest
 from scripts import eval_baseline
@@ -58,13 +59,58 @@ def test_outcomeOf():
 
 
 def test_expectMet_counts_vague_unchanged_as_ask():
-    from agents.vagueness import VaguenessReport
-    vague = makeResult(wasOptimized=False, vagueness=VaguenessReport(level="vague", questions=["Which essay?"]))
-    clear = makeResult(wasOptimized=False)
-    assert eval_baseline.expectMet("ask", "unchanged", vague) is True
-    assert eval_baseline.expectMet("ask", "unchanged", clear) is False
-    assert eval_baseline.expectMet("unchanged", "unchanged", vague) is True
-    assert eval_baseline.expectMet(None, "unchanged", clear) is None
+    vague = {"outcome": "unchanged", "vaguenessLevel": "vague", "vaguenessQuestions": ["Which essay?"]}
+    clear = {"outcome": "unchanged", "vaguenessLevel": "clear", "vaguenessQuestions": []}
+    assert eval_baseline.expectMet("ask", vague, "Fix my essay.") is True
+    assert eval_baseline.expectMet("ask", clear, "Fix my essay.") is False
+    assert eval_baseline.expectMet("unchanged", vague, "Fix my essay.") is True
+    assert eval_baseline.expectMet(None, clear, "Fix my essay.") is None
+
+
+#A changed prompt is scored by the eval set's own bar (build_eval_set.measuredLabel: 5 tokens and 2% on o200k_base)
+def changed(outcome: str, finalPrompt: str, **fields) -> dict:
+    return {"outcome": outcome, "finalPrompt": finalPrompt, "missingMustKeep": [], "rewriteProblems": [], **fields}
+
+
+LONE_PLEASE = "Please explain the difference between TCP and UDP."
+PADDED = "Hi there! Could you please explain the difference between TCP and UDP? Thanks so much in advance!"
+DIRECT = "Explain the difference between TCP and UDP."
+
+
+def test_expectMet_counts_a_free_cut_under_the_bar_as_unchanged():
+    assert eval_baseline.expectMet("unchanged", changed("fillerOnly", DIRECT), LONE_PLEASE) is True
+    #Unless it cut something the case needs, or a lock check failed on it
+    assert eval_baseline.expectMet("unchanged", changed("fillerOnly", DIRECT, missingMustKeep=["TCP"]),
+                                   LONE_PLEASE) is False
+    assert eval_baseline.expectMet("unchanged", changed("fillerOnly", DIRECT, rewriteProblems=["number changed"]),
+                                   LONE_PLEASE) is False
+    #An Optimizer reword wasn't proven harmless by the deletion-only check, so it isn't "unchanged"
+    assert eval_baseline.expectMet("unchanged", changed("optimized", DIRECT), LONE_PLEASE) is False
+    #A cut that clears the bar is a rewrite, not "unchanged"
+    assert eval_baseline.expectMet("unchanged", changed("fillerOnly", DIRECT), PADDED) is False
+
+
+def test_expectMet_needs_optimize_to_clear_the_bar():
+    assert eval_baseline.expectMet("optimize", changed("fillerOnly", DIRECT), PADDED) is True
+    assert eval_baseline.expectMet("optimize", changed("optimized", DIRECT), PADDED) is True
+    #Cutting only "Hi there!" leaves most of the waste
+    partial = "Could you please explain the difference between TCP and UDP? Thanks so much in advance!"
+    assert eval_baseline.expectMet("optimize", changed("fillerOnly", partial), PADDED) is False
+    assert eval_baseline.expectMet("optimize", {"outcome": "unchanged"}, PADDED) is False
+
+
+def test_rescore_applies_the_current_rule_to_saved_records():
+    records = [
+        {"id": "please", "expect": "unchanged", "expectMet": False, **changed("fillerOnly", DIRECT)},
+        {"id": "padded", "expect": "optimize", "expectMet": True, **changed("fillerOnly", DIRECT)},
+        {"id": "gone", "expect": "optimize", "expectMet": True, **changed("fillerOnly", DIRECT)},
+        {"id": "boom", "expect": "ask", "expectMet": False, "outcome": "crash"},
+    ]
+    assert eval_baseline.rescore(records, {"please": LONE_PLEASE, "padded": PADDED, "boom": "x"}) == 1
+    assert [record["expectMet"] for record in records] == [True, True, True, False]
+    records[1]["finalPrompt"] = "Could you please explain the difference between TCP and UDP? Thanks so much in advance!"
+    assert eval_baseline.rescore(records, {"padded": PADDED}) == 1
+    assert records[1]["expectMet"] is False
 
 
 def test_recorder_counts_calls_per_agent(recorder):
@@ -96,7 +142,8 @@ def test_runCase_builds_record(monkeypatch, recorder):
         eval_baseline.validator.client.messages.create(model="claude-sonnet-4-6")
         return makeResult(originalPrompt=prompt, attempts=[validation(True)])
     monkeypatch.setattr(eval_baseline, "runPipeline", fakePipeline)
-    case = {"id": "haiku", "category": "filler", "prompt": "Please write a haiku about autumn.",
+    #Saves enough to clear the eval set's bar, so the optimized outcome meets "optimize"
+    case = {"id": "haiku", "category": "filler", "prompt": "Hi there! Could you please write a haiku about autumn? Thanks!",
             "mustKeep": ["haiku", "autumn", "leaves"], "expect": "optimize"}
     record = eval_baseline.runCase(case, "chatgpt", recorder)
     assert record["outcome"] == "optimized"
@@ -251,3 +298,37 @@ def test_summarize_answers():
     assert set(eval_baseline.summarizeAnswers([{}], prices).values()) == {None}
     #Every summary has the keys, so two runs compare key by key whether or not answers were measured
     assert "answerCases" in eval_baseline.summarize([], ({}, 0.0))
+
+
+#A run on the given cases through main, with runCase faked: each case's record, or stopIn raised on that case
+def runMain(monkeypatch, tmp_path, ids, stopIn=None):
+    cases = [{"id": i, "category": "filler", "prompt": "p", "mustKeep": [], "expect": "unchanged"} for i in ids]
+    monkeypatch.setattr(eval_baseline, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(eval_baseline, "loadCases", lambda path: cases)
+    def fakeRunCase(case, *args, **kwargs):
+        if case["id"] == stopIn:
+            raise KeyboardInterrupt
+        return {"id": case["id"], "category": "filler", "expect": "unchanged", "expectMet": True,
+                "outcome": "unchanged", "missingMustKeep": [], "rewriteProblems": [], "originalTokens": 20,
+                "percentSaved": 0.0, "tokensSaved": 0, "attemptPassed": [], "latencyMs": 1,
+                **eval_baseline.summarizeCalls([])}
+    monkeypatch.setattr(eval_baseline, "runCase", fakeRunCase)
+    monkeypatch.setattr("sys.argv", ["eval_baseline.py", "--label", "run"])
+    eval_baseline.main()
+
+
+def test_a_finished_run_replaces_its_records_and_summary_together(monkeypatch, tmp_path):
+    runMain(monkeypatch, tmp_path, ["a", "b", "c"])
+    assert len((tmp_path / "run.jsonl").read_text().splitlines()) == 3
+    assert json.loads((tmp_path / "run.summary.json").read_text())["runs"] == 3
+    assert not (tmp_path / "run.jsonl.partial").exists()
+
+
+def test_a_run_that_stops_early_leaves_the_last_finished_run_as_it_was(monkeypatch, tmp_path):
+    runMain(monkeypatch, tmp_path, ["a", "b", "c"])
+    before = (tmp_path / "run.jsonl").read_text(), (tmp_path / "run.summary.json").read_text()
+    with pytest.raises(KeyboardInterrupt):
+        runMain(monkeypatch, tmp_path, ["a", "b", "c"], stopIn="b")
+    assert ((tmp_path / "run.jsonl").read_text(), (tmp_path / "run.summary.json").read_text()) == before
+    #What it ran before stopping is kept beside them
+    assert [json.loads(line)["id"] for line in (tmp_path / "run.jsonl.partial").read_text().splitlines()] == ["a"]

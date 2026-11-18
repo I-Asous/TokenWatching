@@ -30,7 +30,10 @@ share it says kept their meaning, by how the pipeline accepted them, and lists t
 past the pipeline's checks. scripts/calibrate_judges.py measures how far the judge itself can be trusted. Like
 --answers, it can be added to a saved run with --summarize.
 
-Each run writes evals/results/<label>.jsonl (one record per prompt per repeat) and <label>.summary.json.
+Each run writes evals/results/<label>.jsonl (one record per prompt per repeat) and <label>.summary.json. Records go
+to <label>.jsonl.partial while it runs and replace the old pair only once it finishes, so a run that stops early
+leaves the last finished run's records and summary as they were. Whether a record met its case's expect is scored by
+the eval set's own labeling bar (expectMet), and --summarize scores saved records again with the current rule.
 """
 import argparse
 import json
@@ -59,6 +62,8 @@ from agents.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
 from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
 from agents.tracing import currentTraceId, traceable, traceContext, withoutInputs  # noqa: E402
 from scripts.judge import JUDGE_MODEL, JudgeReplyError, judgeRewrite, makeClient as makeJudgeClient  # noqa: E402
+#The labels' own bar, so a result is scored by the rule its case was labeled by (expectMet)
+from scripts.build_eval_set import measuredLabel  # noqa: E402
 
 DEFAULT_CASES = REPO / "evals" / "prompts.jsonl"
 RESULTS_DIR = REPO / "evals" / "results"
@@ -185,14 +190,49 @@ def outcomeOf(result) -> str:
     return "error" if result.error else "unchanged"
 
 
-#"ask" also matches an unchanged prompt the vagueness report rates vague, since its questions come back on the
-#result for the extension to ask (backend/schema/orchestration.py takes answers to either kind)
-def expectMet(expect: str | None, outcome: str, result) -> bool | None:
+"""
+* @brief Whether a case's record matches its expect, by the eval set's own labeling policy (scripts/build_eval_set.py).
+* @post
+* 1. "ask" also matches an unchanged prompt the vagueness report rates vague, since its questions come back on the
+*    result for the extension to ask (backend/schema/orchestration.py takes answers to either kind).
+* 2. A changed prompt (optimized or fillerOnly) is labeled the way the case was: measuredLabel on the prompt and
+*    the final prompt, counted on o200k_base against POLICY_MIN_TOKENS and POLICY_MIN_PERCENT. So:
+*    - "optimize" matches only when the saving clears that bar. A free cut of one "Please" from a prompt that
+*      keeps "Many heartfelt thanks!" was counted a hit before, though most of the waste was left (32 of phase9's
+*      optimize hits).
+*    - "unchanged" also matches a fillerOnly cut under the bar that kept every mustKeep and broke no local check:
+*      the policy's "a lone 'Please'" case, which orchestrator step 1b cuts for free anyway. It was counted a miss
+*      before (88 of phase9's misses). A cut that dropped a mustKeep or broke a lock is still a miss, and so is an
+*      Optimizer reword ("optimized"), which the deletion-only check didn't prove harmless.
+* 3. None is returned for a case with no expect.
+"""
+def expectMet(expect: str | None, record: dict, prompt: str) -> bool | None:
     if not expect:
         return None
-    if expect == "ask" and outcome == "unchanged" and result.vagueness.level == "vague" and result.vagueness.questions:
+    outcome = record.get("outcome")
+    if expect == "ask" and outcome == "unchanged" and record.get("vaguenessLevel") == "vague" \
+            and record.get("vaguenessQuestions"):
         return True
-    return outcome in EXPECTED_OUTCOMES[expect]
+    if outcome not in ("optimized", "fillerOnly"):
+        return outcome in EXPECTED_OUTCOMES[expect]
+    measured = measuredLabel(prompt, record["finalPrompt"])
+    if expect == "unchanged":
+        return (outcome == "fillerOnly" and measured == "unchanged" and not record.get("missingMustKeep")
+                and not record.get("rewriteProblems"))
+    return expect == "optimize" and measured == "optimize"
+
+
+#Scores saved records again with expectMet, for --summarize: the rule may have changed since they were run. Records
+#whose case isn't in the eval set any more keep their saved expectMet. Returns how many changed
+def rescore(records: list[dict], prompts: dict[str, str]) -> int:
+    changed = 0
+    for record in records:
+        if record.get("outcome") == "crash" or record["id"] not in prompts:
+            continue
+        met = expectMet(record.get("expect"), record, prompts[record["id"]])
+        changed += met != record.get("expectMet")
+        record["expectMet"] = met
+    return changed
 
 
 """
@@ -272,7 +312,6 @@ def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, la
     record["outcome"] = outcomeOf(result)
     record["vaguenessLevel"] = result.vagueness.level
     record["vaguenessQuestions"] = result.vagueness.questions
-    record["expectMet"] = expectMet(case["expect"], record["outcome"], result)
     record["error"] = result.error
     record["promptTypes"] = result.promptTypes
     record["originalTokens"] = result.auditResult.token_count
@@ -283,6 +322,8 @@ def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, la
     record["questions"] = result.questions
     record["missingMustKeep"] = [keep for keep in case["mustKeep"] if keep.lower() not in finalPrompt.lower()]
     record["rewriteProblems"] = findRewriteProblems(case["prompt"], finalPrompt) if result.wasOptimized else []
+    #Needs the final prompt, missingMustKeep and rewriteProblems above
+    record["expectMet"] = expectMet(case["expect"], record, case["prompt"])
     record["attemptScores"] = [attempt.qualityScore for attempt in result.attempts]
     record["attemptPassed"] = [attempt.passed for attempt in result.attempts]
     #Why each attempt passed or failed, so a rejection can be read without the database
@@ -659,10 +700,16 @@ def main():
     if args.summarize:
         recordsPath = RESULTS_DIR / f"{args.summarize}.jsonl"
         records = [json.loads(line) for line in recordsPath.read_text(encoding="utf-8").splitlines() if line.strip()]
+        cases = loadCases(args.cases)
+        #Saved back, so the records and the summary agree on every expectMet
+        rescored = rescore(records, {case["id"]: case["prompt"] for case in cases})
+        if rescored:
+            print(f"Rescored {rescored} records with the current expect rule.")
+            saveRecords(records, recordsPath)
         if args.answers:
-            measureAndSave(records, recordsPath, loadCases(args.cases), args)
+            measureAndSave(records, recordsPath, cases, args)
         if args.judge:
-            judgeAndSave(records, recordsPath, loadCases(args.cases), args.judge)
+            judgeAndSave(records, recordsPath, cases, args.judge)
         writeSummary(records, RESULTS_DIR / f"{args.summarize}.summary.json", pricing)
         return
 
@@ -675,9 +722,12 @@ def main():
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     recordsPath = RESULTS_DIR / f"{args.label}.jsonl"
     summaryPath = RESULTS_DIR / f"{args.label}.summary.json"
+    #Written as the run goes and moved into place by commitRun, so a run that stops early never truncates the last
+    #finished run's records under its summary (phase10's summary was left describing 1,000 runs over 4 records)
+    partialPath = partialPathOf(recordsPath)
     recorder = CallRecorder(args.target)
     records = []
-    with recordsPath.open("w", encoding="utf-8") as out:
+    with partialPath.open("w", encoding="utf-8") as out:
         for repeat in range(args.repeat):
             for index, case in enumerate(cases, start=1):
                 record = runCase(case, args.target, recorder, repeat, args.label, optInFlow=args.opt_in_flow)
@@ -691,14 +741,15 @@ def main():
                 #Every later call would fail the same way, and the fallbacks would make the run look real
                 if any(error.endswith("AuthenticationError") for error in record["callErrors"]):
                     sys.exit("\nStopped: the Anthropic API rejected the key (401). If ANTHROPIC_API_KEY is "
-                             "exported in your shell, it's used instead of the one in .env.")
+                             "exported in your shell, it's used instead of the one in .env. The records so far "
+                             f"are in {shown(partialPath)}; {recordsPath.name} is unchanged.")
 
     if args.answers:
-        measureAndSave(records, recordsPath, cases, args)
+        measureAndSave(records, partialPath, cases, args)
     if args.judge:
-        judgeAndSave(records, recordsPath, cases, args.judge)
-    summary = writeSummary(records, summaryPath, pricing)
-    print(f"\nRecords: {recordsPath.relative_to(REPO)}")
+        judgeAndSave(records, partialPath, cases, args.judge)
+    summary = commitRun(records, partialPath, recordsPath, summaryPath, pricing)
+    print(f"\nRecords: {shown(recordsPath)}")
     #A failed call falls back to the original or local rewrite, so the run still finishes and looks plausible
     if summary["apiErrors"]:
         print(f"\nWARNING: {summary['apiErrors']} API calls failed; these numbers don't measure the agents. "
@@ -726,13 +777,43 @@ def saveRecords(records: list[dict], recordsPath: Path):
     recordsPath.write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
 
 
-#Summarizes the records, writes the summary file and prints it, warning about any model it couldn't price
-def writeSummary(records: list[dict], summaryPath: Path, pricing: tuple[dict[str, dict[str, float]], float]) -> dict:
+#A path as printed: relative to the repo when it's inside it
+def shown(path: Path) -> Path:
+    try:
+        return path.relative_to(REPO)
+    except ValueError:
+        return path
+
+
+#Where a run writes its records until it finishes: <label>.jsonl.partial (gitignored)
+def partialPathOf(recordsPath: Path) -> Path:
+    return recordsPath.with_name(recordsPath.name + ".partial")
+
+
+"""
+* @brief Puts a finished run's records and summary in place together.
+* @post
+* 1. The summary is worked out first, so if that raises, neither file is replaced.
+* 2. Then the partial records replace <label>.jsonl and the summary is written, so the two always describe the same
+*    run. A run that stopped before this (Ctrl-C, a rejected key, a crash) leaves the last finished run's pair as it
+*    was, and its records in the partial file.
+"""
+def commitRun(records: list[dict], partialPath: Path, recordsPath: Path, summaryPath: Path,
+              pricing: tuple[dict[str, dict[str, float]], float]) -> dict:
     summary = summarize(records, pricing)
+    partialPath.replace(recordsPath)
+    return writeSummary(records, summaryPath, pricing, summary)
+
+
+#Summarizes the records (unless given the summary), writes the summary file and prints it, warning about any model it
+#couldn't price
+def writeSummary(records: list[dict], summaryPath: Path, pricing: tuple[dict[str, dict[str, float]], float],
+                 summary: dict | None = None) -> dict:
+    summary = summary or summarize(records, pricing)
     summaryPath.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print()
     printSummary(summary)
-    print(f"\nSummary: {summaryPath.relative_to(REPO)}")
+    print(f"\nSummary: {shown(summaryPath)}")
     if summary["unpricedModels"]:
         print(f"\nWARNING: no price in {PRICES_FILE.name} for {', '.join(summary['unpricedModels'])}; "
               "pipelineCostUsd leaves their calls out.")
