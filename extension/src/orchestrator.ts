@@ -1,3 +1,5 @@
+import type { ContextCreate } from "./contextTypes";
+
 // An answer to a clarifying question, sent back with the same prompt so the pipeline can work it in
 export type ClarifyingAnswer = { question: string; answer: string };
 
@@ -11,6 +13,9 @@ export type OrchestrationRequest = {
   inputTokenRate?: number | null;
   // the user's own Anthropic key, only sent with optimizeFurther
   apiKey?: string;
+  // files already uploaded for this prompt (context.ts), sent with every run of it: each run is saved on its own
+  // and the pipeline is told their names, so "this" or "the file" isn't read as missing material
+  context?: ContextCreate[];
 };
 
 export type OptimizationAttempt = {
@@ -79,6 +84,7 @@ export function mergeAnswers(previous: ClarifyingAnswer[], added: ClarifyingAnsw
 }
 
 export const STAGE_MESSAGES: Record<string, string> = {
+  uploading: "Uploading files",
   auditing: "Calculating cost",
   optimizing: "Optimizing prompt",
   validating: "Checking the meaning stayed the same",
