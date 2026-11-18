@@ -669,6 +669,14 @@ def optionalMarkers(prompt: str) -> tuple[str, ...]:
 * 6. With hasAttachments (the person attached files alongside the prompt), "fix this" / "the file" count as
 *    having material to point to, the same as pasted text, so neither is asked about.
 """
+#Where a question goes among those worth the same points: the material, then a subject's topic, then the rest
+def questionTier(signal: VagueSignal) -> int:
+    if signal.kind == "empty reference" or signal.phrase == "what to fix":
+        return 0
+    if signal.kind == "missing slot" and signal.phrase.startswith("which ") and signal.phrase.endswith(" topic"):
+        return 1
+    return 2
+
 def findVagueness(prompt: str, hasAttachments: bool = False) -> VaguenessReport:
     nlp = loadNlp()
     prose = proseOf(prompt)
@@ -690,9 +698,10 @@ def findVagueness(prompt: str, hasAttachments: bool = False) -> VaguenessReport:
     signals += [VagueSignal("optional", shorten(sentence), OPTION_POINTS) for sentence in optionalParts]
 
     score = sum(signal.points for signal in signals)
-    #Material first: nothing else can be answered about "it" until the person says what "it" is
+    #Material first: nothing else can be answered about "it" until the person says what "it" is. Then a broad
+    #subject's topic ("Help me with math": which part of math?), which frames what to do with it
     ranked = sorted((signal for signal in signals if signal.points),
-                    key=lambda signal: (-signal.points, signal.kind != "empty reference" and signal.phrase != "what to fix"))
+                    key=lambda signal: (-signal.points, questionTier(signal)))
     #A direction question that quotes "cleaner" already asks what "cleaner" means: one question, not two
     slotQuestions = " ".join(signal.question for signal in ranked if signal.kind == "missing slot")
     ranked = [signal for signal in ranked

@@ -196,6 +196,15 @@ def test_language_asked_once_for_code_to_write():
 def test_broad_subject_asks_for_topic(prompt, expected):
     assert any(question.startswith(expected) for question in findVagueness(prompt).questions)
 
+#The topic is asked before what to do with the subject: "Help me with math" needs the part of math first
+@pytest.mark.parametrize("prompt, subject", [
+    ("help me with math", "math"),
+    ("Help me with math homework.", "math"),
+    ("help with physics", "physics"),
+])
+def test_topic_question_comes_first(prompt, subject):
+    assert findVagueness(prompt).questions[0].startswith(f"Which {subject} topic is it")
+
 #A topic, a number or an equation, or attached material says which part of the subject
 @pytest.mark.parametrize("prompt", [
     "Help me with my math homework on fractions.",

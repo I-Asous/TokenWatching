@@ -453,7 +453,8 @@ def buildUserMessage(prompt: str, issues: list[str], rejectedAttempts: list[Reje
     if context.maxQuestions and questions:
         questionsList = "\n".join(f"- {question}" for question in questions)
         askSection = (f"The prompt looks vague. Suggested clarifying questions (ask_user, at most {context.maxQuestions}; "
-                      f"only if the prompt is too vague to answer well):\n{questionsList}\n\n")
+                      f"only if the prompt is too vague to answer well; most important first, so keep the first "
+                      f"one if you ask any):\n{questionsList}\n\n")
 
     attachmentsSection = ""
     if context.attachments:
