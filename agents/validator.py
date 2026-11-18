@@ -27,6 +27,12 @@ VALIDATOR_MODEL = "claude-haiku-5-5"
 VALIDATOR_EFFORT = "low"
 #Room for thinking plus the verdict
 VALIDATOR_MAX_TOKENS = 4096
+#The system prompt and verdict schema (~1,350 of the ~1,535 input tokens a call sends, phase10 traces) are the same on
+#every call, so they're cached; only the message (type rules, lessons, the two prompts) is new each time. Haiku 5.5
+#caches prefixes from 512 tokens. The Validator runs about as often as the Optimizer (99 vs 125 runs in phase10), so
+#it takes the same 1-hour TTL (optimizer.OPTIMIZER_CACHE_TTL): a 2x write once per hour of traffic, then reads at
+#0.1x. Before this every call paid full price for the prefix, ~28% of the pipeline's spend in phase10
+VALIDATOR_CACHE_TTL = "1h"
 
 #The Validator's reply was cut off, refused or not a valid verdict. Raised instead of failing the rewrite:
 #that would fail it silently and send the Optimizer a reason that says nothing about the rewrite
@@ -155,8 +161,8 @@ def parseVerdict(reply: str) -> tuple[int, bool, str, str]:
 """
 * @brief Sends both prompt versions to Claude for a quality comparison.
 * @post
-* 1. A request is sent to the Claude API with the validator system prompt, the type rules (if any) in the
-*    message, and the Verdict schema as the output format.
+* 1. A request is sent to the Claude API with the validator system prompt (cached, VALIDATOR_CACHE_TTL), the type
+*    rules (if any) in the message, and the Verdict schema as the output format.
 * 2. The reply's text blocks are joined and parsed with parseVerdict. Thinking blocks are skipped: the reply
 *    can start with one, so it's read by block type, not position.
 * 3. A reply cut off at max_tokens, refused, with no text or not a valid verdict raises ValidatorReplyError.
@@ -170,7 +176,12 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
         model=VALIDATOR_MODEL,
         max_tokens=VALIDATOR_MAX_TOKENS,
         output_config={"effort": VALIDATOR_EFFORT, "format": VERDICT_FORMAT},
-        system=VALIDATOR_SYSTEM_PROMPT,
+        #Cached (VALIDATOR_CACHE_TTL); everything per-call stays in messages, after the breakpoint
+        system=[{
+            "type": "text",
+            "text": VALIDATOR_SYSTEM_PROMPT,
+            "cache_control": {"type": "ephemeral", "ttl": VALIDATOR_CACHE_TTL},
+        }],
         messages=[{
             "role": "user",
             "content": buildUserMessage(originalPrompt, optimizedPrompt, typeRules, lessons)
