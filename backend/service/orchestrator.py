@@ -51,6 +51,7 @@ class RunOrchestrator(OrchestrationHooks):
     last_optimized_prompt_id: int | None = field(default=None, init=False)
     last_rejected_validation_id: int | None = field(default=None, init=False)
     final_optimized_prompt_id: int | None = field(default=None, init=False)
+    db_error: bool = field(default=False, init=False)
 
     # before we can run the pipeline, we save anything necessary beforehand and then we can continue (and actually run it!)
     def execute(self) -> OrchestrationResult:
@@ -76,9 +77,20 @@ class RunOrchestrator(OrchestrationHooks):
             if not context_file_exists(db=get_supabase(),path=curr):
                 raise Exception("this file doesn't even exist!")
 
+        self.saveRun()
+
+        try:
+            return runPipeline(self.prompt, self.target, hook=self, answers=self.answers, llm=self.llm)
+        except Exception as e:
+            self.saveFailure(e)
+            raise RuntimeError(f"Orchestration error: {str(e)}") from e
+
+    # saves the prompt, context, and creates the run. this is in another function to add error handling
+    @ignore_db_errors
+    def saveRun(self):
         promptFormatted : PromptInsert = PromptInsert(user_id=self.user_id, txt_prompt=self.prompt, target=self.target)
         savedPrompt = create_prompt(self.db, promptFormatted)
-        
+
         # inserting context in the db
         context_formatted = []
         savedContext = None
@@ -90,14 +102,14 @@ class RunOrchestrator(OrchestrationHooks):
         savedRun = create_orchestration(self.db, OrchestrationInsert(user_id=self.user_id, prompt_id=savedPrompt[0]["prompt_id"]))
         self.run_id = savedRun[0]["run_id"]
 
-        try:
-            return runPipeline(self.prompt, self.target, hook=self, answers=self.answers, llm=self.llm)
-        except Exception as e:
-            update_orchestration(self.db, self.run_id, OrchestrationUpdate(
-                status="failed",
-                error_stage=self.status if self.status != "pending" else "other",
-                error_message=str(e)))
-            raise RuntimeError(f"Orchestration error: {str(e)}") from e
+    # saves error that occurs WHEN IN THE EXECUTE()
+    # in separate function so we can add error handling to it
+    @ignore_db_errors
+    def saveFailure(self, e: Exception):
+        update_orchestration(self.db, self.run_id, OrchestrationUpdate(
+            status="failed",
+            error_stage=self.status if self.status != "pending" else "other",
+            error_message=str(e)))
 
     # allows something else (ex. orchestrator, agent) to update what stage they're currently at
     # this is done bc the other functions here (saveAudit, etc), don't necessarily mean they went

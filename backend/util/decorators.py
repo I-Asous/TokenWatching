@@ -5,9 +5,12 @@ logger = logging.getLogger(__name__)
 
 def ignore_db_errors(func):
     @wraps(func)
-    def wrapper(*args, **kwargs):
+    def wrapper(self, *args, **kwargs):
+        if getattr(self, "db_error", False):
+            return
         try:
-            return func(*args, **kwargs)
+            return func(self, *args, **kwargs)
         except Exception:
             logger.exception("%s failed", func.__qualname__)
+            self.db_error = True
     return wrapper
