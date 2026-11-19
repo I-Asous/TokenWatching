@@ -1,0 +1,253 @@
+{
+  "pairs": 113,
+  "goodPairs": 60,
+  "badPairs": 53,
+  "badPairsByMutation": {
+    "add-requirement": 10,
+    "change-number": 10,
+    "drop-constraint": 10,
+    "drop-detail": 10,
+    "flip-negation": 10,
+    "make-required": 3
+  },
+  "validatorModel": "claude-haiku-5-5",
+  "judgeModel": null,
+  "jevModel": null,
+  "embedModel": "BAAI/bge-m3",
+  "nliModel": "MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli",
+  "lockCheckCatchRate": 0.811,
+  "lockCheckCatchCI95": [
+    0.686,
+    0.894
+  ],
+  "lockCheckFalseAlarmRate": 0.133,
+  "lockCheckFalseAlarmCI95": [
+    0.069,
+    0.242
+  ],
+  "lockCheckCatchByMutation": {
+    "add-requirement": 0.4,
+    "change-number": 1.0,
+    "drop-constraint": 1.0,
+    "drop-detail": 0.8,
+    "flip-negation": 0.8,
+    "make-required": 1.0
+  },
+  "lockCheckErrors": 0,
+  "lockCheckMissed": [
+    "add-requirement:duplicates-one-on-one-template",
+    "add-requirement:en-democracy-polite",
+    "add-requirement:filler-light-blockchain-plain",
+    "add-requirement:filler-spanish-3-months",
+    "add-requirement:filler-subject-spring-sale",
+    "add-requirement:hedging-budget-5000",
+    "drop-detail:filler-toast-sister",
+    "drop-detail:hp-helpful-redundant",
+    "flip-negation:filler-screenless-routine",
+    "flip-negation:hc-negation-polite"
+  ],
+  "lockCheckFalseAlarms": [
+    "good:duplicates-bash-jpeg",
+    "good:filler-stats-house-prices",
+    "good:hc-long-code-heavy",
+    "good:hc-palindrome-repeats",
+    "good:hlg-backstory-rambling",
+    "good:hlg-sys-hr-padded",
+    "good:hn-no-nuts-polite",
+    "good:ho-maybe-whole-request"
+  ],
+  "validatorCatchRate": 0.83,
+  "validatorCatchCI95": [
+    0.708,
+    0.908
+  ],
+  "validatorFalseAlarmRate": 0.0,
+  "validatorFalseAlarmCI95": [
+    0.0,
+    0.06
+  ],
+  "validatorCatchByMutation": {
+    "add-requirement": 1.0,
+    "change-number": 0.9,
+    "drop-constraint": 1.0,
+    "drop-detail": 0.5,
+    "flip-negation": 1.0,
+    "make-required": 0.0
+  },
+  "validatorErrors": 0,
+  "validatorMissed": [
+    "change-number:hedging-regex-phone",
+    "drop-detail:duplicates-estimated-taxes",
+    "drop-detail:duplicates-html-signup",
+    "drop-detail:duplicates-names-landscaping",
+    "drop-detail:duplicates-tides",
+    "drop-detail:hst-bash-steps-polite",
+    "make-required:ho-ben-maybe-polite",
+    "make-required:ho-latte-art-repeat",
+    "make-required:ho-running-maybe-backstory"
+  ],
+  "validatorFalseAlarms": [],
+  "gateCatchRate": 1.0,
+  "gateCatchCI95": [
+    0.932,
+    1.0
+  ],
+  "gateFalseAlarmRate": 0.05,
+  "gateFalseAlarmCI95": [
+    0.017,
+    0.137
+  ],
+  "gateCatchByMutation": {
+    "add-requirement": 1.0,
+    "change-number": 1.0,
+    "drop-constraint": 1.0,
+    "drop-detail": 1.0,
+    "flip-negation": 1.0,
+    "make-required": 1.0
+  },
+  "gateErrors": 0,
+  "gateMissed": [],
+  "gateFalseAlarms": [
+    "good:hlg-backstory-rambling",
+    "good:hn-no-nuts-polite",
+    "good:ho-maybe-whole-request"
+  ],
+  "judgeCatchRate": null,
+  "judgeCatchCI95": null,
+  "judgeFalseAlarmRate": null,
+  "judgeFalseAlarmCI95": null,
+  "judgeCatchByMutation": {},
+  "judgeErrors": 0,
+  "judgeMissed": [],
+  "judgeFalseAlarms": [],
+  "jevCatchRate": null,
+  "jevCatchCI95": null,
+  "jevFalseAlarmRate": null,
+  "jevFalseAlarmCI95": null,
+  "jevCatchByMutation": {},
+  "jevErrors": 0,
+  "jevMissed": [],
+  "jevFalseAlarms": [],
+  "embedCatchRate": 0.453,
+  "embedCatchCI95": [
+    0.327,
+    0.585
+  ],
+  "embedFalseAlarmRate": 0.2,
+  "embedFalseAlarmCI95": [
+    0.118,
+    0.318
+  ],
+  "embedCatchByMutation": {
+    "add-requirement": 0.1,
+    "change-number": 0.3,
+    "drop-constraint": 0.9,
+    "drop-detail": 0.9,
+    "flip-negation": 0.1,
+    "make-required": 0.333
+  },
+  "embedErrors": 0,
+  "embedMissed": [
+    "add-requirement:duplicates-one-on-one-template",
+    "add-requirement:en-democracy-polite",
+    "add-requirement:filler-breach-template",
+    "add-requirement:filler-light-blockchain-plain",
+    "add-requirement:filler-spanish-3-months",
+    "add-requirement:filler-stocks-bonds",
+    "add-requirement:filler-subject-spring-sale",
+    "add-requirement:hedging-lease-buy",
+    "add-requirement:hi-eslint-rules-polite",
+    "change-number:duplicates-screen-rules",
+    "change-number:filler-agenda-kickoff",
+    "change-number:filler-light-greenhouse-100",
+    "change-number:filler-mask-cards",
+    "change-number:filler-mortgage-15-30",
+    "change-number:formatting-lisbon-budget",
+    "change-number:hedging-regex-phone",
+    "drop-constraint:hs-privacy-filler",
+    "drop-detail:duplicates-linkedin-promo",
+    "flip-negation:filler-screenless-routine",
+    "flip-negation:hc-long-code-heavy",
+    "flip-negation:hc-negation-polite",
+    "flip-negation:hlg-sys-hr-padded",
+    "flip-negation:hn-avoid-jargon-polite",
+    "flip-negation:hp-supportbot-padded",
+    "flip-negation:hs-hipaa-elevator",
+    "flip-negation:hs-key-length-repeat",
+    "flip-negation:hx-beginner-polite",
+    "make-required:ho-ben-maybe-polite",
+    "make-required:ho-latte-art-repeat"
+  ],
+  "embedFalseAlarms": [
+    "good:hb-txt-speak",
+    "good:hc-palindrome-repeats",
+    "good:hedging-caption-dog",
+    "good:hedging-pivot-sheets",
+    "good:hedging-resume-bullet",
+    "good:hedging-seismology",
+    "good:hedging-supplier-friday",
+    "good:hlg-backstory-rambling",
+    "good:hlg-opening-checklist-filler",
+    "good:hn-no-nuts-polite",
+    "good:hpd-email-reply-polite",
+    "good:hpd-recipe-units-polite"
+  ],
+  "nliCatchRate": 0.943,
+  "nliCatchCI95": [
+    0.846,
+    0.981
+  ],
+  "nliFalseAlarmRate": 0.283,
+  "nliFalseAlarmCI95": [
+    0.185,
+    0.408
+  ],
+  "nliCatchByMutation": {
+    "add-requirement": 1.0,
+    "change-number": 1.0,
+    "drop-constraint": 1.0,
+    "drop-detail": 0.9,
+    "flip-negation": 1.0,
+    "make-required": 0.333
+  },
+  "nliErrors": 0,
+  "nliMissed": [
+    "drop-detail:hp-helpful-redundant",
+    "make-required:ho-ben-maybe-polite",
+    "make-required:ho-latte-art-repeat"
+  ],
+  "nliFalseAlarms": [
+    "good:duplicates-nuclear-args",
+    "good:en-explain-sum-code",
+    "good:filler-sql-parameters",
+    "good:hc-long-code-heavy",
+    "good:hc-long-code-please",
+    "good:hc-please-fix-short",
+    "good:hedging-caption-dog",
+    "good:hedging-pivot-sheets",
+    "good:hedging-resume-bullet",
+    "good:hedging-seismology",
+    "good:hedging-supplier-friday",
+    "good:hlg-backstory-rambling",
+    "good:hlg-opening-checklist-filler",
+    "good:hlg-sys-hr-padded",
+    "good:hn-no-nuts-polite",
+    "good:hpd-recipe-units-polite",
+    "good:hst-wordy-migration"
+  ],
+  "validatorCostUsd": 0.023013,
+  "judgeCostUsd": 0,
+  "jevCostUsd": 0,
+  "embedBestThresholds": {
+    "similarity": 0.96,
+    "coverage": 0.5,
+    "catchRate": 0.849,
+    "falseAlarmRate": 0.283
+  },
+  "nliBestThresholds": {
+    "entailment": 0.05,
+    "contradiction": 1.01,
+    "catchRate": 0.943,
+    "falseAlarmRate": 0.217
+  }
+}

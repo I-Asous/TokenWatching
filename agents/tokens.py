@@ -4,7 +4,12 @@ from functools import lru_cache
 import tiktoken
 from anthropic import Anthropic, APIError
 
-client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+from agents import redaction
+
+#The count is only shown, never decided on, and the local estimate stands in when it fails, so a slow call isn't
+#waited for or retried while the person waits
+COUNT_TIMEOUT_SECONDS = 3.0
+client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=COUNT_TIMEOUT_SECONDS, max_retries=0)
 logger = logging.getLogger(__name__)
 
 #Which LLM the user is prompting, since each one tokenizes text differently
@@ -28,9 +33,17 @@ def checkTarget(target: str):
     if target not in TARGETS:
         raise ValueError(f"Unknown target '{target}', expected one of {TARGETS}")
 
-#o200k_base count, no API call
+#o200k_base count, no API call. The pipeline's thresholds are all set on this count, whatever the target (auditor.AuditResult)
+@lru_cache(maxsize=1024)
 def localTokenCount(text: str) -> int:
     return len(tiktoken.get_encoding(CHATGPT_ENCODING).encode(text))
+
+#Tokens a rewrite saves on the local count, and that as a percent of the original. Every saving bar (the orchestrator's
+#MIN_TOKENS_SAVED and the Auditor's MIN_REMOVABLE_TOKENS) is checked on this, never on the target's count
+def localSaving(original: str, rewritten: str) -> tuple[int, float]:
+    originalTokens = localTokenCount(original)
+    saved = originalTokens - localTokenCount(rewritten)
+    return saved, round(saved / originalTokens * 100, 2) if originalTokens else 0.0
 
 """
 * @brief Counts the number of tokens in a text string, as the target LLM would.
@@ -39,22 +52,35 @@ def localTokenCount(text: str) -> int:
 * 2. Empty text returns 0 without any API call.
 * 3. ChatGPT text is encoded locally with the o200k_base tokenizer.
 * 4. Claude text is counted by Anthropic's count_tokens endpoint; if that
-*    call fails, estimateTokens is used instead.
-* 5. Results are cached, so counting the same prompt twice (Auditor then
-*    Optimizer) costs only one API call.
-* 6. Use this for counts the user sees.
+*    call fails, or there's no ANTHROPIC_API_KEY to make it with, estimateTokens is used instead.
+*    Private values (agents/redaction.py) are masked before the text is sent; the count is then adjusted for the
+*    placeholders with local estimates, so it isn't exact.
+* 5. Exact Claude counts are cached, so counting the same prompt twice (Auditor then
+*    Optimizer) costs only one API call. A failed call isn't, so the next count tries again.
+* 6. Use this for counts the user sees. Decisions use localTokenCount / localSaving.
 """
-@lru_cache(maxsize=1024)
 def countTokens(text: str, target: str = DEFAULT_TARGET) -> int:
+    return countTokensWithSource(text, target)[0]
+
+#countTokens, plus whether the count is exact: False when a Claude count is the local estimate (estimateTokens)
+def countTokensWithSource(text: str, target: str = DEFAULT_TARGET) -> tuple[int, bool]:
     checkTarget(target)
     if not text:
-        return 0
+        return 0, True
     if target == CLAUDE:
+        #Without a key the SDK raises TypeError (not an APIError) before sending anything
+        if not getattr(client, "api_key", None):
+            return estimateTokens(text, target), False
+        masked = redaction.maskText(text)
         try:
-            return countClaudeTokens(text)
+            if masked != text:
+                adjustment = estimateTokens(text, target) - estimateTokens(masked, target)
+                return max(countClaudeTokens(masked) + adjustment, 1), False
+            return countClaudeTokens(text), True
         except APIError as error:
             logger.warning("Claude token count failed, using the local estimate: %s", error)
-    return estimateTokens(text, target)
+            return estimateTokens(text, target), False
+    return estimateTokens(text, target), True
 
 """
 * @brief Estimates tokens locally, for when the exact count isn't available.
@@ -77,7 +103,9 @@ def estimateTokens(text: str, target: str = DEFAULT_TARGET) -> int:
 * 1. The text is sent as a single user message.
 * 2. The fixed message-framing overhead is subtracted so only the
 *    prompt's own tokens are returned.
+* 3. Cached; an APIError (a timeout included) is raised and not cached.
 """
+@lru_cache(maxsize=1024)
 def countClaudeTokens(text: str) -> int:
     return max(countClaudeMessage(text) - claudeMessageOverhead(), 1)
 

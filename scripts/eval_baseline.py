@@ -24,7 +24,16 @@ model), and the summary reports how the answer's length and the cost of a send c
 answers to the same original differ. These are extra API calls, made after the pipeline runs and not counted as
 pipeline cost. With --summarize, they're added to a saved run instead.
 
-Each run writes evals/results/<label>.jsonl (one record per prompt per repeat) and <label>.summary.json.
+--judge N asks an independent judge (scripts/judge.py, a stronger model than the Validator that never sees its
+verdict) whether N of the rewritten prompts still ask for everything their original did. The summary reports the
+share it says kept their meaning, by how the pipeline accepted them, and lists the ones it failed: each of those got
+past the pipeline's checks. scripts/calibrate_judges.py measures how far the judge itself can be trusted. Like
+--answers, it can be added to a saved run with --summarize.
+
+Each run writes evals/results/<label>.jsonl (one record per prompt per repeat) and <label>.summary.json. Records go
+to <label>.jsonl.partial while it runs and replace the old pair only once it finishes, so a run that stops early
+leaves the last finished run's records and summary as they were. Whether a record met its case's expect is scored by
+the eval set's own labeling bar (expectMet), and --summarize scores saved records again with the current rule.
 """
 import argparse
 import json
@@ -43,21 +52,25 @@ from dotenv import load_dotenv
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-#agents/hooks imports schema from the backend, same as tests/conftest.py
-sys.path.insert(0, str(REPO / "backend"))
 load_dotenv(REPO / ".env")
 
-from agents import optimizer, tokens, validator  # noqa: E402
+from agents import auditor, intent, optimizer, tokens, validator, vagueness  # noqa: E402
+from agents.llm_calls import tokenPrices, usageCounts, USAGE_KEYS  # noqa: E402
 from agents.hooks.orchestrator import OrchestrationHooks  # noqa: E402
 from agents.optimizer import findRewriteProblems  # noqa: E402
 from agents.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
 from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
+from agents.tracing import currentTraceId, traceable, traceContext, withoutInputs  # noqa: E402
+from scripts.judge import JUDGE_MODEL, JudgeReplyError, judgeRewrite, makeClient as makeJudgeClient  # noqa: E402
+#The labels' own bar, so a result is scored by the rule its case was labeled by (expectMet)
+from scripts.build_eval_set import measuredLabel  # noqa: E402
 
 DEFAULT_CASES = REPO / "evals" / "prompts.jsonl"
 RESULTS_DIR = REPO / "evals" / "results"
 PRICES_FILE = REPO / "config" / "prices.yaml"
-#The usage fields an API call is billed for, as the recorder stores them
-USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+#Per-process caches runCase clears before each case: token counts, and the local checks' parses by text
+LOCAL_CACHES = (tokens.countClaudeTokens, tokens.estimateTokens, tokens.localTokenCount, intent.parseIntent,
+                vagueness.optionalMarkers, auditor.maskProtected)
 #The modules whose Anthropic client makes the pipeline's LLM calls, by the agent name they're recorded under.
 #The Auditor no longer makes its own LLM call (11/4/2026: folded into the Optimizer's own first look, see
 #orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK), so it's no longer one of these
@@ -86,24 +99,16 @@ EXPECTED_OUTCOMES = {
 * @brief Loads the prices the eval's costs are computed with, from config/prices.yaml.
 * @post
 * 1. Returns (prices, savedTokenPrice). prices maps each model to its USD price per token for every
-*    USAGE_KEYS field: cache reads are the input price less cache_read_discount, cache writes the input
-*    price times cache_write_multiplier (the agents use the 5-minute cache).
+*    USAGE_KEYS field (llm_calls.py): cache reads are the input price less cache_read_discount, cache writes
+*    the input price times cache_write_multiplier (5-minute) or cache_write_1h_multiplier (1-hour).
 * 2. savedTokenPrice is the input price per token of savedModel, or of the file's saved_token_model:
 *    what one token cut from a person's prompt is worth on a single send.
 * 3. An unknown savedModel raises a KeyError naming it.
 """
 def loadPricing(savedModel: str | None = None, path: Path = PRICES_FILE) -> tuple[dict[str, dict[str, float]], float]:
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
-    modifiers = config["modifiers"]
-    prices = {}
-    for model, price in config["models"].items():
-        inputPrice = price["input"] / 1_000_000
-        prices[model] = {
-            "input_tokens": inputPrice,
-            "output_tokens": price["output"] / 1_000_000,
-            "cache_read_input_tokens": inputPrice * (1 - modifiers["cache_read_discount"]),
-            "cache_creation_input_tokens": inputPrice * modifiers["cache_write_multiplier"],
-        }
+    #The same per-token prices the backend records each LLM call's cost with (agents/llm_calls.py)
+    prices = tokenPrices(config)
     savedModel = savedModel or config["saved_token_model"]
     if savedModel not in prices:
         raise KeyError(f"No price for {savedModel} in {path.name}")
@@ -154,8 +159,7 @@ class CallRecorder:
                 self.calls.append(call)
             usage = getattr(response, "usage", None)
             call["stopReason"] = getattr(response, "stop_reason", None)
-            for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-                call[key] = getattr(usage, key, None) or 0
+            call.update(usageCounts(usage))
             return response
         return recorded
 
@@ -186,37 +190,111 @@ def outcomeOf(result) -> str:
     return "error" if result.error else "unchanged"
 
 
-#"ask" also matches an unchanged prompt the vagueness report rates vague, since its questions come back on the
-#result for the extension to ask (backend/schema/orchestration.py takes answers to either kind)
-def expectMet(expect: str | None, outcome: str, result) -> bool | None:
+"""
+* @brief Whether a case's record matches its expect, by the eval set's own labeling policy (scripts/build_eval_set.py).
+* @post
+* 1. "ask" also matches an unchanged prompt the vagueness report rates vague, since its questions come back on the
+*    result for the extension to ask (backend/schema/orchestration.py takes answers to either kind).
+* 2. A changed prompt (optimized or fillerOnly) is labeled the way the case was: measuredLabel on the prompt and
+*    the final prompt, counted on o200k_base against POLICY_MIN_TOKENS and POLICY_MIN_PERCENT. So:
+*    - "optimize" matches only when the saving clears that bar. A free cut of one "Please" from a prompt that
+*      keeps "Many heartfelt thanks!" was counted a hit before, though most of the waste was left (32 of phase9's
+*      optimize hits).
+*    - "unchanged" also matches a fillerOnly cut under the bar that kept every mustKeep and broke no local check:
+*      the policy's "a lone 'Please'" case, which orchestrator step 1b cuts for free anyway. It was counted a miss
+*      before (88 of phase9's misses). A cut that dropped a mustKeep or broke a lock is still a miss, and so is an
+*      Optimizer reword ("optimized"), which the deletion-only check didn't prove harmless.
+* 3. None is returned for a case with no expect.
+"""
+def expectMet(expect: str | None, record: dict, prompt: str) -> bool | None:
     if not expect:
         return None
-    if expect == "ask" and outcome == "unchanged" and result.vagueness.level == "vague" and result.vagueness.questions:
+    outcome = record.get("outcome")
+    if expect == "ask" and outcome == "unchanged" and record.get("vaguenessLevel") == "vague" \
+            and record.get("vaguenessQuestions"):
         return True
-    return outcome in EXPECTED_OUTCOMES[expect]
+    if outcome not in ("optimized", "fillerOnly"):
+        return outcome in EXPECTED_OUTCOMES[expect]
+    measured = measuredLabel(prompt, record["finalPrompt"])
+    if expect == "unchanged":
+        return (outcome == "fillerOnly" and measured == "unchanged" and not record.get("missingMustKeep")
+                and not record.get("rewriteProblems"))
+    return expect == "optimize" and measured == "optimize"
+
+
+#Scores saved records again with expectMet, for --summarize: the rule may have changed since they were run. Records
+#whose case isn't in the eval set any more keep their saved expectMet. Returns how many changed
+def rescore(records: list[dict], prompts: dict[str, str]) -> int:
+    changed = 0
+    for record in records:
+        if record.get("outcome") == "crash" or record["id"] not in prompts:
+            continue
+        met = expectMet(record.get("expect"), record, prompts[record["id"]])
+        changed += met != record.get("expectMet")
+        record["expectMet"] = met
+    return changed
+
+
+"""
+* @brief The flow a person goes through in the extension: the free pass, then the LLM pass only where the free
+* result offers "Make it clearer", as a second run told the free result was already shown.
+* @post
+* 1. record gets buttonOffered (the free result's canOptimizeFurther) and llmImproved: None when the button isn't
+*    offered, otherwise whether the LLM pass returned a passed rewrite that differs from the free result.
+* 2. Returns the result the person ends up with: the LLM pass's when it ran, otherwise the free one.
+"""
+def runOptInFlow(prompt: str, target: str, hooks: RecordingHooks, record: dict):
+    free = runPipeline(prompt, target, hook=hooks, llm=False)
+    record["buttonOffered"] = free.canOptimizeFurther
+    if not free.canOptimizeFurther:
+        record["llmImproved"] = None
+        return free
+    result = runPipeline(prompt, target, hook=hooks, llm=True, freeResultShown=True)
+    record["llmImproved"] = bool(result.wasOptimized and not result.error and result.finalPrompt != free.finalPrompt)
+    return result
 
 
 """
 * @brief Runs one eval case through runPipeline and builds its record.
 * @post
-* 1. The Auditor's review cache and the token caches are cleared first, so every run pays for its
-*    own calls and repeats measure the same thing.
+* 1. The token caches and the local checks' parse caches are cleared first (LOCAL_CACHES), so every run pays
+*    for its own calls and parses, and repeats measure the same thing.
 * 2. An exception from runPipeline is recorded as outcome "crash" instead of stopping the eval.
 * 3. The record has the outcome and whether it matched the case's expect, savings, every mustKeep
 *    string missing from the final prompt (case-insensitive), what findRewriteProblems finds in an
 *    optimized prompt, every attempt's score and verdict (Validator, lock check or filler-only check),
 *    LLM calls per agent and API tokens per model, and latency.
+* 4. With optInFlow, the case runs as the extension runs it (runOptInFlow) instead of one LLM pass from scratch, and
+*    the record also says whether the button was offered and whether the LLM pass improved on the free result.
 """
-def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0) -> dict:
-    tokens.countTokens.cache_clear()
-    tokens.estimateTokens.cache_clear()
+#One eval case as one trace: in the opt-in flow, the free pass and the LLM pass are two runPipeline calls under it.
+#With tracing on, the record gets the trace's id, which scripts/traces.py show opens
+@traceable(name="evalCase", process_inputs=withoutInputs("hooks", "record"))
+def runTracedCase(prompt: str, target: str, hooks, record: dict, optInFlow: bool):
+    traceId = currentTraceId()
+    if traceId:
+        record["traceId"] = traceId
+    if optInFlow:
+        return runOptInFlow(prompt, target, hooks, record)
+    return runPipeline(prompt, target, hook=hooks)
+
+
+def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, label: str | None = None,
+            optInFlow: bool = False) -> dict:
+    for cached in LOCAL_CACHES:
+        cached.cache_clear()
     recorder.calls = []
     hooks = RecordingHooks()
     record = {"id": case["id"], "category": case["category"], "expect": case["expect"], "repeat": repeat}
 
     start = time.perf_counter()
+    #With tracing on (agents/tracing.py, LangSmith or local), each case's trace is tagged so one eval run can be filtered
+    traceTags = ["eval", label] if label else ["eval"]
+    traceMetadata = {"evalLabel": label, "caseId": case["id"], "category": case["category"],
+                     "expect": case["expect"], "repeat": repeat}
     try:
-        result = runPipeline(case["prompt"], target, hook=hooks)
+        with traceContext(tags=traceTags, metadata=traceMetadata):
+            result = runTracedCase(case["prompt"], target, hooks, record, optInFlow)
     except Exception as error:  # pylint: disable=broad-except
         result = None
         record["crash"] = f"{type(error).__name__}: {error}"
@@ -234,7 +312,6 @@ def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0) ->
     record["outcome"] = outcomeOf(result)
     record["vaguenessLevel"] = result.vagueness.level
     record["vaguenessQuestions"] = result.vagueness.questions
-    record["expectMet"] = expectMet(case["expect"], record["outcome"], result)
     record["error"] = result.error
     record["promptTypes"] = result.promptTypes
     record["originalTokens"] = result.auditResult.token_count
@@ -245,6 +322,8 @@ def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0) ->
     record["questions"] = result.questions
     record["missingMustKeep"] = [keep for keep in case["mustKeep"] if keep.lower() not in finalPrompt.lower()]
     record["rewriteProblems"] = findRewriteProblems(case["prompt"], finalPrompt) if result.wasOptimized else []
+    #Needs the final prompt, missingMustKeep and rewriteProblems above
+    record["expectMet"] = expectMet(case["expect"], record, case["prompt"])
     record["attemptScores"] = [attempt.qualityScore for attempt in result.attempts]
     record["attemptPassed"] = [attempt.passed for attempt in result.attempts]
     #Why each attempt passed or failed, so a rejection can be read without the database
@@ -257,7 +336,7 @@ def summarizeCalls(calls: list[dict]) -> dict:
     perModel: dict[str, dict] = defaultdict(lambda: defaultdict(int))
     for call in calls:
         usage = perModel[call["model"] or "unknown"]
-        for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+        for key in USAGE_KEYS:
             usage[key] += call.get(key, 0)
     return {
         "llmCalls": sum(count for agent, count in perAgent.items() if agent != "count_tokens"),
@@ -305,9 +384,7 @@ def measureAnswers(client, model: str, original: str, rewrite: str) -> dict:
 * 3. Returns how many records were measured.
 """
 def addAnswers(records: list[dict], prompts: dict[str, str], count: int, model: str, client=None) -> int:
-    rewritten = [record for record in records if record.get("finalPrompt")
-                 and record["finalPrompt"].strip() != prompts[record["id"]].strip()]
-    picked = random.Random(ANSWER_SAMPLE_SEED).sample(rewritten, min(count, len(rewritten)))
+    picked = pickRewritten(records, prompts, count)
     client = client or Anthropic()
     def measure(record: dict) -> dict:
         return measureAnswers(client, model, prompts[record["id"]], record["finalPrompt"])
@@ -315,6 +392,92 @@ def addAnswers(records: list[dict], prompts: dict[str, str], count: int, model: 
         for record, answers in zip(picked, pool.map(measure, picked)):
             record["answers"] = answers
     return len(picked)
+
+
+#Up to count records whose final prompt differs from the case's prompt, picked with ANSWER_SAMPLE_SEED, so a rerun
+#picks the same ones, and --answers and --judge pick the same cases from the same run
+def pickRewritten(records: list[dict], prompts: dict[str, str], count: int) -> list[dict]:
+    rewritten = [record for record in records if record.get("finalPrompt")
+                 and record["finalPrompt"].strip() != prompts[record["id"]].strip()]
+    return random.Random(ANSWER_SAMPLE_SEED).sample(rewritten, min(count, len(rewritten)))
+
+
+"""
+* @brief Asks the independent judge (scripts/judge.py) about a sample of a run's rewritten prompts, and adds its
+* verdicts to their records.
+* @post
+* 1. The records are picked as --answers picks them (pickRewritten).
+* 2. Each picked record gets a "judge" entry: the verdict (passed, score, lost, added, model, costUsd), or
+*    {"model", "error"} for a failed call or unusable reply, which the summary leaves out of the rates.
+* 3. Returns how many records were judged.
+"""
+def addJudgements(records: list[dict], prompts: dict[str, str], count: int, client=None) -> int:
+    picked = pickRewritten(records, prompts, count)
+    client = client or makeJudgeClient()
+    def judge(record: dict) -> dict:
+        try:
+            return judgeRewrite(prompts[record["id"]], record["finalPrompt"], client).asRecord()
+        except (APIError, JudgeReplyError) as error:
+            return {"model": JUDGE_MODEL, "error": f"{type(error).__name__}: {error}"}
+    with ThreadPoolExecutor(ANSWER_WORKERS) as pool:
+        for record, verdict in zip(picked, pool.map(judge, picked)):
+            record["judge"] = verdict
+    return len(picked)
+
+
+"""
+* @brief 95% Wilson score interval of a proportion.
+* @post
+* 1. Returns [low, high], rounded to digits; None for no trials.
+* 2. Unlike resampling, it doesn't collapse to [1.0, 1.0] when every trial passed: 20 passes out of 20 still
+*    leaves a low end near 0.84, which is what 20 cases can actually show.
+"""
+def wilsonInterval(successes: int, trials: int, digits: int = 3) -> list[float] | None:
+    if not trials:
+        return None
+    z = 1.959964
+    share = successes / trials
+    denominator = 1 + z * z / trials
+    centre = (share + z * z / (2 * trials)) / denominator
+    spread = z * math.sqrt(share * (1 - share) / trials + z * z / (4 * trials * trials)) / denominator
+    return [round(max(0.0, centre - spread), digits), round(min(1.0, centre + spread), digits)]
+
+
+"""
+* @brief Summarizes the judge's verdicts (--judge): how many rewritten prompts kept their meaning.
+* @post
+* 1. Every key is always present (None without verdicts), so two summaries compare key by key.
+* 2. judgeMeaningKeptRate is the share the judge passed, with its 95% interval. Every judged rewrite was accepted by
+*    the pipeline, so each failure is a rewrite the pipeline's checks let through that the judge says changed the
+*    request: judgeFailures lists them, and judgeMeaningKeptByOutcome splits the rate by how it was accepted
+*    (optimized: Validator or a local check during the Optimizer's loop; fillerOnly: the filler-only check).
+* 3. judgeCostUsd is what the judge's calls cost; failed calls are counted in judgeErrors and nowhere else.
+"""
+def summarizeJudge(records: list[dict]) -> dict:
+    withJudge = [record for record in records if "judge" in record]
+    judged = [record for record in withJudge if "error" not in record["judge"]]
+    summary = dict.fromkeys(("judgeCases", "judgeErrors", "judgeModel", "judgeMeaningKeptRate",
+                             "judgeMeaningKeptCI95", "judgeMeaningKeptByOutcome", "judgeScoreMean", "judgeFailures",
+                             "judgeCostUsd"))
+    if not judged:
+        return summary
+    passed = [record["judge"]["passed"] for record in judged]
+    byOutcome = defaultdict(list)
+    for record in judged:
+        byOutcome[record["outcome"]].append(record["judge"]["passed"])
+    summary.update({
+        "judgeCases": len(judged),
+        "judgeErrors": len(withJudge) - len(judged),
+        "judgeModel": judged[0]["judge"]["model"],
+        "judgeMeaningKeptRate": rate(sum(passed), len(passed)),
+        "judgeMeaningKeptCI95": wilsonInterval(sum(passed), len(passed)),
+        "judgeMeaningKeptByOutcome": {outcome: rate(sum(values), len(values))
+                                      for outcome, values in sorted(byOutcome.items())},
+        "judgeScoreMean": mean([record["judge"]["score"] for record in judged]),
+        "judgeFailures": sorted({record["id"] for record in judged if not record["judge"]["passed"]}),
+        "judgeCostUsd": usd(sum(record["judge"].get("costUsd") or 0 for record in judged)),
+    })
+    return summary
 
 
 #95% interval of the mean, by resampling with a fixed seed so the same records always give the same interval
@@ -412,6 +575,9 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
     optimizerRan = [record for record in records if record["optimizerTurns"]]
     llmLatencies = [record["latencyMs"] for record in records if record["llmCalls"]]
     outcomes = Counter(record["outcome"] for record in records)
+    #--opt-in-flow only: the cases offered "Make it clearer", and of those, the ones where clicking it changed the result
+    optInFlow = any("buttonOffered" in record for record in records)
+    clicked = [record for record in records if record.get("llmImproved") is not None]
 
     byCategory = defaultdict(list)
     for record in withExpect:
@@ -451,6 +617,8 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
                                          for record in optimizerRan),
                                      sum(bool(record["attemptPassed"]) for record in optimizerRan)),
         "optimizerRuns": len(optimizerRan),
+        "buttonOffered": sum(bool(record.get("buttonOffered")) for record in records) if optInFlow else None,
+        "clickYield": rate(sum(record["llmImproved"] for record in clicked), len(clicked)) if clicked else None,
         "optimizerTurnsMean": mean([record["optimizerTurns"] for record in optimizerRan]),
         "optimizerTurnsMax": max((record["optimizerTurns"] for record in optimizerRan), default=None),
         "optimizerTurnsDistribution": dict(sorted(Counter(record["optimizerTurns"] for record in optimizerRan).items())),
@@ -473,6 +641,7 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
         "netSavingsUsd": usd(savedValue - pipelineCost),
         "breakEvenSends": round(pipelineCost / savedValue, 1) if savedValue else None,
         **summarizeAnswers(records, prices),
+        **summarizeJudge(records),
     }
 
 
@@ -515,6 +684,12 @@ def main():
     parser.add_argument("--answers", type=int, default=0, metavar="N",
                         help="send N rewritten prompts, their originals and the originals again to that model, to "
                              "measure what a rewrite does to the answer's length and cost (3 API calls each)")
+    parser.add_argument("--opt-in-flow", action="store_true",
+                        help="run each case as the extension does: the free pass, then the LLM pass only where the "
+                             "free result offers 'Make it clearer' (reports buttonOffered and clickYield)")
+    parser.add_argument("--judge", type=int, default=0, metavar="N",
+                        help=f"ask the independent judge ({JUDGE_MODEL}) whether N rewritten prompts still ask for "
+                             "everything their original did (1 API call each)")
     args = parser.parse_args()
 
     if args.compare:
@@ -525,8 +700,16 @@ def main():
     if args.summarize:
         recordsPath = RESULTS_DIR / f"{args.summarize}.jsonl"
         records = [json.loads(line) for line in recordsPath.read_text(encoding="utf-8").splitlines() if line.strip()]
+        cases = loadCases(args.cases)
+        #Saved back, so the records and the summary agree on every expectMet
+        rescored = rescore(records, {case["id"]: case["prompt"] for case in cases})
+        if rescored:
+            print(f"Rescored {rescored} records with the current expect rule.")
+            saveRecords(records, recordsPath)
         if args.answers:
-            measureAndSave(records, recordsPath, loadCases(args.cases), args)
+            measureAndSave(records, recordsPath, cases, args)
+        if args.judge:
+            judgeAndSave(records, recordsPath, cases, args.judge)
         writeSummary(records, RESULTS_DIR / f"{args.summarize}.summary.json", pricing)
         return
 
@@ -539,12 +722,15 @@ def main():
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     recordsPath = RESULTS_DIR / f"{args.label}.jsonl"
     summaryPath = RESULTS_DIR / f"{args.label}.summary.json"
+    #Written as the run goes and moved into place by commitRun, so a run that stops early never truncates the last
+    #finished run's records under its summary (phase10's summary was left describing 1,000 runs over 4 records)
+    partialPath = partialPathOf(recordsPath)
     recorder = CallRecorder(args.target)
     records = []
-    with recordsPath.open("w", encoding="utf-8") as out:
+    with partialPath.open("w", encoding="utf-8") as out:
         for repeat in range(args.repeat):
             for index, case in enumerate(cases, start=1):
-                record = runCase(case, args.target, recorder, repeat)
+                record = runCase(case, args.target, recorder, repeat, args.label, optInFlow=args.opt_in_flow)
                 records.append(record)
                 out.write(json.dumps(record, ensure_ascii=False) + "\n")
                 out.flush()
@@ -555,12 +741,15 @@ def main():
                 #Every later call would fail the same way, and the fallbacks would make the run look real
                 if any(error.endswith("AuthenticationError") for error in record["callErrors"]):
                     sys.exit("\nStopped: the Anthropic API rejected the key (401). If ANTHROPIC_API_KEY is "
-                             "exported in your shell, it's used instead of the one in .env.")
+                             "exported in your shell, it's used instead of the one in .env. The records so far "
+                             f"are in {shown(partialPath)}; {recordsPath.name} is unchanged.")
 
     if args.answers:
-        measureAndSave(records, recordsPath, cases, args)
-    summary = writeSummary(records, summaryPath, pricing)
-    print(f"\nRecords: {recordsPath.relative_to(REPO)}")
+        measureAndSave(records, partialPath, cases, args)
+    if args.judge:
+        judgeAndSave(records, partialPath, cases, args.judge)
+    summary = commitRun(records, partialPath, recordsPath, summaryPath, pricing)
+    print(f"\nRecords: {shown(recordsPath)}")
     #A failed call falls back to the original or local rewrite, so the run still finishes and looks plausible
     if summary["apiErrors"]:
         print(f"\nWARNING: {summary['apiErrors']} API calls failed; these numbers don't measure the agents. "
@@ -572,17 +761,59 @@ def measureAndSave(records: list[dict], recordsPath: Path, cases: list[dict], ar
     model = savedTokenModel(args.saved_price_model)
     print(f"\nMeasuring answers from {model} for up to {args.answers} rewritten prompts...")
     measured = addAnswers(records, {case["id"]: case["prompt"] for case in cases}, args.answers, model)
-    recordsPath.write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
+    saveRecords(records, recordsPath)
     print(f"Measured {measured}.")
 
 
-#Summarizes the records, writes the summary file and prints it, warning about any model it couldn't price
-def writeSummary(records: list[dict], summaryPath: Path, pricing: tuple[dict[str, dict[str, float]], float]) -> dict:
+#Adds --judge verdicts to the records and writes them all back
+def judgeAndSave(records: list[dict], recordsPath: Path, cases: list[dict], count: int):
+    print(f"\nJudging up to {count} rewritten prompts with {JUDGE_MODEL}...")
+    judged = addJudgements(records, {case["id"]: case["prompt"] for case in cases}, count)
+    saveRecords(records, recordsPath)
+    print(f"Judged {judged}.")
+
+
+def saveRecords(records: list[dict], recordsPath: Path):
+    recordsPath.write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
+
+
+#A path as printed: relative to the repo when it's inside it
+def shown(path: Path) -> Path:
+    try:
+        return path.relative_to(REPO)
+    except ValueError:
+        return path
+
+
+#Where a run writes its records until it finishes: <label>.jsonl.partial (gitignored)
+def partialPathOf(recordsPath: Path) -> Path:
+    return recordsPath.with_name(recordsPath.name + ".partial")
+
+
+"""
+* @brief Puts a finished run's records and summary in place together.
+* @post
+* 1. The summary is worked out first, so if that raises, neither file is replaced.
+* 2. Then the partial records replace <label>.jsonl and the summary is written, so the two always describe the same
+*    run. A run that stopped before this (Ctrl-C, a rejected key, a crash) leaves the last finished run's pair as it
+*    was, and its records in the partial file.
+"""
+def commitRun(records: list[dict], partialPath: Path, recordsPath: Path, summaryPath: Path,
+              pricing: tuple[dict[str, dict[str, float]], float]) -> dict:
     summary = summarize(records, pricing)
+    partialPath.replace(recordsPath)
+    return writeSummary(records, summaryPath, pricing, summary)
+
+
+#Summarizes the records (unless given the summary), writes the summary file and prints it, warning about any model it
+#couldn't price
+def writeSummary(records: list[dict], summaryPath: Path, pricing: tuple[dict[str, dict[str, float]], float],
+                 summary: dict | None = None) -> dict:
+    summary = summary or summarize(records, pricing)
     summaryPath.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print()
     printSummary(summary)
-    print(f"\nSummary: {summaryPath.relative_to(REPO)}")
+    print(f"\nSummary: {shown(summaryPath)}")
     if summary["unpricedModels"]:
         print(f"\nWARNING: no price in {PRICES_FILE.name} for {', '.join(summary['unpricedModels'])}; "
               "pipelineCostUsd leaves their calls out.")

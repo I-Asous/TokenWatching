@@ -21,7 +21,6 @@ from repository.optimized_prompts import create_optimized_prompt
 from repository.storage import context_file_exists
 from repository.validation import create_validation
 from schema.context import ContextCreate, ContextInsert
-from schema.llm_call import LlmCall
 from schema.optimized_prompts import OptimizedPromptInsert
 from schema.orchestration import OrchestrationInsert, OrchestrationUpdate
 from schema.prompts import PromptInsert
@@ -30,6 +29,7 @@ from service.structure_response import structure_response
 from util.decorators import ignore_db_errors
 
 from agents.auditor import AuditResult
+from agents.llm_calls import LLMCall, runApiKey
 from agents.optimizer import OptimizationResult
 from schema.validation import ValidationInsert
 
@@ -45,6 +45,8 @@ class RunOrchestrator(OrchestrationHooks):
     llm: bool = False
     # optional: called with each new stage (ex. to tell the user over a websocket)
     on_stage: Callable[[str], None] | None = None
+    # the user's Anthropic key for this run's Optimizer and Validator requests
+    api_key: str | None = None
     db: Client = field(default_factory=get_supabase, init=False)
     run_id: int | None = field(default=None, init=False)
     status: str = field(default="pending", init=False)
@@ -79,11 +81,15 @@ class RunOrchestrator(OrchestrationHooks):
 
         self.saveRun()
 
+        keyToken = runApiKey.set(self.api_key)
         try:
             return runPipeline(self.prompt, self.target, hook=self, answers=self.answers, llm=self.llm)
         except Exception as e:
             self.saveFailure(e)
             raise RuntimeError(f"Orchestration error: {str(e)}") from e
+        finally:
+            # the key only applies to this run
+            runApiKey.reset(keyToken)
 
     # saves the prompt, context, and creates the run. this is in another function to add error handling
     @ignore_db_errors
@@ -147,10 +153,10 @@ class RunOrchestrator(OrchestrationHooks):
         else:
             self.last_rejected_validation_id = savedValidation[0]["validation_id"]
 
-    # save an llm call (unsure how it will be set up so needs fine tuning)
+    # saves one api request an agent made (optimizer turns and validator calls, failed ones too)
     @ignore_db_errors
-    def saveLLMCall(self, result: LlmCall):
-        create_llm_call(result)
+    def saveLLMCall(self, call: LLMCall):
+        create_llm_call(self.db, structure_response(call, self.user_id, run_id=self.run_id))
 
     # orchestrator is done with it's job and we can update it with any necessary information
     @ignore_db_errors

@@ -138,7 +138,7 @@ def test_orchestrator_rejects_bad_token(client, db, monkeypatch):
 
 @pytest.mark.parametrize("body, llm", [
     pytest.param({}, False, id="default-quick"),
-    pytest.param({"optimizeFurther": True}, True, id="optimize-further"),
+    pytest.param({"optimizeFurther": True, "apiKey": "sk-ant-test-key"}, True, id="optimize-further"),
 ])
 def test_orchestrator_llm_pass_is_opt_in(client, monkeypatch, body, llm):
     # the Optimizer and Validator only run when the request asks for them ("Optimize further")
@@ -153,6 +153,51 @@ def test_orchestrator_llm_pass_is_opt_in(client, monkeypatch, body, llm):
     client.post("/orchestrator", json={"prompt": "hi", "target": "chatgpt", **body},
                 headers=bearer(make_token(azp=EXTENSION_ORIGIN)))
     assert [call["llm"] for call in calls] == [llm]
+
+
+# "Make it clearer" without the user's API key is refused before the pipeline runs
+def test_paid_pass_without_api_key_is_rejected(client, monkeypatch):
+    import routes.orchestrator  # pylint: disable=import-outside-toplevel
+    def must_not_run(**_kwargs):
+        raise AssertionError("pipeline ran without an api key")
+    monkeypatch.setattr(routes.orchestrator, "RunOrchestrator", must_not_run)
+    response = client.post("/orchestrator", json={"prompt": "hi", "target": "chatgpt", "optimizeFurther": True},
+                           headers=bearer(make_token()))
+    assert response.status_code == 422
+
+
+# A prompt over the 20,000 character limit is refused before the pipeline runs, and one at the limit is accepted
+@pytest.mark.parametrize("length, accepted", [(20000, True), (20001, False)])
+def test_prompt_length_limit(client, monkeypatch, length, accepted):
+    import routes.orchestrator  # pylint: disable=import-outside-toplevel
+    runs = []
+    class FakeRun:  # pylint: disable=too-few-public-methods
+        def __init__(self, **kwargs):
+            runs.append(kwargs)
+        def execute(self):
+            return None
+    monkeypatch.setattr(routes.orchestrator, "RunOrchestrator", FakeRun)
+    response = client.post("/orchestrator", json={"prompt": "a" * length, "target": "chatgpt"},
+                           headers=bearer(make_token()))
+    assert (response.status_code != 422) == accepted
+    assert len(runs) == (1 if accepted else 0)
+
+
+def test_orchestrator_forwards_answers(client, monkeypatch):
+    # answers to clarifying questions reach the run, so the Optimizer can work them into the rewrite
+    import routes.orchestrator  # pylint: disable=import-outside-toplevel
+    calls = []
+    class FakeRun:
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+        def execute(self):
+            return None
+    monkeypatch.setattr(routes.orchestrator, "RunOrchestrator", FakeRun)
+    answers = [{"question": "Who is it for?", "answer": "My team"}]
+    client.post("/orchestrator", json={"prompt": "hi", "target": "chatgpt", "answers": answers},
+                headers=bearer(make_token(azp=EXTENSION_ORIGIN)))
+    [call] = calls
+    assert [(answer.question, answer.answer) for answer in call["answers"]] == [("Who is it for?", "My team")]
 
 
 # --- known holes: these assert the secure behaviour and fail until auth.py is fixed ---

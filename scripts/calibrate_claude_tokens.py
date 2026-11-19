@@ -36,7 +36,7 @@ EXTRA_SAMPLES = [
 
 def main():
     samples = [Path(path).read_text(encoding="utf-8") for path in sys.argv[1:]]
-    samples = samples or [prompt for prompt, _ in OPTIMIZER_EXAMPLES] + EXTRA_SAMPLES
+    samples = samples or [prompt for prompt, _, _ in OPTIMIZER_EXAMPLES] + EXTRA_SAMPLES
 
     totalLocal = totalClaude = 0
     for sample in samples:

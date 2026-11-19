@@ -17,3 +17,15 @@ dist/
 .DS_Store
 # Packaged extension
 dist/
+
+# deepeval (eval-only) local state
+.deepeval/
+
+# Local trace store (agents/local_tracing.py), holds prompts in plain text
+evals/traces.sqlite*
+
+# The Overseer's verdict cache (scripts/oversee.py), holds prompts in plain text
+evals/validator_cache.sqlite*
+
+# An eval run's records while it runs (scripts/eval_baseline.py), moved to <label>.jsonl when it finishes
+evals/results/*.jsonl.partial

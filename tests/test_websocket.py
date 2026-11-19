@@ -16,6 +16,7 @@ from conftest import EXTENSION_ORIGIN, make_token
 URL = "/orchestrator/ws"
 ORIGIN = {"origin": EXTENSION_ORIGIN}
 PROMPT = {"prompt": "hi", "target": "chatgpt"}
+API_KEY = "sk-ant-test-key"
 
 
 class FakeRun:  # pylint: disable=too-few-public-methods
@@ -23,8 +24,9 @@ class FakeRun:  # pylint: disable=too-few-public-methods
     runs = []
     fail = False
 
-    def __init__(self, user_id, prompt, target, context, llm, on_stage):
-        self.user_id, self.llm, self.on_stage = user_id, llm, on_stage
+    def __init__(self, user_id, prompt, target, context, llm, on_stage, api_key=None, input_token_rate=None, answers=None):  # pylint: disable=too-many-arguments
+        self.user_id, self.llm, self.api_key, self.on_stage = user_id, llm, api_key, on_stage
+        self.input_token_rate, self.answers = input_token_rate, answers
         FakeRun.runs.append(self)
 
     def execute(self):
@@ -64,13 +66,19 @@ def test_streams_stages_then_result_then_closes(client, fake_run):
     assert [run.user_id for run in fake_run.runs] == ["user_me"]
 
 
-@pytest.mark.parametrize("extra,llm", [({}, False), ({"optimizeFurther": True}, True)])
-def test_paid_agents_only_run_when_asked(client, fake_run, extra, llm):
+@pytest.mark.parametrize("extra,llm,api_key", [
+    ({}, False, None),
+    ({"optimizeFurther": True, "apiKey": API_KEY}, True, API_KEY),
+])
+def test_paid_agents_only_run_when_asked(client, fake_run, extra, llm, api_key):
     with client.websocket_connect(URL, headers=ORIGIN) as ws:
         ws.send_json({"token": make_token(), **PROMPT, **extra})
-        while ws.receive_json()["stage"] != "done":
-            pass
-    assert [run.llm for run in fake_run.runs] == [llm]
+        messages = [ws.receive_json()]
+        while messages[-1]["stage"] != "done":
+            messages.append(ws.receive_json())
+    # the user's key reaches the run but is never sent back
+    assert [(run.llm, run.api_key) for run in fake_run.runs] == [(llm, api_key)]
+    assert API_KEY not in str(messages)
 
 
 def test_failure_does_not_leak_details(client, fake_run):
@@ -97,7 +105,9 @@ def test_other_origins_rejected(client, fake_run, headers):
     pytest.param({"token": 123, **PROMPT}, id="token-not-a-string"),
     pytest.param({"token": make_token(), "prompt": "", "target": "chatgpt"}, id="empty-prompt"),
     pytest.param({"token": make_token()}, id="no-prompt"),
+    pytest.param({"token": make_token(), "prompt": "a" * 20001, "target": "chatgpt"}, id="prompt-too-long"),
     pytest.param(["not", "an", "object"], id="not-an-object"),
+    pytest.param({"token": make_token(), **PROMPT, "optimizeFurther": True}, id="paid-pass-without-api-key"),
 ])
 def test_bad_first_message_rejected_before_pipeline_runs(client, fake_run, message):
     assert closed_with_policy_violation(client, message)
@@ -111,3 +121,24 @@ def test_silent_connection_times_out(client, fake_run, monkeypatch):
             ws.receive_json()
     assert closed.value.code == 1008
     assert not fake_run.runs
+
+
+# the person's rate from the extension's Settings reaches the run, so the cost it saves is the one they were shown
+@pytest.mark.parametrize("extra,rate", [({}, None), ({"inputTokenRate": 0.002}, 0.002)])
+def test_input_token_rate_is_forwarded(client, fake_run, extra, rate):
+    with client.websocket_connect(URL, headers=ORIGIN) as ws:
+        ws.send_json({"token": make_token(), **PROMPT, **extra})
+        while ws.receive_json()["stage"] != "done":
+            pass
+    assert [run.input_token_rate for run in fake_run.runs] == [rate]
+
+
+# answers to clarifying questions reach the run, so the Optimizer can work them into the rewrite
+def test_answers_are_forwarded(client, fake_run):
+    answers = [{"question": "Who is it for?", "answer": "My team"}]
+    with client.websocket_connect(URL, headers=ORIGIN) as ws:
+        ws.send_json({"token": make_token(), **PROMPT, "answers": answers})
+        while ws.receive_json()["stage"] != "done":
+            pass
+    [run] = fake_run.runs
+    assert [(answer.question, answer.answer) for answer in run.answers] == [("Who is it for?", "My team")]

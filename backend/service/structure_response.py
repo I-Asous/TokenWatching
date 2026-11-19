@@ -1,15 +1,17 @@
 ## helpar to structure the response into a proper insert and stuff (bc sometimes it has more stuff...)
 from agents.auditor import AuditResult
+from agents.llm_calls import LLMCall
 from agents.optimizer import OptimizationResult
 from agents.orchestrator import OrchestrationResult
 from agents.validator import ValidationResult
 from schema.audit import AuditInsert
+from schema.llm_call import LlmCallInsert
 from schema.optimized_prompts import OptimizedPromptInsert
 from schema.orchestration import OrchestrationUpdate
 from schema.validation import ValidationInsert
 
 
-def structure_response(result, user_id: str, run_id=None, optimized_prompt_id=None, feedback_validation_id=None, final_optimized_prompt_id=None):
+def structure_response(result, user_id: str, run_id=None, optimized_prompt_id=None, feedback_validation_id=None, final_optimized_prompt_id=None, llm_call_id=None):
     if isinstance(result, AuditResult):
         return AuditInsert(user_id=user_id, run_id=run_id, token_count=result.token_count, estimated_cost=result.estimatedCost, severity=result.severity)
     
@@ -27,9 +29,16 @@ def structure_response(result, user_id: str, run_id=None, optimized_prompt_id=No
             preserved_constraints=result.preservedConstraints)
     
     if isinstance(result, ValidationResult):
-        return ValidationInsert(user_id=user_id, optimized_prompt_id=optimized_prompt_id,
+        return ValidationInsert(user_id=user_id, optimized_prompt_id=optimized_prompt_id, llm_call_id=llm_call_id,
                                 score=result.qualityScore, passed=result.passed,
                                 reasoning=result.reasoning, react_trace=result.reactTrace)
+
+    # input_tokens counts cache reads and writes too; cost already prices them at their own rates
+    if isinstance(result, LLMCall):
+        return LlmCallInsert(user_id=user_id, run_id=run_id, agent=result.agent, model=result.model,
+                             input_tokens=result.inputTokens, output_tokens=result.outputTokens,
+                             cost=result.cost, latency_ms=result.latencyMs,
+                             succeeded=result.succeeded, error_message=result.error)
     
     if isinstance(result, OrchestrationResult):
         return OrchestrationUpdate(status="done", final_optimized_prompt_id=final_optimized_prompt_id,)

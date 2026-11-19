@@ -2,7 +2,9 @@ name: Validator (live)
 
 # Runs the validator against the real Claude API to catch prompt/model regressions.
 # Kept out of PR CI so it doesn't spend tokens on every push.
-# Requires the ANTHROPIC_API_KEY repository secret.
+# Uses the ANTHROPIC_API_KEY repository secret. Without it the job passes with a notice instead of failing: the app's
+# users bring their own keys, so the repo isn't required to store one. To run these locally with your own key:
+#   ANTHROPIC_API_KEY=sk-ant-... pytest -v -m live
 on:
   workflow_dispatch:
   push:
@@ -23,24 +25,27 @@ jobs:
     name: Live validator checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # whether the secret is set, so each step's if: can check it (if: can't read secrets). Only "true" or "false":
+    # the key itself is passed only to the step that calls Claude
+    env:
+      HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
     steps:
+      - name: Skip without an API key
+        if: env.HAS_ANTHROPIC_KEY != 'true'
+        run: echo "::notice::ANTHROPIC_API_KEY secret is not set, so the live Validator tests were skipped."
       - uses: actions/checkout@v7
+        if: env.HAS_ANTHROPIC_KEY == 'true'
       - uses: actions/setup-python@v7
+        if: env.HAS_ANTHROPIC_KEY == 'true'
         with:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements*.txt
       - name: Install dependencies
+        if: env.HAS_ANTHROPIC_KEY == 'true'
         run: pip install -r requirements-dev.txt
-      - name: Check API key
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          if [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "::error::ANTHROPIC_API_KEY secret is not set"
-            exit 1
-          fi
       - name: Live tests
+        if: env.HAS_ANTHROPIC_KEY == 'true'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: pytest -v -m live

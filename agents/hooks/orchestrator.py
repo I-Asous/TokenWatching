@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING
 from agents.auditor import AuditResult
 from agents.optimizer import OptimizationResult
 from agents.validator import ValidationResult
-from schema.llm_call import LlmCall
+from agents.llm_calls import LLMCall
 
 # this is because we import hooks in orchestrator, but also import orchestration result here...
 # and since one is unfinished, it crashes everything
@@ -21,9 +21,25 @@ class OrchestrationHooks:
     def saveOptimization(self, result: OptimizationResult): pass
     def saveValidation(self, result: ValidationResult): pass
 
-    # LLM CALLS (for the future teehee)
-    def saveLLMCall(self, result: LlmCall): pass
+    # USE WHEN AN AGENT MAKES AN API REQUEST (one per request, failed ones too). a validator call is
+    # saved right before the validation it produced, so the backend can link the two
+    def saveLLMCall(self, call: LLMCall): pass
 
     # USE WHEN THE ORCHESTRATOR IS DONE AND REACHED A CONCLUSION
     # this is in quotes bc of type checking t_t
     def finishJob(self, result: "OrchestrationResult"): pass
+
+# keeps every API request the agents make, so a run's token use and cost can be reported
+# (scripts/run_pipeline.py, the MCP server's clarify_prompt)
+class CallCollector(OrchestrationHooks):
+    def __init__(self):
+        self.calls: list[LLMCall] = []
+
+    def saveLLMCall(self, call: LLMCall):
+        self.calls.append(call)
+
+    # USD for every call, failed ones included (they have no cost); None when a call's model has no price
+    def totalCost(self) -> float | None:
+        if any(call.cost is None and call.succeeded for call in self.calls):
+            return None
+        return sum(call.cost or 0 for call in self.calls)

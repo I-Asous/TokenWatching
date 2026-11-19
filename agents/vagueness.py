@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from agents.auditor import loadNlp
 from agents.intent import detectIntent, QUESTION, UNCLEAR, WRAPPER_VERBS
 from agents.locks import (CODE_BLOCK_RE, INLINE_CODE_RE, URL_RE, NUMBER_RE, QUOTE_RE, contentWords, splitSentences,
@@ -62,8 +63,9 @@ TARGET_TRANSFORMS = {"translate": "Translate into which language?", "convert": "
 INTO_RE = re.compile(r"\b(?:into|to|as)\s+\w+", re.IGNORECASE)
 #What to compare or decide on
 CRITERIA_RE = re.compile(
-    r"\bfor\s+\w+|\bbased on\b|\bin terms of\b|\bby\s+\w+|\bcriteria\b|\bpros and cons\b|\bon\s+(?:price|cost|speed|"
-    r"performance|quality|size)\b|\b\w+er\b(?=\s+than)|\b(?:cheap|fast|easy|simple|safe|secure|reliable)\w*\b", re.IGNORECASE)
+    r"\bfor\s+\w+|\bbased on\b|\bin terms of\b|\bby\s+\w+|\bcriteria\b|\bpros and cons\b|\bon\s+(?:(?:the|their|its)\s+)?"
+    r"[a-z]{3,}\b|\b(?:regarding|when it comes to|with respect to)\b|\b\w+er\b(?=\s+than)|"
+    r"\b(?:cheap|fast|easy|simple|safe|secure|reliable)\w*\b", re.IGNORECASE)
 CATEGORIES_RE = re.compile(r"\binto\s+\w+|\bas\s+(?:either\s+)?\w+|\bcategor(?:y|ies)\b|\blabels?\b", re.IGNORECASE)
 
 #Nouns that name material the user has (or should have) attached: "fix THE FILE", "proofread MY ESSAY"
@@ -73,6 +75,88 @@ INPUT_NOUNS = frozenset({"file", "code", "function", "script", "bug", "error", "
                          "resume", "cv", "list", "output", "log", "issue", "problem", "thing", "one", "stuff", "version",
                          "website", "site", "repo", "class", "method", "section", "slide", "presentation", "story", "post",
                          "datum"}) #spaCy lemmatizes "data" to "datum"
+#What a task is about, so a question can offer options that fit it: a PR review is about bugs and readability,
+#not price and speed. Checked in the object first, then the rest of the sentence; the first word that names one wins
+DOMAIN_WORDS = {
+    "code": CODE_OBJECTS | {"pr", "diff", "commit", "patch", "repo", "repository", "app", "bug", "sql", "backend",
+                            "frontend", "database", "schema", "notebook", "codebase"},
+    "data": frozenset({"data", "datum", "dataset", "spreadsheet", "csv", "sheet", "column", "row"}),
+    "study": frozenset({"homework", "assignment", "exercise", "worksheet", "exam", "quiz", "coursework", "math", "maths",
+                        "physics", "chemistry", "algebra", "calculus", "geometry"}),
+    "design": frozenset({"design", "logo", "slide", "presentation", "deck", "layout", "ui", "poster", "banner", "mockup",
+                         "icon", "interface", "flyer", "website", "landing"}),
+    "writing": frozenset({"essay", "email", "letter", "resume", "cv", "article", "post", "blog", "report", "paragraph",
+                          "text", "draft", "bio", "story", "poem", "message", "speech", "document", "doc", "paper",
+                          "newsletter", "proposal", "pitch", "title", "headline", "sentence", "copy", "statement",
+                          "thesis", "intro", "introduction", "caption", "description"}),
+}
+DOMAIN_NOUNS = frozenset().union(*DOMAIN_WORDS.values())
+#Options for each question, by domain (None: the prompt doesn't say what it's about)
+DIRECTION_OPTIONS = {"code": ("faster", "easier to read", "shorter"), "writing": ("shorter", "clearer", "more formal"),
+                     "design": ("a simpler layout", "bolder colors", "more contrast"), None: ("shorter", "clearer", "faster")}
+OPTIMIZE_OPTIONS = {"code": ("speed", "memory use", "readability"), "writing": ("length", "clarity", "search ranking"),
+                    None: ("speed", "size", "clarity")}
+REVIEW_FOCUS = {"code": ("bugs", "readability", "design", "performance"), "writing": ("grammar", "clarity", "tone", "structure"),
+                "design": ("layout", "colors", "readability"), None: ("mistakes", "clarity", "overall quality")}
+COMPARE_CRITERIA = {"code": ("performance", "ease of use", "community support"), None: ("price", "quality", "ease of use")}
+UNCLEAR_OPTIONS = {"code": ("explain it", "review it", "fix a bug", "add a feature"),
+                   "writing": ("proofread it", "rewrite it", "shorten it", "give feedback"),
+                   "study": ("explain the concepts", "check your answers", "walk through a problem step by step"),
+                   "design": ("give feedback", "suggest changes", "redo it"),
+                   "data": ("clean it", "summarize it", "chart it"),
+                   None: ("review it", "rewrite it", "explain it", "check it for mistakes")}
+#Verbs that judge one thing (what to look for) rather than choose between several (what to compare on)
+REVIEW_VERBS = frozenset({"review", "evaluate", "assess", "rate"})
+#Verbs that pick one, maybe out of nothing listed ("Recommend a laptop"), so "compare them" doesn't fit
+PICK_VERBS = frozenset({"recommend", "choose", "pick", "decide"})
+#A fix's object that's a fault, not material: "fix the login bug" -> paste the code, not the bug
+FAULT_NOUNS = frozenset({"bug", "error", "issue", "problem", "crash"})
+#A fix whose object says what's wrong: "fix the formatting" needs no error message
+SELF_EVIDENT_FIXES = frozenset({"formatting", "format", "grammar", "spelling", "typo", "typos", "punctuation", "wording",
+                                "indentation", "style", "capitalization", "alignment", "layout", "tone"})
+#Words that make a request about programming, whatever the task ("Explain recursion", "I want to learn to code").
+#Words with an everyday meaning too ("program", "loop", "library", "exception") are left out
+CODING_RE = re.compile(
+    r"\b(?:code|coding|programming|scripts?|snippets?|regex(?:es)?|algorithms?|recursion|recursive|"
+    r"(?:for|while) loops?|arrays?|pointers?|async|await|callbacks?|closures?|compil(?:e|er|ing)|"
+    r"syntax errors?|stack traces?|segfault|bugs?|debug(?:ging)?|refactor(?:ing)?|endpoints?|apis?|hash ?maps?|"
+    r"linked lists?|data structures?|object[- ]oriented|inheritance|polymorphism|memory leaks?|unit tests?)\b", re.IGNORECASE)
+#"How do I reverse a list?": an everyday noun that's code when a coding verb acts on it (asked as a question)
+HOW_TO_CODE_RE = re.compile(
+    r"\b(?:reverse|sort|iterate (?:over|through)|loop (?:over|through)|parse|declare|instantiate|import|concatenate|"
+    r"append to|split|read|serialize|deserialize)\s+(?:(?:a|an|the)\s+)?(?:list|string|array|dictionary|dict|object|"
+    r"variable|file|json|integer|int|class)\b", re.IGNORECASE)
+#Prose written about code ("a limerick about a programmer", "a technical spec"), which needs no language
+PROSE_FORMS = DOMAIN_WORDS["writing"] | LENGTH_OBJECTS | FIXED_FORMS | {"limerick", "spec", "specification", "policy",
+                                                                      "plan", "outline", "checklist"}
+#The person's own code: pasting it shows the language, and its empty reference already asks for it
+OWN_CODE_RE = re.compile(r"\b(?:my|our|this|that|the|these|those)\s+(?:\w+\s+)?(?:code|script|function|program|app|"
+                         r"query|class|method|repo|pr|codebase|snippet|project|bug|error)\b", re.IGNORECASE)
+#School subjects too broad to answer about without a topic ("Help me with my math homework")
+SUBJECT_TOPICS = {
+    "math": "Which math topic is it: algebra, geometry, calculus, statistics, or something else?",
+    "physics": "Which physics topic is it: motion and forces, electricity, waves, or something else?",
+    "chemistry": "Which chemistry topic is it: bonding, reactions, stoichiometry, or something else?",
+    "biology": "Which biology topic is it: cells, genetics, ecology, or something else?",
+    "history": "Which period or event in history is it about?",
+    "science": "Which science topic is it?",
+    "economics": "Which economics topic is it: supply and demand, markets, macroeconomics, or something else?",
+}
+SUBJECT_ALIASES = {"maths": "math", "mathematics": "math"}
+#Nouns that don't name a topic: what the work is, when it's due, who it's for
+GENERIC_STUDY_NOUNS = frozenset({
+    "homework", "assignment", "exam", "test", "quiz", "class", "course", "problem", "question", "exercise", "worksheet",
+    "lesson", "concept", "topic", "subject", "help", "tomorrow", "today", "tonight", "week", "weekend", "time", "grade",
+    "teacher", "school", "college", "university", "semester", "study", "tutor", "practice", "stuff", "thing", "unit",
+    "final", "midterm", "project", "answer", "way", "lot", "bit", "basic", "basics", "fundamental", "fundamentals",
+    "hour", "minute", "day", "night", "student", "kid", "son", "daughter", "child", "level"})
+#"Help me learn / understand / study X": the request is to explain X, so "what should I do?" doesn't fit
+LEARN_VERBS = frozenset({"learn", "understand", "study"})
+
+#A problem described without saying what goes wrong ("my script is broken"): the task is a fix, not unclear
+PROBLEM_RE = re.compile(r"\b(?:not working|(?:does|do|is|are|did|was|wo)n'?t (?:work|run|load|compile)|broken|bugs?|"
+                        r"buggy|wrong|(?:issue|problem)s? with)\b", re.IGNORECASE)
+
 REFERRING_DETERMINERS = frozenset({"this", "that", "these", "those", "the", "my", "our", "your"})
 #"these reviews", "those numbers": plural pointers almost always mean items the user meant to paste
 PLURAL_POINTERS = frozenset({"these", "those"})
@@ -88,6 +172,15 @@ CRITERION_AFTER_RE = re.compile(
     r"\b(?:i\.e|e\.g|such as|like|meaning|for example|than|so that|without|with no|no more than|under|at least|"
     r"at most|by\s+\w+ing)\b|[:(]|\d", re.IGNORECASE)
 CRITERION_WINDOW = 8 #words after a judgement word that are searched for its standard
+#Social phrases, not standards: "Good morning", "Good luck", "Have a great day", "Great question"
+GREETING_NOUNS = frozenset({"morning", "afternoon", "evening", "night", "luck", "question", "job"})
+WISHED_NOUNS = frozenset({"day", "week", "weekend", "time"}) #only when wished: "have a great day", not "plan a great day"
+WISH_VERBS = frozenset({"have", "hope", "enjoy", "wish"})
+#"I hope your day is going great", "Thanks so much, I appreciate it": what's under these is small talk
+SMALL_TALK_VERBS = frozenset({"hope", "wish", "trust", "thank", "appreciate"})
+#"That's perfect!", "This looks great": a reaction to what's there, not a standard for what to make
+REACTION_VERBS = frozenset({"be", "go", "sound", "look", "seem"})
+REACTION_SUBJECTS = frozenset({"that", "this", "everything", "all", "things", "you"})
 
 #Amounts with no number: fine when the sentence has a number, vague otherwise. "short story" is a genre
 FUZZY_RE = re.compile(
@@ -108,13 +201,21 @@ AMBIGUOUS_VERBS = {
     "deal": "Deal with it how: fix it, remove it, or work around it?",
     "process": "Process it how: what should happen to each item?",
 }
+#The same verbs, asked about what they act on: checking an email is about typos, not "whether it works"
+AMBIGUOUS_BY_DOMAIN = {
+    "check": {"writing": "Check it for what: typos and grammar, tone, or clarity?",
+              "code": "Check it for what: bugs, style, or whether it runs?"},
+    "clean": {"code": "Clean it up how: rename things, remove dead code, or split it into smaller pieces?",
+              "writing": "Clean it up how: fix typos, tighten the wording, or fix the formatting?",
+              None: "Clean it how: what should be removed or fixed?"},
+}
 
 REQUEST_DEPS = frozenset({"ROOT", "conj", "xcomp", "ccomp"})
 
 #Scope with no edge: the model decides how much to do
 OPEN_SCOPE_RE = re.compile(
     r"\b(?:anything else(?: you think)?(?: is| would be)?(?: relevant| useful| helpful)?|whatever you (?:think|want|like)|"
-    r"anything (?:you think|relevant|useful)|as needed|if necessary|and more|or something|or whatever|you decide|"
+    r"anything (?:you think|relevant|useful)|as needed|if necessary|and more(?![ \t]+[a-z])|or something|or whatever|you decide|"
     r"up to you|any other (?:ideas|suggestions|improvements))\b", re.IGNORECASE)
 
 #Words that make a request optional. FILLER_WORDS has some of them, but here they carry meaning:
@@ -177,18 +278,89 @@ def proseOf(prompt: str) -> str:
 def theObject(phrase: str | None) -> str:
     if not phrase:
         return "it"
-    return "the " + re.sub(r"^(?:a|an|the|some|my|our|your)\s+", "", phrase, flags=re.IGNORECASE)
+    return "the " + re.sub(r"^(?:a|an|the|some|my|our|your|this|that|these|those)\s+", "", phrase, flags=re.IGNORECASE)
+
+#"my homework" -> "your homework": the question is asked back to the person
+def yourObject(phrase: str) -> str:
+    return re.sub(r"^(?:my|our)\b", "your", phrase, flags=re.IGNORECASE)
+
+#"the code" when the object is a thing a question can name, else "it" ("Make the design pop": the head is "pop")
+def nameObject(action) -> str:
+    head = action.objectHead
+    return theObject(action.object) if head and (head in DOMAIN_NOUNS or head in INPUT_NOUNS) else "it"
+
+"""
+* @brief Says what a task is about (a key of DOMAIN_WORDS), so its question can offer options that fit.
+* @post
+* 1. The object's words are checked first, then the sentence's: "Write an email about the bug" is writing.
+* 2. Within a text the first word that names a domain wins. Plurals count ("slides").
+* 3. None when no word names one.
+"""
+def domainOf(*texts: str | None) -> str | None:
+    for text in texts:
+        for word in re.findall(r"[a-z]+", (text or "").lower()):
+            for domain, words in DOMAIN_WORDS.items():
+                if word in words or (word.endswith("s") and word[:-1] in words):
+                    return domain
+    return None
+
+#"a, b, or c, or something else?"
+def offer(options: tuple[str, ...]) -> str:
+    return ", ".join(options) + ", or something else?"
+
+"""
+* @brief The question for a transform with no direction ("improve it" toward what?).
+* @post
+* 1. "optimize" asks what to optimize for; other verbs ask what should change.
+* 2. Judgement words in the sentence ("cleaner", "professional") are quoted, since saying what they mean is the
+*    direction. findVagueness then drops their own questions, which would ask the same thing.
+* 3. The options fit the domain (code: faster, easier to read; writing: shorter, clearer).
+"""
+def directionQuestion(action, domain: str | None) -> str:
+    target = nameObject(action)
+    if action.verb in ("clean up", "tidy up"):
+        cleanQuestions = AMBIGUOUS_BY_DOMAIN["clean"]
+        return cleanQuestions.get(domain, cleanQuestions[None])
+    if action.verb == "optimize":
+        return f"Optimize {target} for what: " + offer(OPTIMIZE_OPTIONS.get(domain, OPTIMIZE_OPTIONS[None]))
+    options = offer(DIRECTION_OPTIONS.get(domain, DIRECTION_OPTIONS[None]))
+    judged = list(dict.fromkeys(word for word in re.findall(r"[\w-]+", action.sentence) if word.lower() in JUDGEMENT_WORDS))
+    if judged:
+        about = "here" if target == "it" else f"for {target}"
+        return f'What should {" and ".join(f"{chr(34)}{word}{chr(34)}" for word in judged)} mean {about}: {options}'
+    return f"What should change about {target}: {options}"
+
+"""
+* @brief The question for a compare/decide task with no criteria.
+* @post
+* 1. Judging one thing (REVIEW_VERBS: "Review my PR") asks what to look for in it; choosing between things
+*    ("compare", "rank", "recommend") asks what to compare them on.
+* 2. The options fit the domain: a PR review is about bugs and readability, a laptop about price and quality.
+"""
+def criteriaQuestion(action, domain: str | None) -> str:
+    if action.verb in REVIEW_VERBS:
+        target = nameObject(action)
+        lookIn = "" if target == "it" else f" in {target}"
+        return f"What should I look for{lookIn}: " + offer(REVIEW_FOCUS.get(domain, REVIEW_FOCUS[None]))
+    criteria = offer(COMPARE_CRITERIA.get(domain, COMPARE_CRITERIA[None]))
+    if action.verb in PICK_VERBS:
+        return "What matters most to you: " + criteria
+    return "What should I compare them on: " + criteria
 
 """
 * @brief Finds slots each of the prompt's tasks needs but doesn't fill.
 * @post
-* 1. fix needs what to fix (attached input) and what goes wrong (a symptom, not "it's broken").
+* 1. fix needs what to fix (attached input) and what goes wrong (a symptom, not "it's broken"). A fix whose
+*    object says what's wrong ("fix the formatting", SELF_EVIDENT_FIXES) needs no symptom.
 * 2. generate needs a length or format (code needs a language instead; a haiku or a tagline needs neither),
 *    and writing meant for readers ("an email", "an explanation") needs an audience.
 * 3. transform needs a direction ("improve" toward what?); translate and convert need a target.
 * 4. compare/decide needs criteria, classify needs categories.
-* 5. UNCLEAR tasks are missing the action itself.
+* 5. UNCLEAR tasks are missing the action itself, unless the prompt describes a problem ("my script keeps
+*    crashing, can you help?"): that's a fix, which needs only what goes wrong.
 * 6. Slots are looked for in the whole prompt, since constraints often sit in other sentences.
+* 7. Each question offers options that fit what the task is about (domainOf), so a PR review isn't asked
+*    about price, and a design isn't asked to be "faster".
 """
 def findMissingSlots(prompt: str, intent, attached: bool) -> list[VagueSignal]:
     prose = proseOf(prompt)
@@ -197,19 +369,46 @@ def findMissingSlots(prompt: str, intent, attached: bool) -> list[VagueSignal]:
     def missing(phrase: str, question: str):
         signals.append(VagueSignal("missing slot", phrase, SLOT_POINTS, question))
 
+    def missingSymptom(domain: str | None):
+        if domain == "writing":
+            missing("what goes wrong", "What's wrong with it now: typos, unclear wording, the tone, or something else?")
+        elif domain in ("code", None):
+            missing("what goes wrong", "What goes wrong? Paste the error, or say what happens and what you expected.")
+        else:
+            missing("what goes wrong", "What goes wrong? Say what happens and what you expected.")
+
     hasNumber = NUMBER_RE.search(prose) is not None
     #"better" is a comparative but no direction: judgement words don't say which way to go
     directionProse = re.sub(r"\b(?:" + "|".join(map(re.escape, JUDGEMENT_WORDS)) + r")\b", " ", prose, flags=re.IGNORECASE)
     for action in intent.actions:
         head = action.objectHead
+        domain = domainOf(action.object, action.sentence)
         if action.actionClass == UNCLEAR:
+            if SYMPTOM_RE.search(prose) or PROBLEM_RE.search(prose):
+                if not SYMPTOM_RE.search(prose):
+                    missingSymptom(domain)
+                continue
+            if action.verb in LEARN_VERBS:
+                continue
             target = f" with {action.object}" if action.object else ""
-            missing(f"what to do{target}", f"What should I do{target}: review it, rewrite it, shorten it, or check it for mistakes?")
+            question = f" with {yourObject(action.object)}" if action.object else ""
+            options = UNCLEAR_OPTIONS.get(domain, UNCLEAR_OPTIONS[None])
+            missing(f"what to do{target}", f"What should I do{question}: " + ", ".join(options[:-1]) + f", or {options[-1]}?")
+        elif action.actionClass == "fix" and action.verb == "solve" and domain != "code":
+            #"Solve this math problem": the problem is the material, and nothing "goes wrong"
+            if not attached and not NUMBER_RE.search(prose) and "=" not in prose:
+                missing("what to fix", "Paste the problem you want solved.")
         elif action.actionClass == "fix":
             if not attached:
-                missing("what to fix", "Paste the code or text that needs fixing.")
-            if not SYMPTOM_RE.search(prompt):
-                missing("what goes wrong", "What goes wrong? Paste the error, or say what happens and what you expected.")
+                if head in FAULT_NOUNS:
+                    missing("what to fix", f"Paste the code where {theObject(action.object)} happens.")
+                elif head and (head in DOMAIN_NOUNS or head in INPUT_NOUNS):
+                    missing("what to fix", f"Paste {theObject(action.object)} that needs fixing.")
+                else:
+                    missing("what to fix", "Paste the code or text that needs fixing.")
+            objectWords = set(re.findall(r"[a-z]+", (action.object or "").lower()))
+            if not SYMPTOM_RE.search(prompt) and not objectWords & SELF_EVIDENT_FIXES:
+                missingSymptom(domain)
         elif action.actionClass == "generate":
             if head in CODE_OBJECTS:
                 if not LANGUAGE_RE.search(prose) and not FILE_RE.search(prompt):
@@ -224,14 +423,68 @@ def findMissingSlots(prompt: str, intent, attached: bool) -> list[VagueSignal]:
                 if not INTO_RE.search(prose):
                     missing("target", TARGET_TRANSFORMS[verb])
             elif verb not in DIRECTED_TRANSFORMS and not DIRECTION_RE.search(directionProse):
-                missing("what to improve", "Improve it toward what: shorter, clearer, more formal, faster, or something else?")
+                missing("what to improve", directionQuestion(action, domain))
         elif action.actionClass == "compare":
             if not CRITERIA_RE.search(prose):
-                missing("criteria", "What should they be judged on: price, speed, ease of use, or something else?")
+                missing("criteria", criteriaQuestion(action, domain))
         elif action.actionClass == "classify":
             if not CATEGORIES_RE.search(prose):
                 missing("categories", "Which categories should I sort them into?")
+    if not any(signal.phrase == "which language" for signal in signals) and needsLanguage(prompt, prose, intent, attached):
+        missing("which language", "Which programming language are you using?")
     return signals
+
+"""
+* @brief Tells whether a programming request leaves out the language, whatever its task ("Explain recursion",
+*        "How do I reverse a list?", "I want to learn to code"): examples and answers depend on it.
+* @post
+* 1. A coding word (CODING_RE) or, for a question or explanation, a coding verb on an everyday noun
+*    (HOW_TO_CODE_RE: "reverse a list", "read a file") makes the request about programming.
+* 2. A named language, a file name or attached material (whose code shows the language) fills it.
+* 3. So does the person's own code ("my script", "the login bug"): pasting it shows the language, and its
+*    empty reference already asks for it.
+* 4. A math subject makes it math, not code ("the Euclidean algorithm in my math class").
+* 5. Writing prose about code ("a limerick about a programmer", "a technical spec", PROSE_FORMS) needs none.
+* 6. Only the person's own wording is read: a pasted contract that "promises" something isn't code.
+"""
+def needsLanguage(prompt: str, prose: str, intent, attached: bool) -> bool:
+    pasted = findPastedMaterial(prose)
+    prose = prose[:pasted] if pasted is not None else prose
+    if attached or LANGUAGE_RE.search(prose) or FILE_RE.search(prompt) or OWN_CODE_RE.search(prose):
+        return False
+    if any(action.actionClass == "generate" and action.objectHead in PROSE_FORMS for action in intent.actions):
+        return False
+    if any(subjectOf(word) for word in re.findall(r"[a-z]+", prose.lower())):
+        return False
+    howTo = any(action.actionClass in (QUESTION, "explain") for action in intent.actions) and HOW_TO_CODE_RE.search(prose)
+    return bool(CODING_RE.search(prose) or howTo)
+
+#"maths" -> "math"; None for a word that isn't a broad subject (SUBJECT_TOPICS)
+def subjectOf(word: str) -> str | None:
+    subject = SUBJECT_ALIASES.get(word, word)
+    return subject if subject in SUBJECT_TOPICS else None
+
+"""
+* @brief Finds a broad school subject with no topic ("Help me with my math homework", "I'm bad at physics,
+*        teach me"): the answer depends on which part of it.
+* @post
+* 1. The first subject word (SUBJECT_TOPICS, "maths" counts as math) asks which topic, with options that fit it.
+* 2. Any other noun that isn't generic study talk (GENERIC_STUDY_NOUNS: homework, exam, tomorrow...) names the
+*    topic ("my math homework on fractions", "what a variable is in math"), and so does a number or an equation.
+* 3. Attached or pasted material is the topic: nothing is asked.
+"""
+def findMissingTopic(doc, prose: str, attached: bool) -> list[VagueSignal]:
+    if attached or NUMBER_RE.search(prose) or "=" in prose:
+        return []
+    subject = next((subjectOf(token.lower_) for token in doc if subjectOf(token.lower_)), None)
+    if subject is None:
+        return []
+    for token in doc:
+        lemma = token.lemma_.lower()
+        if (token.pos_ in ("NOUN", "PROPN") and not subjectOf(token.lower_) and lemma not in GENERIC_STUDY_NOUNS
+                and token.lower_ not in GENERIC_STUDY_NOUNS):
+            return []
+    return [VagueSignal("missing slot", f"which {subject} topic", SLOT_POINTS, SUBJECT_TOPICS[subject])]
 
 """
 * @brief Finds "this", "it", "the file", "my essay" when there's nothing for them to point to.
@@ -270,6 +523,27 @@ def findEmptyReferences(doc, intent, attached: bool) -> list[VagueSignal]:
                                        f'What does "{token.text}" refer to? Paste it or name it.'))
     return signals
 
+"""
+* @brief Tells whether a judgement word is small talk ("Good morning", "I hope your day is going great",
+*        "Thanks, that's perfect!") rather than a standard for the answer.
+* @post
+* 1. A greeting noun after it ("good morning", "good luck", "great question") makes it small talk; a day or week
+*    only when wished ("have a great day", not "plan a great day").
+* 2. So does sitting under "hope", "wish", "thank" or "appreciate".
+* 3. So does a reaction to what's there: "that / this / everything" + "is / looks / sounds" + the word, unless
+*    the verb says what should be ("this should be better").
+"""
+def isSmallTalk(token) -> bool:
+    head = token.head
+    if token.dep_ == "amod" and (head.lemma_.lower() in GREETING_NOUNS
+                                 or (head.lemma_.lower() in WISHED_NOUNS and head.head.lemma_.lower() in WISH_VERBS)):
+        return True
+    if any(ancestor.lemma_.lower() in SMALL_TALK_VERBS for ancestor in token.ancestors):
+        return True
+    return (head.lemma_.lower() in REACTION_VERBS
+            and any(child.dep_ == "nsubj" and child.lower_ in REACTION_SUBJECTS for child in head.children)
+            and not any(child.dep_ == "aux" and child.lemma_.lower() in ("should", "must", "need") for child in head.children))
+
 #Judgement words with no standard in the next CRITERION_WINDOW words
 def findJudgementWords(doc) -> list[VagueSignal]:
     signals = []
@@ -278,6 +552,8 @@ def findJudgementWords(doc) -> list[VagueSignal]:
             continue
         #"It would be amazing if..." is politeness about the request, not a standard for the answer
         if token.head.lemma_ == "be" and any(child.lower_ == "it" for child in token.head.children):
+            continue
+        if isSmallTalk(token):
             continue
         after = token.doc[token.i + 1:min(token.i + 1 + CRITERION_WINDOW, token.sent.end)].text
         if CRITERION_AFTER_RE.search(after):
@@ -320,14 +596,26 @@ def findFuzzyAmounts(prose: str) -> list[VagueSignal]:
 * 1. Only verbs in a request position count (the main verb, or one joined to it): in "a function that
 *    checks passwords", "checks" describes the function, it isn't something to do.
 * 2. A command word the small model tags as a noun or adjective ("Clean the data") counts if it has an object.
+* 3. "check" and "clean" ask about what they act on (AMBIGUOUS_BY_DOMAIN): its object first, then its sentence.
 """
 def findAmbiguousWords(doc) -> list[VagueSignal]:
     signals = []
     for token in doc:
-        if token.lemma_.lower() not in AMBIGUOUS_VERBS or token.dep_ not in REQUEST_DEPS:
+        lemma = token.lemma_.lower()
+        if lemma not in AMBIGUOUS_VERBS or token.dep_ not in REQUEST_DEPS:
             continue
-        if token.pos_ == "VERB" or any(child.dep_ == "dobj" for child in token.children):
-            signals.append(VagueSignal("ambiguous word", token.text, WORD_POINTS, AMBIGUOUS_VERBS[token.lemma_.lower()]))
+        #"look at it" has two readings, "make it look professional" has one
+        if lemma == "look" and not any(child.lower_ in ("at", "over", "into", "through") for child in token.children):
+            continue
+        #"clean up my code" is a transform, whose direction question already asks this (directionQuestion)
+        if lemma == "clean" and any(child.dep_ == "prt" and child.lower_ == "up" for child in token.children):
+            continue
+        objects = [child for child in token.children if child.dep_ == "dobj"]
+        if token.pos_ == "VERB" or objects:
+            byDomain = AMBIGUOUS_BY_DOMAIN.get(lemma, {})
+            domain = domainOf(" ".join(child.text for child in objects), token.sent.text)
+            question = byDomain.get(domain, byDomain.get(None, AMBIGUOUS_VERBS[lemma]))
+            signals.append(VagueSignal("ambiguous word", token.text, WORD_POINTS, question))
     return signals
 
 #Tasks joined by "or", and phrases that leave the scope to the model ("anything else you think is relevant")
@@ -347,8 +635,14 @@ def findOpenScope(prose: str, intent) -> list[VagueSignal]:
 *    "Maybe add tests" is an option, "I was wondering if you could maybe help me" is just politeness.
 * 2. Phrases like "if possible", "feel free to", "optionally" always count.
 * 3. Returns each such sentence once, in order. Without the spaCy model, only the phrases are found.
+* 4. Cached by text (one run asks about the same few texts many times, mostly through auditor.maskProtected);
+*    each call gets its own list.
 """
 def findOptionalMarkers(prompt: str) -> list[str]:
+    return list(optionalMarkers(prompt))
+
+@lru_cache(maxsize=1024)
+def optionalMarkers(prompt: str) -> tuple[str, ...]:
     prose = proseOf(prompt)
     sentences = [sentence for sentence in splitSentences(prose) if HEDGE_PHRASE_RE.search(sentence)]
     nlp = loadNlp()
@@ -358,8 +652,7 @@ def findOptionalMarkers(prompt: str) -> list[str]:
             if (token.lower_ in HEDGE_WORDS and head.pos_ == "VERB" and head.lemma_.lower() not in WRAPPER_VERBS
                     and not any(child.lower_ == "you" and child.dep_ == "nsubj" for child in head.children)):
                 sentences.append(token.sent.text.strip())
-    ordered = sorted(dict.fromkeys(sentences), key=prose.find)
-    return ordered
+    return tuple(sorted(dict.fromkeys(sentences), key=prose.find))
 
 """
 * @brief Scores how vague a prompt is and says which words made it so.
@@ -368,11 +661,23 @@ def findOptionalMarkers(prompt: str) -> list[str]:
 *    fuzzy amounts, ambiguous words and open scope score WORD_POINTS each.
 * 2. Optional parts ("maybe add tests") are listed with 0 points, so they're protected, not "fixed".
 * 3. Each scored signal has a clarifying question; the report keeps the MAX_QUESTIONS most important,
-*    without repeats, so the extension can ask instead of letting the Optimizer guess.
+*    without repeats, so the extension can ask instead of letting the Optimizer guess. Among equal points the
+*    material comes first ("What does 'it' refer to?"), and a judgement word quoted by a missing slot's question
+*    ('What should "cleaner" mean...') isn't asked about again (it still scores).
 * 4. level is "vague" from VAGUE_SCORE, "somewhat vague" from SOMEWHAT_VAGUE_SCORE, else "clear".
 * 5. Non-English prompts and a missing spaCy model give an empty report: the checks can't read them.
+* 6. With hasAttachments (the person attached files alongside the prompt), "fix this" / "the file" count as
+*    having material to point to, the same as pasted text, so neither is asked about.
 """
-def findVagueness(prompt: str) -> VaguenessReport:
+#Where a question goes among those worth the same points: the material, then a subject's topic, then the rest
+def questionTier(signal: VagueSignal) -> int:
+    if signal.kind == "empty reference" or signal.phrase == "what to fix":
+        return 0
+    if signal.kind == "missing slot" and signal.phrase.startswith("which ") and signal.phrase.endswith(" topic"):
+        return 1
+    return 2
+
+def findVagueness(prompt: str, hasAttachments: bool = False) -> VaguenessReport:
     nlp = loadNlp()
     prose = proseOf(prompt)
     #Tasks are read from the instructions alone: pasted text after "Proofread this:" would merge into their sentence
@@ -381,9 +686,10 @@ def findVagueness(prompt: str) -> VaguenessReport:
         return VaguenessReport()
 
     doc = nlp(prose)
-    attached = hasAttachedInput(prompt)
+    attached = hasAttachments or hasAttachedInput(prompt)
     optionalParts = findOptionalMarkers(prompt)
-    signals = (findMissingSlots(prompt, intent, attached) + findEmptyReferences(doc, intent, attached)
+    signals = (findMissingSlots(prompt, intent, attached) + findMissingTopic(doc, prose, attached)
+               + findEmptyReferences(doc, intent, attached)
                + findJudgementWords(doc) + findFuzzyAmounts(prose) + findAmbiguousWords(doc) + findOpenScope(prose, intent))
     #"Fix this." is one gap, not two: the empty "this" already asks what to fix
     if any(signal.kind == "empty reference" for signal in signals):
@@ -392,7 +698,14 @@ def findVagueness(prompt: str) -> VaguenessReport:
     signals += [VagueSignal("optional", shorten(sentence), OPTION_POINTS) for sentence in optionalParts]
 
     score = sum(signal.points for signal in signals)
-    ranked = sorted((signal for signal in signals if signal.points), key=lambda signal: -signal.points)
+    #Material first: nothing else can be answered about "it" until the person says what "it" is. Then a broad
+    #subject's topic ("Help me with math": which part of math?), which frames what to do with it
+    ranked = sorted((signal for signal in signals if signal.points),
+                    key=lambda signal: (-signal.points, questionTier(signal)))
+    #A direction question that quotes "cleaner" already asks what "cleaner" means: one question, not two
+    slotQuestions = " ".join(signal.question for signal in ranked if signal.kind == "missing slot")
+    ranked = [signal for signal in ranked
+              if not (signal.kind == "judgement word" and f'"{signal.phrase}"' in slotQuestions)]
     questions = list(dict.fromkeys(signal.question for signal in ranked))[:MAX_QUESTIONS]
     level = "vague" if score >= VAGUE_SCORE else "somewhat vague" if score >= SOMEWHAT_VAGUE_SCORE else "clear"
     return VaguenessReport(signals, score, level, questions, optionalParts)

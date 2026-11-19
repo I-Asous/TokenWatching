@@ -1,11 +1,13 @@
 import re
 from dataclasses import dataclass
-from spacy.lang.en.stop_words import STOP_WORDS
-from agents.auditor import (MAX_SPANS_SHOWN, CODE_BLOCK_RE, maskProtected, findWordyPhraseMatches, shortFormOf,
-                            runRuleCheck)
+from agents.auditor import (MAX_SPANS_SHOWN, CODE_BLOCK_RE, HOPE_PATTERN, maskProtected, findWordyPhraseMatches,
+                            shortFormOf, runRuleCheck)
+from agents.edits import cutsQuestionOpening
 from agents.optimizer import OptimizationResult, findRewriteProblems
 from agents.tokens import countTokens, DEFAULT_TARGET
 from agents.vagueness import findMaterialStart
+from agents.tracing import traceable
+from agents.sentences import WORD_RE, sentenceRanges, strippedRange, repairSentence
 
 #Only the edges of a prompt or sentence are deleted, never a word inside one: "How do I say thank you in Japanese?",
 #"the just war theory" and "a band like Thank You Scientist" all use these words as what they're asking about.
@@ -14,25 +16,69 @@ from agents.vagueness import findMaterialStart
 #A greeting needs punctuation or a request after it, so "Hello World in Rust" and "Hi-fi speakers" aren't greetings
 GREETING_RE = re.compile(r"(?:hi|hey|hello|good (?:morning|afternoon|evening))(?: there)?"
                          r"(?:[!,.]+(?!\s*world\b)|(?=\s+(?:could|can|would|please|i)\b)|(?=\s*$))", re.IGNORECASE)
-HOPE_RE = re.compile(r"(?:i\s+)?hope (?:you're|you are) (?:doing )?(?:well|good|great|having an? (?:\w+ )?"
-                     r"(?:day|week|morning|afternoon|evening))[!.,]*", re.IGNORECASE)
+HOPE_RE = re.compile(HOPE_PATTERN, re.IGNORECASE)
 PLEASE_START_RE = re.compile(r"please\b(?![-'])(?!\s+(?:is|means|was)\b),?", re.IGNORECASE)
 #Only with a comma: "How do you say please?" ends in the word it's asking about
 TRAILING_PLEASE_RE = re.compile(r",\s*please(?=[.!?:]*\s*$)", re.IGNORECASE)
 #Verbs that ask the model to do something. Verbs people use with a general "you" are left out: "Can you freeze
-#cooked rice?" and "Can you build muscle on a vegan diet?" are questions, and cutting "Can you" makes them commands
+#cooked rice?" and "Can you build muscle on a vegan diet?" are questions, and cutting "Can you" makes them commands.
+#"help me and" is part of the wrapper only right before such a verb ("help me and explain"), so in "help me and my
+#team write" nothing is cut
 REQUEST_VERBS = (r"write(?!\s+off\b)|draft|compose|rewrite|rephrase|proofread|summarize|summarise|translate|explain|"
                  r"describe|define|suggest|recommend|list|compare|review|brainstorm|outline|(?:tell|give|show|teach) (?:me|us)")
+#Verbs that are a task when they act on the person's own material ("fix this", "make it shorter", "check my code")
+#and a question about the world otherwise ("Can you fix a flat tire with glue?", "Can you make bread without yeast?").
+#A bare "can you" before one of these is cut only when a pointer to that material follows (REFERRING_WORDS)
+MATERIAL_VERBS = (r"fix|debug|make|create|build|turn|convert|check|read|improve|update|edit|correct|format|clean up|"
+                  r"tidy up|analy[sz]e|refactor|shorten|simplify|polish|optimi[sz]e|expand|sort|rank|evaluate|assess|"
+                  r"rate|classify|categori[sz]e|label|identify|extract|find|highlight|count|show|"
+                  r"(?:take|have) a look at|look at|go (?:over|through)")
+REFERRING_WORDS = r"this|these|that|those|my|our|it|them|the following"
+#Words that can't head the request once a wrapper is gone: a negation ("Could you please not use jargon"), "help"
+#and the preposition after it ("Could you please help with this"), a pronoun, an adverb. Cutting the wrapper before
+#one of these would leave a fragment, so it stays for the Optimizer
+NOT_A_REQUEST_START = (r"not|never|no|nor|also|just|first|then|again|still|always|maybe|possibly|perhaps|please|kindly|"
+                       r"if|when|while|and|or|but|so|there|here|very|really|quickly|now|help|with|for|to|on|in|at|about|"
+                       r"of|from|by|as|into|over|a|an|the|this|that|these|those|my|our|your|his|her|their|its|it|me|"
+                       r"us|him|them|i|we|you|he|she|they|some|any|all|more|most|one|two")
+WRAPPER_MODIFIERS = r"(?:\s+(?:please|kindly|possibly|maybe|perhaps))*"
+HELP_ME = r"(?:\s+help me(?:\s+(?:to|and))?|\s+be so kind as to)?"
+#Wrappers that are never a question about ability, so whatever verb follows is the request: "would you kindly",
+#"could you please", "I'd appreciate it if you could", "is it possible for you to", "I was wondering if you could".
+#Before 11/13/2026 every wrapper needed a REQUEST_VERBS verb after it; on evals/prompts.jsonl these idioms before
+#other verbs ("make", "fix", "turn", "read", "take a look") were the politeness the local rewrite most often left
+#for the Optimizer, which then cut it or accepted the local rewrite with it still in
+REQUEST_IDIOM = (
+    rf"(?:could|can|would) you(?:\s+(?:possibly|maybe|perhaps))*\s+(?:please|kindly){WRAPPER_MODIFIERS}{HELP_ME}"
+    rf"|i (?:was|am) (?:just )?wondering if you (?:could|would|can){WRAPPER_MODIFIERS}{HELP_ME}"
+    rf"|i(?:'d| would) (?:really |greatly |truly )?(?:like|love|appreciate) (?:it )?if you (?:could|would|can)"
+    rf"{WRAPPER_MODIFIERS}{HELP_ME}"
+    rf"|(?:is it|would it be) possible for you to{HELP_ME}"
+    r"|kindly"
+)
+#A bare "could you" is also how people ask about the world, so it's cut only before a REQUEST_VERBS verb, or a
+#MATERIAL_VERBS verb acting on their own material
+BARE_WRAPPER = rf"(?:could|can|would) you(?:\s+(?:possibly|maybe|perhaps))*{HELP_ME}"
 REQUEST_WRAPPER_RE = re.compile(
-    r"(?:(?:could|can|would) you(?:\s+(?:please|kindly|possibly|maybe))*(?:\s+help me(?:\s+to)?|\s+be so kind as to)?"
-    r"|i (?:was|am) (?:just )?wondering if you could(?:\s+(?:please|maybe))*"
-    r"|i(?:'d| would) (?:really |greatly )?(?:like|love) (?:it )?if you could(?:\s+please)?"
-    r"|is it possible for you to|kindly)"
-    rf"(?=\s+(?:{REQUEST_VERBS})\b)", re.IGNORECASE)
+    rf"(?:(?:{REQUEST_IDIOM})(?=\s+(?!(?:{NOT_A_REQUEST_START})\b)[a-z]+\b)"
+    rf"|{BARE_WRAPPER}(?=\s+(?:(?:{REQUEST_VERBS})\b|(?:{MATERIAL_VERBS})\s+(?:{REFERRING_WORDS})\b)))",
+    re.IGNORECASE)
+#An apology that opens the prompt ("Sorry to bother you, but ...", "Sorry if this is a dumb question.", "Sorry,"),
+#with the "but" that joins it to the request, so the wrapper after it starts what's left. Only at the opening, where
+#it's the person's own voice: a "Sorry..." later on may be a line they want written. A bare "sorry" needs punctuation
+#or "but" after it, so "Sorry I missed the meeting, write an apology" stays
+APOLOGY_RE = re.compile(
+    r"(?:sorry|apologies|my apologies)"
+    r"(?:\s+(?:to (?:bother|bug|trouble|disturb) you(?: (?:again|with this))?"
+    r"|for (?:the |all the )?(?:trouble|bother|long message|many questions)"
+    r"|if this (?:is|sounds) (?:an? )?(?:dumb|stupid|silly|basic|obvious|simple|newbie)(?: question| one)?))?"
+    r"(?:[,.!]+(?:\s*but\b)?|\s+but\b)", re.IGNORECASE)
 #A sentence made of nothing but thanks. "Thanks for helping with this" has to go whole: cutting only "Thanks" leaves "for helping with this"
 THANKS = (r"(?:(?:many )?thanks?(?: you)?(?: so much| very much| a lot| a ton| in advance)*"
           r"(?: for (?:your|the|any|all|this|helping|that)(?: me)?(?: (?:help|time|assistance))?(?: with (?:this|that|it))?)?(?: in advance)?"
           r"|cheers"
+          #praise that closes a prompt ("Thanks in advance, you're a lifesaver!")
+          r"|you(?:'re| are) (?:a |the )?(?:lifesaver|legend|best|star)"
           r"|i(?:'d| would)? (?:really |greatly |truly )?appreciate (?:it|this|any help|your help)(?: (?:so|very) much)?"
           r"|(?:any|your) help (?:is|would be) (?:greatly |much |really )?appreciated)")
 CLOSING_SENTENCE_RE = re.compile(rf"{THANKS}(?:[,;]?\s*(?:and\s+)?{THANKS})*[!.]*", re.IGNORECASE)
@@ -40,15 +86,6 @@ CLOSING_SENTENCE_RE = re.compile(rf"{THANKS}(?:[,;]?\s*(?:and\s+)?{THANKS})*[!.]
 #saying no, thanks" those are the words asked for
 TRAILING_THANKS_RE = re.compile(rf"(?<!\bno),\s*{THANKS}(?:[,;]?\s*(?:and\s+)?{THANKS})*[!.]*$", re.IGNORECASE)
 
-#A sentence ends after .!? followed by whitespace, or at a newline. Only sentences with a deletion are tidied,
-#every other one is kept byte for byte
-SENTENCE_END_RE = re.compile(r"[.!?]+(?=\s)|\n")
-WORD_RE = re.compile(r"[\w'-]+")
-#A sentence starting with one of these is still a question once its wrapper is gone ("Can you tell me
-#what DNS is?" -> "Tell me what DNS is." but "Could you check... Is it safe?" stays a question)
-QUESTION_STARTS = frozenset({"what", "which", "who", "whom", "whose", "when", "where", "why", "how", "is", "are",
-                             "am", "was", "were", "do", "does", "did", "can", "could", "would", "will", "should",
-                             "shall", "may", "might", "have", "has", "had", "must"})
 #Two or more blank lines (whitespace-only lines count), and "!!" or "??": they take tokens and say nothing more
 EXTRA_BLANK_LINES_RE = re.compile(r"\n[ \t]*(?:\n[ \t]*){2,}")
 REPEATED_MARKS_RE = re.compile(r"([!?])\1+")
@@ -65,9 +102,11 @@ class Deletion:
 """
 * @brief Finds the politeness a rewrite can delete without an LLM.
 * @post
-* 1. A greeting and "I hope you're well" are deleted only at the very start of the prompt.
-* 2. At the start of any sentence, "Please" and a request wrapper directly before a REQUEST_VERBS verb are
-*    deleted ("Could you please write..."). A wrapper before any other verb is kept ("Can you freeze rice?").
+* 1. A greeting, "I hope you're well" and an apology (APOLOGY_RE) are deleted only at the very start of the prompt.
+* 2. At the start of any sentence, "Please" and a request wrapper are deleted: an unambiguous one (REQUEST_IDIOM:
+*    "could you please", "I'd appreciate it if you could") before any verb, a bare "could you" only before a
+*    REQUEST_VERBS verb or a MATERIAL_VERBS verb acting on the person's material ("Can you fix this"). A bare
+*    wrapper before any other verb is kept ("Can you freeze rice?").
 * 3. ", please" at the end of a sentence is deleted, and so are whole closing sentences of thanks at the end of
 *    the prompt and ", thanks" ending the sentence before them.
 * 4. Words inside a sentence are never deleted, so a filler word or a phrase the prompt is about stays.
@@ -93,6 +132,7 @@ def findDeletions(text: str) -> list[Deletion]:
             if hope:
                 ranges.append((position, hope.end()))
                 position = end
+            position = takeMatch(APOLOGY_RE, masked, position, end, ranges)
             opening = position == end
         position = takeMatch(PLEASE_START_RE, masked, position, end, ranges)
         takeMatch(REQUEST_WRAPPER_RE, masked, position, end, ranges)
@@ -118,52 +158,30 @@ def takeMatch(pattern: re.Pattern, text: str, position: int, end: int, ranges: l
     ranges.append((match.start(), match.end()))
     return strippedRange(text, match.end(), end)[0]
 
-def strippedRange(text: str, start: int, end: int) -> tuple[int, int]:
-    part = text[start:end]
-    return end - len(part.lstrip()), start + len(part.rstrip())
-
-def sentenceRanges(text: str) -> list[tuple[int, int]]:
-    starts = [0] + [match.end() for match in SENTENCE_END_RE.finditer(text)]
-    ends = starts[1:] + [len(text)]
-    return [(start, end) for start, end in zip(starts, ends) if start < end]
-
 """
 * @brief Deletes spans from one sentence and repairs the punctuation and capitals they leave behind.
 * @post
-* 1. The spans are cut, then doubled spaces, spaces before punctuation, commas left before the end and
-*    punctuation left at the start are removed.
-* 2. A sentence with no words left ("Thanks!") is dropped along with its leading whitespace.
-* 3. A sentence left with only stop words ("Could you please help me with this?" -> "this?") is a fragment,
-*    not a request, so None is returned and the caller leaves the prompt to the Optimizer.
-* 4. If the cut was at the start, the first letter is capitalized, and a "?" ending becomes "." unless
-*    the sentence still starts like a question ("Could you write a poem?" -> "Write a poem.").
-* 5. Whitespace around the sentence is kept, so the lines and paragraphs around it don't move.
+* 1. The spans are cut and the sentence is repaired by sentences.repairSentence: a sentence with no words left is
+*    dropped, one left with only stop words is a fragment (None), and a cut at the start capitalizes it. A "?" at
+*    the end becomes "." only when what was cut at the start is what made it a question (edits.cutsQuestionOpening:
+*    "Could you..."), so "Sorry, quick question: what's 15% of 80?" keeps its "?" when "Sorry," goes.
+* 2. Whitespace around the sentence is kept, so the lines and paragraphs around it don't move.
 """
 def tidySentence(sentence: str, spans: list[tuple[int, int]]) -> str | None:
     leading = sentence[:len(sentence) - len(sentence.lstrip())]
     trailing = sentence[len(sentence.rstrip()):]
-    cutAtStart = spans[0][0] <= len(leading)
+    #The spans cut from the start, up to the first word that stays ("Hey," + "sorry to bother you, but" + "could you")
+    cutAtStart: list[str] = []
+    position = 0
+    for start, end in spans:
+        if sentence[position:start].strip():
+            break
+        cutAtStart.append(sentence[start:end])
+        position = end
+    questionOpening = any(cutsQuestionOpening(cut) for cut in cutAtStart)
     for start, end in reversed(spans):
         sentence = sentence[:start] + sentence[end:]
-
-    core = sentence.strip()
-    core = re.sub(r"[ \t]{2,}", " ", core)
-    core = re.sub(r"[ \t]+(?=[,.!?;:])", "", core)
-    core = re.sub(r"[,;:](?:\s*([,;:]))+", r"\1", core)
-    core = re.sub(r"[,;]+(?=[.!?:]|$)", "", core)
-    core = re.sub(r"^[\s,.!?;:]+", "", core)
-    words = WORD_RE.findall(core)
-    if not words:
-        return trailing if "\n" in trailing else ""
-    if all(word.lower() in STOP_WORDS for word in words):
-        return None
-
-    if cutAtStart:
-        core = core[0].upper() + core[1:]
-        firstWord = WORD_RE.match(core)
-        if core.endswith("?") and "¿" not in core and (firstWord is None or firstWord.group(0).lower() not in QUESTION_STARTS):
-            core = core.rstrip("?") + "."
-    return leading + core + trailing
+    return repairSentence(sentence, leading, trailing, bool(cutAtStart), questionOpening)
 
 """
 * @brief Deletes every span from findDeletions and tidies the sentences they were in.
@@ -302,6 +320,7 @@ def localEdits(prompt: str) -> tuple[str, list[str]]:
 *    safe, so the orchestrator offers it to the Optimizer and falls back to it when no LLM rewrite passes.
 * 4. Returns an OptimizationResult like the Optimizer's, with one change line per kind of edit.
 """
+@traceable(name="localRewrite")
 def localRewrite(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozenset[str] = frozenset(),
                  requireClean: bool = True) -> OptimizationResult | None:
     rewrite, changes = localEdits(prompt)
@@ -310,7 +329,7 @@ def localRewrite(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozense
 
     originalTokens = countTokens(prompt, target)
     optimizedTokens = countTokens(rewrite, target)
-    if optimizedTokens >= originalTokens or (requireClean and runRuleCheck(rewrite, optimizedTokens, skipChecks)):
+    if optimizedTokens >= originalTokens or (requireClean and runRuleCheck(rewrite, skipChecks)):
         return None
 
     tokensSaved = originalTokens - optimizedTokens

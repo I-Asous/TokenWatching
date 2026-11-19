@@ -1,4 +1,28 @@
-import type { Api, ContextCreate, UploadOutcome, UploadUrlResponse } from './contextTypes';
+import { MAX_CONTEXT_BYTES, MAX_CONTEXT_FILES, type Api, type ContextCreate, type UploadOutcome,
+  type UploadUrlResponse } from './contextTypes';
+
+// adds newly picked files to the ones already attached: too-big files and anything past the file limit are left
+// out, with a message for each kind so the person knows why
+export function addAttachments(current: File[], picked: File[]): { files: File[]; notices: string[] } {
+  const files = [...current];
+  const tooBig: string[] = [];
+  let tooMany = 0;
+  for (const file of picked) {
+    if (file.size > MAX_CONTEXT_BYTES) tooBig.push(file.name);
+    else if (files.length >= MAX_CONTEXT_FILES) tooMany += 1;
+    else files.push(file);
+  }
+  const notices = [];
+  if (tooBig.length) notices.push(`Files can be up to ${MAX_CONTEXT_BYTES / 1024 / 1024} MB: ${tooBig.join(", ")} left out.`);
+  if (tooMany) notices.push(`Up to ${MAX_CONTEXT_FILES} files per prompt: ${tooMany} left out.`);
+  return { files, notices };
+}
+
+// the name shown for an uploaded file: the one the person picked, or the stored file's name
+export function contextName(item: ContextCreate): string {
+  const name = item.metadata?.name;
+  return typeof name === "string" && name.trim() ? name : item.file_link.split("/").at(-1) ?? item.file_link;
+}
 
 // upload one file to supabase using the signed url they got yay
 async function upload(file: File, result: UploadUrlResponse): Promise<ContextCreate> {
