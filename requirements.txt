@@ -5,7 +5,7 @@ tiktoken
 spacy
 textstat
 pyyaml
-fastapi[standard]==0.142.2
+fastapi[standard]==0.163.1
 supabase==2.31.0
 email-validator
 pyjwt[crypto]
