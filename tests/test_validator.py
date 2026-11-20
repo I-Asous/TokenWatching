@@ -132,14 +132,25 @@ def test_system_prompt_states_the_pass_rule():
     assert "passes if no item in lost is meaningful" in validator.VALIDATOR_SYSTEM_PROMPT
     assert "score" not in validator.VALIDATOR_SYSTEM_PROMPT.lower()
 
-#LLM call sends the system prompt, both prompts, the verdict schema and low effort
+#The cached system prompt alone clears Haiku 5.5's 512-token cache minimum with margin (estimated offline: the local
+#count times tokens.CLAUDE_TOKEN_RATIO), so a trimmed prompt can't silently stop caching
+def test_system_prompt_is_cacheable():
+    from agents import tokens
+    claudeTokens = tokens.localTokenCount(validator.VALIDATOR_SYSTEM_PROMPT) * tokens.CLAUDE_TOKEN_RATIO
+    assert claudeTokens > 512 * 1.2
+
+#LLM call sends the cached system prompt, both prompts, the verdict schema and low effort
 def test_callValidatorLLM_sends_request(fakeClient):
     messages = fakeClient(verdict())
     result = validator.callValidatorLLM("Please write a poem.", "Write a poem.")
 
     assert result == (validator.SCORE_NOTHING_LOST, True, "Fine.", "Nothing lost.")
     request = messages.lastRequest
-    assert request["system"] == validator.VALIDATOR_SYSTEM_PROMPT
+    assert request["system"] == [{
+        "type": "text",
+        "text": validator.VALIDATOR_SYSTEM_PROMPT,
+        "cache_control": {"type": "ephemeral", "ttl": validator.VALIDATOR_CACHE_TTL},
+    }]
     assert request["model"] == validator.VALIDATOR_MODEL
     assert request["output_config"] == {"effort": validator.VALIDATOR_EFFORT, "format": validator.VERDICT_FORMAT}
     assert "Please write a poem." in request["messages"][0]["content"]

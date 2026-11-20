@@ -7,7 +7,7 @@ async function module(path) {
     bundle: true, platform: "node", format: "esm", write: false });
   return import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
 }
-const { prepareAutoApply, autoApplyResult } = await module("../src/autoApply.ts");
+const { prepareAutoApply, autoApplyResult, pullChatDraft } = await module("../src/autoApply.ts");
 const { replacePromptText } = await module("../src/promptCapture.ts");
 const source = { tabId: 12, target: "claude", pageUrl: "https://claude.ai/chat/123", promptText: "Original" };
 const accepted = { wasOptimized: true, finalPrompt: "Optimized", error: null };
@@ -112,4 +112,49 @@ test("rich-text replacement uses a range inside the composer and a native edit",
   assert.equal(selected, box);
   assert.equal(box.innerText, "Optimized\nSecond line");
   assert.deepEqual(commands, ["insertText"]);
+});
+
+// "Pull from chat": the active tab is the given url, and its content script answers with capture, or throws when
+// capture is an Error (no content script on a page opened before the extension loaded)
+function draftMock(url, capture) {
+  const messages = [];
+  globalThis.chrome = {
+    storage: { local: { get: async () => ({ autoApplyOptimizedPrompt: false }) } },
+    tabs: {
+      query: async () => [{ id: 7, url }],
+      sendMessage: async (id, message) => {
+        messages.push({ id, message });
+        if (capture instanceof Error) throw capture;
+        return capture;
+      },
+    },
+  };
+  return messages;
+}
+
+test("pulling reads the chat draft even with auto-fill off, trimmed", async () => {
+  const messages = draftMock("https://chatgpt.com/c/1",
+    { target: "chatgpt", pageUrl: "https://chatgpt.com/c/1", promptText: "\n  Summarize these notes \n" });
+  assert.deepEqual(await pullChatDraft(), { status: "pulled", target: "chatgpt", promptText: "Summarize these notes" });
+  assert.deepEqual(messages, [{ id: 7, message: { action: "get_prompt_text" } }]);
+});
+
+test("an empty chat box is reported as empty", async () => {
+  draftMock("https://claude.ai/new", { target: "claude", pageUrl: "https://claude.ai/new", promptText: "  \n" });
+  assert.deepEqual(await pullChatDraft(), { status: "empty", target: "claude" });
+});
+
+test("a tab that isn't ChatGPT or Claude is never messaged", async () => {
+  const messages = draftMock("https://example.com/", null);
+  assert.deepEqual(await pullChatDraft(), { status: "unsupported" });
+  assert.equal(messages.length, 0);
+});
+
+test("a chat page without the content script, or answering for another site, is unreachable", async () => {
+  draftMock("https://claude.ai/chat/2", new Error("Could not establish connection. Receiving end does not exist."));
+  assert.deepEqual(await pullChatDraft(), { status: "unreachable", target: "claude" });
+  draftMock("https://claude.ai/chat/2", { target: "chatgpt", pageUrl: "https://chatgpt.com/", promptText: "Hi" });
+  assert.deepEqual(await pullChatDraft(), { status: "unreachable", target: "claude" });
+  draftMock("https://claude.ai/chat/2", undefined);
+  assert.deepEqual(await pullChatDraft(), { status: "unreachable", target: "claude" });
 });

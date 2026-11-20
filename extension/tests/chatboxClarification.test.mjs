@@ -7,7 +7,7 @@ import { buildSync } from "esbuild";
 const { outputFiles } = buildSync({
   entryPoints: [new URL("../src/pages/Chatbox.tsx", import.meta.url).pathname],
   bundle: true, platform: "node", format: "cjs", write: false,
-  external: ["react", "@clerk/chrome-extension", "../api", "../audit", "../auditHistory", "../autoApply", "../components/*"],
+  external: ["react", "@clerk/chrome-extension", "../api", "../audit", "../auditHistory", "../autoApply", "../context", "../components/*"],
 });
 const require = createRequire(import.meta.url);
 const { outputFiles: choiceFiles } = buildSync({
@@ -26,10 +26,11 @@ const firstResult = { finalPrompt: "Please help me plan my project and decide wh
 
 // Exercise Chatbox's real handlers and async state changes without browser effects
 // or authenticated requests. Child component props represent the mounted views.
-function chatbox(responses, prompt = original) {
+function chatbox(responses, prompt = original, contextOutcome = { context: [] }) {
   const state = [];
   const requests = [];
   const applied = [];
+  const uploads = [];
   let cursor = 0;
   let tree;
   const mockReact = { ...React, useEffect() {}, useRef: (current) => ({ current }),
@@ -47,6 +48,11 @@ function chatbox(responses, prompt = original) {
       assert.ok(responses.length, "A prepared response is available");
       return responses.shift();
     } },
+    "../context": {
+      addAttachments: (current, picked) => ({ files: [...current, ...picked], notices: [] }),
+      contextName: (item) => item.metadata?.name ?? item.file_link,
+      uploadContextFiles: async (_api, files) => { uploads.push(files); return contextOutcome; },
+    },
     "../audit": { runAudit: async () => { throw new Error("Unexpected audit request"); } },
     "../auditHistory": { saveAuditHistory: async () => {} },
     "../autoApply": { prepareAutoApply: async () => null, autoApplyResult: async (source, result) => {
@@ -62,6 +68,10 @@ function chatbox(responses, prompt = original) {
       if (!children.has(name)) {
         const View = () => null;
         View.displayName = name.split("/").at(-1);
+        if (name.endsWith("/AttachmentPicker")) {
+          View.AttachButton = () => null;
+          View.AttachButton.displayName = "AttachButton";
+        }
         children.set(name, View);
       }
       return children.get(name);
@@ -84,7 +94,17 @@ function chatbox(responses, prompt = original) {
   async function settle() { await new Promise((resolve) => setImmediate(resolve)); update(); }
   update();
   return {
-    requests, applied,
+    requests, applied, uploads,
+    attach(picked) {
+      nodes(tree).find((node) => node.type?.displayName === "AttachButton").props.onPick(picked);
+      update();
+    },
+    files: () => nodes(tree).find((node) => node.type?.displayName === "AttachmentPicker")?.props.files,
+    nativeForm: () => nodes(tree).find((node) => node.type?.displayName === "ClarifyingQuestions"),
+    async answerNative(answers) {
+      nodes(tree).find((node) => node.type?.displayName === "ClarifyingQuestions").props.onSubmit(answers);
+      await settle();
+    },
     buttons: () => nodes(tree).filter((node) => node.type === "button").map(text),
     detailsText: () => text(tree),
     validationScore: () => nodes(tree).find((node) => node.type?.displayName === "ValidationScore")?.props.score,
@@ -95,7 +115,7 @@ function chatbox(responses, prompt = original) {
     form: () => nodes(tree).find((node) => node.type?.displayName === "ClarificationForm"),
     visibleResult: () => nodes(tree).some((node) => node.type === "p" && node.props.children === firstResult.finalPrompt),
     async send() {
-      nodes(tree).find((node) => node.type === "textarea" && node.props.className === "promptext").props.onChange({ target: { value: prompt } });
+      nodes(tree).find((node) => node.type === "textarea" && node.props.className === "composer-textarea").props.onChange({ target: { value: prompt } });
       update();
       nodes(tree).find((node) => node.type === "button" && node.props["aria-label"] === "Optimize prompt").props.onClick();
       await settle();
@@ -275,4 +295,49 @@ test("a validation for another prompt does not validate a kept result, and error
   assert.doesNotMatch(app.detailsText(), /Different text passed/);
   assert.match(app.detailsText(), /Validation unavailable/);
   assert.match(app.detailsText(), /Original prompt kept/);
+});
+
+
+test("attachments are uploaded once and retained in cleanup follow-up requests", async () => {
+  const context = [{ type: "file", file_link: "user-test/spec.pdf", metadata: { name: "spec.pdf" } }];
+  const file = { name: "spec.pdf", size: 42, lastModified: 1 };
+  const app = chatbox([firstResult, { ...firstResult, finalPrompt: "Plan my project." }], original, { context });
+  app.attach([file]);
+  await app.send();
+  assert.deepEqual(app.requests[0].context, context);
+  assert.deepEqual(app.files(), []);
+  const question = app.form().props.questions[0];
+  await app.answer([{ question, answer: "Remove filler; preserve requirements." }]);
+  assert.deepEqual(app.requests[1].context, context);
+  assert.equal(app.uploads.length, 1);
+});
+
+test("rejected attachments keep the draft and files without starting orchestration", async () => {
+  const file = { name: "spec.pdf", size: 42, lastModified: 1 };
+  const app = chatbox([], original, { rejected: [{ index: 0, error: "Upload refused" }] });
+  app.attach([file]);
+  await app.send();
+  assert.equal(app.requests.length, 0);
+  assert.deepEqual(app.files(), [file]);
+  assert.match(app.detailsText(), /Some files couldn't be attached/);
+});
+
+test("explicit pipeline questions use native answers and may add the user's missing facts", async () => {
+  const question = "Which project?";
+  const result = { ...firstResult, finalPrompt: "Plan my project.", needsClarification: true, questions: [question] };
+  const final = { ...firstResult, needsClarification: false, finalPrompt: "Plan the community garden project." };
+  const context = [{ type: "file", file_link: "user-test/spec.pdf", metadata: { name: "spec.pdf" } }];
+  const app = chatbox([result, final], original, { context });
+  app.attach([{ name: "spec.pdf", size: 42, lastModified: 1 }]);
+  await app.send();
+  assert.equal(app.form(), undefined, "Task-fact questions aren't replaced with cleanup questions");
+  assert.deepEqual(app.nativeForm().props.questions, [question]);
+  const answers = [{ question, answer: "The community garden project." }];
+  await app.answerNative(answers);
+  assert.deepEqual(app.requests[1].answers, answers);
+  assert.deepEqual(app.requests[1].context, context);
+  assert.equal(app.requests[1].prompt, original);
+  assert.ok(app.detailsText().includes(final.finalPrompt), "Native facts aren't discarded by the cleanup no-growth guard");
+  assert.equal(app.nativeForm(), undefined);
+  assert.deepEqual(app.applied, [final]);
 });

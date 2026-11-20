@@ -827,7 +827,7 @@ It's used in two places:
 
 ## Vagueness detection (`vagueness.py`)
 
-### Status: Working and tested offline. The report is on every `OrchestrationResult` and in the backend response; the extension doesn't show it yet (10/26/2026)
+### Status: Working and tested offline. The report is on every `OrchestrationResult` and in the backend response; the extension asks its questions under a vague result and sends the answers back (11/18/2026)
 
 ### What it does
 
@@ -835,7 +835,7 @@ It's used in two places:
 
 | Kind            | Points | Example                                              | Question                                                                       |
 | --------------- | ------ | ---------------------------------------------------- | ------------------------------------------------------------------------------ |
-| missing slot    | 2      | "Compare React and Vue." (no criteria)               | "What should they be judged on: price, speed, ease of use, or something else?" |
+| missing slot    | 2      | "Review my PR." (nothing to look for)                | "What should I look for in the PR: bugs, readability, design, performance, or something else?" |
 | empty reference | 2      | "Fix **this**." with nothing attached          | "What does "this" refer to? Paste it or name it."                              |
 | judgement word  | 1      | "Make it **better**."                          | "What would "better" look like when it's done?"                                |
 | fuzzy amount    | 1      | "Add **a few** examples."                      | "How much is "a few"? Give a number if it matters."                            |
@@ -843,7 +843,7 @@ It's used in two places:
 | open scope      | 1      | "Add **anything else you think is relevant**." | "What exactly should ... cover?"                                               |
 | optional        | 0      | "**Maybe** add tests."                         | none: it's protected, not vague                                                |
 
-Missing slots depend on the task (`intent.py`): fix needs the input and what goes wrong, generate needs a length (long-form writing), a language (code) and an audience (writing for readers), transform needs a direction ("improve" toward what?) or a target language/format, compare needs criteria, classify needs categories, and an `unclear` task is missing the action itself. The report has the `score`, a `level` ("clear" under 2, "somewhat vague" from 2, "vague" from 4), up to 3 `questions` (highest points first) and the `optionalParts`.
+Missing slots depend on the task (`intent.py`): fix needs the input and what goes wrong, generate needs a length (long-form writing), a language (code) and an audience (writing for readers), transform needs a direction ("improve" toward what?) or a target language/format, compare needs criteria, classify needs categories, and an `unclear` task is missing the action itself (unless it describes a problem: "my script keeps crashing, can you help?" is a fix). Each slot's question offers options that fit what the task is about (`domainOf()`: code, writing, design, data or study, read from the object first and then the sentence), so a PR review is asked about bugs and readability rather than price, and "fix the formatting" isn't asked for an error message. Two slots apply to any task: a programming request with no language ("Explain recursion", "How do I reverse a list?", "I want to learn to code") asks which language, unless the person's own code is the subject (pasting it shows the language); and a broad school subject with no topic ("Help me with my math homework", "Teach me the basics of chemistry") asks which topic, with options that fit the subject. The report has the `score`, a `level` ("clear" under 2, "somewhat vague" from 2, "vague" from 4), up to 3 `questions` (highest points first) and the `optionalParts`.
 
 ### The Optimizer never resolves vagueness
 
@@ -860,7 +860,9 @@ Missing slots depend on the task (`intent.py`): fix needs the input and what goe
 - **Templates, not an LLM, for the questions:** each signal already knows what's missing, so the question costs nothing
 - **Slots are looked for in the whole prompt:** "Write a blog post. It's for developers." fills the audience in another sentence
 - **Code, URLs, quoted and pasted text are the user's material, not their wording:** they're removed before looking for vague words, and they count as attached input for "this" / "the file"
-- **One gap counts once:** "Fix this." reports the empty "this", not also "what to fix". Repeated length words ("quick... short... nothing too long or detailed") are one signal
+- **One gap counts once:** "Fix this." reports the empty "this", not also "what to fix". A direction question that quotes a judgement word ('What should "cleaner" mean for the code...') replaces that word's own question. Repeated length words ("quick... short... nothing too long or detailed") are one signal
+- **Material first:** among questions with equal points, "What does 'it' refer to?" comes before the rest, since nothing else can be answered until the person says what "it" is
+- **Small talk isn't vague:** "Good morning", "I hope your day is going great" and "Thanks, that's perfect!" aren't judgement words (`isSmallTalk()`)
 - **Checked against the Optimizer's own examples:** all of them score 0 or 1, so specific prompts don't get questions
 
 ### Known limitations / things to revisit
@@ -892,6 +894,69 @@ Missing slots depend on the task (`intent.py`): fix needs the input and what goe
 - **`count_tokens` isn't recorded:** it's free, and the eval's `CallRecorder` still tracks it
 
 ### Tests (`tests/test_llm_calls.py`, `tests/test_service_orchestrator.py`, offline)
+
+---
+
+## Agent 4: the Overseer (`scripts/oversee.py`, `agents/lessons.py`)
+
+Added 11/17/2026. A goal-based loop that teaches the Validator from its mistakes, a little like RLHF but with no training: the reward is the label on each calibration pair, and what changes is a lesson memory the Validator reads, never its prompt or thresholds.
+
+**Built to cost almost nothing.** The Overseer itself makes no model calls:
+
+| Step | How | API calls |
+|---|---|---|
+| Ground truth | `label` in `evals/results/calibration-large.jsonl` | 0 |
+| Current mistakes | the Validator verdicts saved in the same file | 0 |
+| Diagnose | missed bad rewrites grouped by mutation, rejected good ones by category | 0 |
+| Write a lesson | a fixed rule per group (`MUTATION_LESSONS`, `CATEGORY_LESSONS`) + the group's shortest example; the why comes from the saved Opus verdict | 0 |
+| Pick lessons live | word overlap (Jaccard) + prompt-type match, at most 2 and 300 tokens | 0 |
+| Check a lesson | the Haiku Validator on the group's other train pairs + the held-out pairs, cached by request | ~80 a try, about $0.015 |
+
+**The loop:**
+1. Pairs are split 70/30 into train and held-out by a hash of `baseId`, so a prompt's good and bad rewrites stay together and no lesson carries a held-out answer. A pair is never judged with a lesson made from its own case.
+2. Goals, on held-out: catch rate ≥ 0.95, false-alarm rate ≤ 0.03 (`--goal-catch`, `--goal-false-alarm`).
+3. Each iteration drafts one lesson for the biggest group of train mistakes (two or more pairs), re-judges, and keeps it (`active`) only if the group has fewer mistakes and held-out catch doesn't fall and false alarms don't rise. Otherwise it's `retired`, and stays in the file as a record.
+4. It stops when the goals are met, no group is left, `--max-iterations` is reached, or the next check wouldn't fit in `--max-calls` / `--budget-usd` (checked before anything is sent).
+
+**Where the money goes, and how it's kept down:**
+- Verdicts are cached in `evals/validator_cache.sqlite` (gitignored) by `sha256(model, system prompt, message)`. A pair with no lesson keeps its saved verdict. Once a run has kept lessons, the next run re-judges every pair under them once; an unchanged loop after that makes no calls.
+- `--dry-run` prints the baseline, the mistake groups, the candidate lessons and the first iteration's estimated cost, and opens the cache read-only.
+- The Message Batches API would halve the price, but at about a cent an iteration it isn't worth the waiting and the code.
+
+**Live cost:** `SubmissionValidator` picks lessons once per request (`selectLessons`, local) and sends them with each review, in the message, so the Validator's system prompt doesn't change. That's at most about 300 input tokens a call. `VALIDATOR_LESSONS=off` turns it off for A/B runs or a rollback.
+
+**Known limits:**
+- The Validator isn't deterministic, and the groups are small (the biggest has 6 train pairs), so a lesson can be kept on luck. `generate_pairs` can add pairs to a group before a lesson is tried on it. Each lesson records the numbers it was kept on (`metrics`); retire one by setting its `status` to `retired`.
+- After a lesson is kept, only its group and the held-out set are re-judged in that run, so a lesson that breaks other train pairs shows up in the next run's mistake groups, not in this one.
+- Only the Validator learns. The Optimizer could read the same lessons, but checking that costs a full Optimizer run per pair.
+- The reward is the calibration set only. User feedback could be a second source later, with the same lesson format.
+
+### Running every day with no one watching (`.github/workflows/overseer-daily.yml`)
+
+At 06:17 UTC GitHub Actions runs `oversee.py --generate 14 --confirm --audit --max-active 8 --max-calls 500 --budget-usd 0.10`, then opens a PR with `config/lessons.jsonl`, the new pairs and the run's report, and squash-merges it when every guard passes. A failed guard leaves the PR open with the reason; the run's report is also the job summary.
+
+What keeps it safe without a reviewer:
+- **Spend:** `--budget-usd` and `--max-calls` are checked before every batch of calls. The verdict cache is kept between runs (`actions/cache`), so a quiet day costs about $0.003 (14 new pairs judged once).
+- **New data every day:** `--generate` makes new labeled pairs across every mutation and good rewrites, seeded by the date, so the loop keeps finding mistakes after the calibration set is learned.
+- **Luck:** `--confirm` re-checks a lesson that passed with fresh calls and keeps it only if it passes again.
+- **Lessons that stop helping:** `--audit` re-judges the held-out pairs without the active lesson audited longest ago and retires it if they do strictly better without it.
+- **Growth:** `--max-active 8` caps the memory; only 2 are shown per call.
+- **Merging:** `guardProblems` blocks the merge when held-out results ended worse than they started, more than 5% of calls failed, or held-out pairs have no verdict. The job also runs pylint and the tests itself, since a PR opened with the workflow's token doesn't trigger CI.
+- **Production:** lessons live in `config/`, which the backend image copies (they were in `evals/` before, which it doesn't, so production never had them). `VALIDATOR_LESSONS=off` turns them off without a deploy of new lessons.
+
+Commits and PRs are made as `github-actions[bot]`. One-time setup: Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests", and the `ANTHROPIC_API_KEY` repository secret (also used by `validator-live.yml`).
+
+### The Overseer's tools (`scripts/overseer_tools.py`, `mcp_server/overseer.py`)
+
+Free tools that let an agent (Claude Code, through the `overseer` MCP server) decide what to look at instead of the
+loop's fixed "biggest group first". None calls the Claude API:
+
+- `list_mistakes`: the mistake groups, with each pair's verdict under the active lessons when `oversee.py` cached one (`source: cache`), its saved verdict when no lesson applies (`saved`), or its saved verdict from before the lessons (`stale`).
+- `inspect_pair`: the why behind a mistake: the Validator's reason next to the Opus judge's lost and added items, the lock check and the local judges.
+- `generate_pairs`: fixes the small-group problem. It mutates eval cases not used yet (or the same case with a new seed, id `kind:case~2`) and saves the pairs with local checks only. `oversee.py` judges pairs without a saved verdict before the loop starts (`--no-extra-pairs` leaves them out). Some mutations run out: make-required applies to only 3 cases, all already in the calibration set.
+- `query_traces` and `trace_disagreements`: real traffic. NLI catches 98% of bad rewrites but fails 40% of good ones on calibration-large, so a `likelyFalseReject` (NLI passed what the Validator failed) is strong and a `possibleMissedLoss` is a lead only. On the first 7 real verdicts, all 5 disagreements were `possibleMissedLoss` on polite prompts: NLI's known false alarms.
+
+### Tests (`tests/test_lessons.py`, `tests/test_oversee.py`, `tests/test_overseer_tools.py`, offline)
 
 ---
 

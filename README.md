@@ -71,13 +71,14 @@ Every run is saved: the prompt, the run and its stages, the audit and its issues
 
 ### The Agents
 
-All three use Claude Haiku 5.5. The Auditor no longer makes an LLM call of its own.
+The Optimizer and the Validator use Claude Haiku 5.5. The Auditor no longer makes an LLM call of its own, and the Overseer never makes one: it runs offline and only re-runs the Validator to check a lesson.
 
 | Agent                      | Role |
 | -------------------------- | ---- |
 | **1. The Auditor**   | Counts tokens for the target LLM and flags waste with free rule checks: politeness and filler (counted in removable tokens), wordy phrases with a shorter form, a length asked for twice in different words, extra blank lines, token-to-word ratio, readability (textstat), adverb padding and repeated sentences (spaCy). Never calls an LLM |
 | **2. The Optimizer** | A tool-using agent. It sees the prompt as numbered sentences and replies with edits to them (delete or replace words), not a rewritten prompt, so it pays output tokens only for what changes and every sentence it doesn't name is kept byte for byte. It's given the Auditor's issues, the prompt type's rules and a list of what the prompt must keep. Three tools: `submit_rewrite`, `use_local_rewrite` (accept the free rewrite) and `ask_user` (clarifying questions for a vague prompt). A refused submission comes back with every problem listed, and it fixes them in the same conversation |
 | **3. The Validator** | Compares the original and the rewrite and returns a structured verdict: what was lost, a score from 1 to 10, and a reason. Passes at 6 (7 for security and code prompts). Not called when a rewrite only deleted filler, or only deleted words it still says elsewhere |
+| **4. The Overseer** | Teaches the Validator from its mistakes, offline (`scripts/oversee.py`). It reads the Validator's saved verdicts on the labeled calibration pairs, groups the wrong ones (a missed added requirement, a rejected good dedupe...), and writes a lesson for the biggest group: a fixed rule and one labeled example. The lesson is kept only if the Validator, shown it, fixes mistakes in that group without lowering the held-out catch rate or raising its false alarms. Kept lessons (`config/lessons.jsonl`) are added to later Validator calls, at most two picked by word overlap, for a few hundred extra input tokens. `VALIDATOR_LESSONS=off` turns them off. Its Validator calls are capped (`--max-calls`, `--budget-usd`) and cached, and `--dry-run` makes none. Its free tools (list and inspect mistakes, generate more labeled pairs, read real verdicts, run the local judges) are an MCP server, `mcp_server/overseer.py`, so an agent such as Claude Code can decide what to look at. It runs daily on GitHub Actions (`.github/workflows/overseer-daily.yml`), learning from newly generated pairs and merging its own PR when every guard passes |
 
 ### Prompt Types
 
@@ -104,7 +105,7 @@ The extension's default response (`agents/local_rewrite.py`). It deletes the gre
 
 ### Vague Prompts
 
-`agents/vagueness.py` rates how vague a prompt is ("fix this" with nothing attached, "make it better") and suggests clarifying questions. The Optimizer never fills a gap with a guess: it keeps the prompt as vague as it was, or calls `ask_user`. The API takes the answers back (`answers` on the request) and works them into the rewrite. The extension currently shows the questions and asks the person to add the details and submit again.
+`agents/vagueness.py` rates how vague a prompt is ("fix this" with nothing attached, "make it better") and suggests clarifying questions. The Optimizer never fills a gap with a guess: it keeps the prompt as vague as it was, or calls `ask_user`. The API takes the answers back (`answers` on the request) and works them into the rewrite. The extension shows the questions under a vague result with a field for each (`ClarifyingQuestions.tsx`). Answering sends the original prompt again with every answer so far: with an Anthropic API key the AI rewrite works them in, and without one the free pass adds them to the end of the prompt ("Make it clearer" can still work them in later). When the AI rewrite asks its own questions (`needsClarification`), they get the same fields.
 
 ### Token Counting and Cost
 

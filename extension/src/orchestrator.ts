@@ -1,12 +1,21 @@
+import type { ContextCreate } from "./contextTypes";
+
+// An answer to a clarifying question, sent back with the same prompt so the pipeline can work it in
+export type ClarifyingAnswer = { question: string; answer: string };
+
 export type OrchestrationRequest = {
   prompt: string;
   target: string;
+  // every answer so far, sent with the original prompt (the backend adds them to it)
+  answers?: ClarifyingAnswer[];
   optimizeFurther?: boolean;
   // USD per 1,000 input tokens set in Settings for this target, so the cost the backend saves matches PromptCost
   inputTokenRate?: number | null;
   // the user's own Anthropic key, only sent with optimizeFurther
   apiKey?: string;
-  answers?: Array<{ question: string; answer: string }>;
+  // files already uploaded for this prompt (context.ts), sent with every run of it: each run is saved on its own
+  // and the pipeline is told their names, so "this" or "the file" isn't read as missing material
+  context?: ContextCreate[];
 };
 
 export type OptimizationAttempt = {
@@ -42,10 +51,43 @@ export type OrchestrationResponse = {
   // Only an explicit server confirmation means the supplied answers were used.
   answersApplied?: boolean;
   questions?: string[];
-  vagueness?: { level?: string; questions?: string[] };
+  // Free ambiguity findings; optional for older saved responses.
+  vagueness?: { level?: string; score?: number; questions?: string[] };
 };
 
+// Most questions answered for one prompt, the same as MAX_ANSWERED_QUESTIONS in agents/orchestrator.py: past it the
+// person isn't asked again, so they can't be kept in a loop
+export const MAX_ANSWERS = 4;
+// Most answers one request may carry (OrchestrationRequest.answers in backend/schema/orchestration.py)
+const MAX_SENT_ANSWERS = 10;
+
+const sameQuestion = (question: string) => question.trim().toLowerCase();
+
+// The questions to ask under a result: the AI rewrite's when it chose to ask, else the free ones for a vague prompt,
+// minus any already answered
+export function clarifyingQuestions(result: OrchestrationResponse, answered: ClarifyingAnswer[] = []): string[] {
+  if (answered.length >= MAX_ANSWERS) return [];
+  const questions = result.needsClarification ? result.questions ?? []
+    : result.vagueness && result.vagueness.level !== "clear" ? result.vagueness.questions ?? [] : [];
+  const done = new Set(answered.map((item) => sameQuestion(item.question)));
+  return questions.filter((question) => question.trim() && !done.has(sameQuestion(question)));
+}
+
+// Every answer so far: blank ones dropped, a newer answer to the same question replacing the older one
+export function mergeAnswers(previous: ClarifyingAnswer[], added: ClarifyingAnswer[]): ClarifyingAnswer[] {
+  const merged = new Map<string, ClarifyingAnswer>();
+  for (const item of [...previous, ...added]) {
+    const question = item.question.trim();
+    const answer = item.answer.trim();
+    if (!question || !answer) continue;
+    merged.delete(sameQuestion(question));
+    merged.set(sameQuestion(question), { question, answer });
+  }
+  return [...merged.values()].slice(-MAX_SENT_ANSWERS);
+}
+
 export const STAGE_MESSAGES: Record<string, string> = {
+  uploading: "Uploading files",
   auditing: "Auditing your prompt",
   optimizing: "Optimizing prompt",
   validating: "Checking the meaning stayed the same",
@@ -54,7 +96,7 @@ export const STAGE_MESSAGES: Record<string, string> = {
 export function optimizationMessage(result: OrchestrationResponse): string {
   if (result.error?.includes("authentication_error")) return "Your Anthropic API key was rejected. Check it in Settings.";
   if (result.error) return `Optimization failed: ${result.error}`;
-  if (result.needsClarification) return "The optional rewrite needs more detail. Your current prompt was kept.";
+  if (result.needsClarification) return "Answer the questions below to get a clearer prompt.";
   if (result.canOptimizeFurther) return "Free cleanup complete. An optional rewrite may make this clearer.";
   if (result.attempts?.some((attempt) => !attempt.passed)) return "No rewrite passed validation; original kept.";
   return "Original prompt kept; no further changes needed.";

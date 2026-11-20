@@ -21,7 +21,7 @@ function hook({ token = "session-token", deferred = false, apiKey = "example-key
   const imports = {
     react: { useCallback: (callback) => callback, useRef: (current) => ({ current }), useEffect: (callback) => cleanups.push(callback()) },
     "@clerk/chrome-extension": { useAuth: () => ({ userId: "account-a", getToken: async () => token }) },
-    "./settings": { loadApiKey: async () => {
+    "./settings": { loadPreferences: async () => ({ inputTokenPrices: { chatgpt: 0.002, claude: 0.003 } }), loadApiKey: async () => {
       keyReads += 1;
       if (keyError) throw keyError;
       return savedKey;
@@ -47,7 +47,7 @@ test("completed optimization returns the result without creating a separate stat
   assert.deepEqual(await app.run(body, () => {}), result);
   assert.deepEqual(app.captures, []);
   assert.equal(app.runs[0][0], "https://example.test");
-  assert.deepEqual(app.runs[0][2], body);
+  assert.deepEqual(app.runs[0][2], { ...body, inputTokenRate: 0.002 });
   assert.equal(app.keyReads, 0, "Free local cleanup does not retrieve the API key");
 });
 
@@ -65,7 +65,7 @@ test("the full optimization pass and History reruns do not create duplicate capt
   const body = { prompt: "Please write a story.", target: "claude", optimizeFurther: true };
   assert.deepEqual(await app.run(body, () => {}), result);
   assert.deepEqual(app.captures, []);
-  assert.deepEqual(app.runs[0][2], { ...body, apiKey: "example-key" });
+  assert.deepEqual(app.runs[0][2], { ...body, apiKey: "example-key", inputTokenRate: 0.003 });
   assert.equal(app.keyReads, 1);
 });
 
@@ -97,6 +97,8 @@ test("every AI pass uses the current saved key and preserves separate cleanup an
   await app.run({ ...body, target: "claude" }, () => {});
   assert.equal(app.runs[0][2].apiKey, "example-key");
   assert.equal(app.runs[1][2].apiKey, "replacement-example-key");
+  assert.equal(app.runs[0][2].inputTokenRate, 0.002);
+  assert.equal(app.runs[1][2].inputTokenRate, 0.003);
   assert.deepEqual(app.runs[1][2].answers, answers);
   assert.equal(app.runs[1][2].prompt, body.prompt);
   assert.equal(body.apiKey, undefined, "Sending does not mutate the caller's request");

@@ -1,8 +1,38 @@
-import { getPromptTarget, type CapturedPrompt } from "./promptCapture";
+import { getPromptTarget, type CapturedPrompt, type PromptTarget } from "./promptCapture";
 import { loadPreferences } from "./settings";
 
 export type PromptSource = CapturedPrompt & { tabId: number };
 type OptimizedResult = { wasOptimized: boolean; finalPrompt: string; error?: string | null; needsClarification?: boolean };
+
+// What reading the active tab's chat box found:
+// pulled: the draft, edges trimmed. empty: the chat box has no text.
+// unsupported: the active tab isn't ChatGPT or Claude.
+// unreachable: it is, but the content script didn't answer (the page was open before the extension loaded, so it
+// needs a refresh) or the answer was for another site
+export type ChatDraft =
+  | { status: "pulled"; target: PromptTarget; promptText: string }
+  | { status: "empty"; target: PromptTarget }
+  | { status: "unsupported" }
+  | { status: "unreachable"; target: PromptTarget };
+
+// Reads whatever the person has typed in the active ChatGPT or Claude tab. Unlike prepareAutoApply it doesn't
+// depend on the auto-fill setting: reading the draft into the popup never changes the page
+export async function pullChatDraft(): Promise<ChatDraft> {
+  let target: PromptTarget | null = null;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    target = getPromptTarget(tab?.url ?? "");
+    if (!tab?.id || !target) return { status: "unsupported" };
+    const capture = await chrome.tabs.sendMessage(tab.id, { action: "get_prompt_text" }) as CapturedPrompt | undefined;
+    if (!capture || capture.target !== target || typeof capture.promptText !== "string") {
+      return { status: "unreachable", target };
+    }
+    const promptText = capture.promptText.trim();
+    return promptText ? { status: "pulled", target, promptText } : { status: "empty", target };
+  } catch {
+    return target ? { status: "unreachable", target } : { status: "unsupported" };
+  }
+}
 
 export async function prepareAutoApply(target: string): Promise<PromptSource | null> {
   try {
