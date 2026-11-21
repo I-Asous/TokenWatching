@@ -425,36 +425,42 @@ function Chatbox() {
                 <AttachedNames context={turn.context} />
               </div>
               <div className="chat-message result-message">
-                <span className="message-label">Result</span>
+                <div className="result-header">
+                  <span className="message-label">Result</span>
+                  {turn.status === "complete" && turn.wasOptimized && <span className="result-badge">
+                    {turn.rewrittenByLlm ? "Rewritten for clarity" : "Filler cut for free"}
+                  </span>}
+                </div>
                 {turn.status === "processing" && <StageProgress stage={turn.stage} />}
-                {turn.status === "error" && <p>Could not generate a result. You can try again.</p>}
+                {turn.status === "error" && <p className="result-note">Could not generate a result. You can try again.</p>}
                 {turn.status === "complete" && (
                   <>
-                    <p>{turn.result}</p>
+                    <p className="result-text">{turn.result}</p>
+                    {!turn.wasOptimized && turn.optimizationMessage
+                      && <p className="result-note">{turn.optimizationMessage}</p>}
                     <PromptCost target={turn.target} originalTokens={turn.details?.auditResult?.token_count} tokensSaved={turn.details?.tokensSaved} />
-                    <small>
-                      {turn.wasOptimized
-                        ? turn.rewrittenByLlm ? "Rewritten for clarity" : "Filler cut for free"
-                        : turn.optimizationMessage}
-                    </small>
                     {turn.optimizingFurther && <StageProgress stage={turn.stage} />}
                     {turn.questions.length > 0 && !turn.optimizingFurther && <ClarifyingQuestions
                       key={turn.questions.join("\n")} questions={turn.questions} disabled={isSending}
                       aiRewrite={Boolean(hasApiKey)} onSubmit={(answers) => void answerQuestions(turn.id, answers)} />}
-                    {turn.canOptimizeFurther && !turn.optimizingFurther && <button type="button"
-                      className="optimize-further-button" disabled={isSending}
-                      onClick={() => void optimizeFurther(turn.id, turn.prompt, turn.target)}>Make it clearer</button>}
-                    {turn.furtherMessage && <p role="status">{turn.furtherMessage}</p>}
-                    {turn.applyMessage && <p className="auto-apply-message" role="status">{turn.applyMessage}</p>}
-                    {turn.details && (
-                      <button type="button" className="view-details-button" onClick={() => setSelectedDetails(turn)}>
-                        View details
-                      </button>
+                    {turn.furtherMessage && <p className="result-note" role="status">{turn.furtherMessage}</p>}
+                    {turn.applyMessage && <p className="result-note auto-apply-message" role="status">{turn.applyMessage}</p>}
+                    {((turn.canOptimizeFurther && !turn.optimizingFurther) || turn.details || turn.furtherDetails) && (
+                      <div className="result-actions">
+                        {turn.canOptimizeFurther && !turn.optimizingFurther && <button type="button"
+                          className="optimize-further-button" disabled={isSending}
+                          onClick={() => void optimizeFurther(turn.id, turn.prompt, turn.target)}>Make it clearer</button>}
+                        {turn.details && (
+                          <button type="button" className="view-details-button" onClick={() => setSelectedDetails(turn)}>
+                            View details
+                          </button>
+                        )}
+                        {turn.furtherDetails && <button type="button" className="view-details-button"
+                          onClick={() => setSelectedDetails({ ...turn, details: turn.furtherDetails })}>
+                          Optional rewrite details
+                        </button>}
+                      </div>
                     )}
-                    {turn.furtherDetails && <button type="button" className="view-details-button"
-                      onClick={() => setSelectedDetails({ ...turn, details: turn.furtherDetails })}>
-                      View optional rewrite details
-                    </button>}
                   </>
                 )}
               </div>
