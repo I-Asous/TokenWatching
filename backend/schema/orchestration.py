@@ -45,12 +45,10 @@ class OrchestrationRequest(BaseModel):
     # false (default): only the free local cleanup runs and the answer comes back at once, with canOptimizeFurther
     # set when the LLM pass could do more. true: the full pass (Optimizer + Validator), e.g. from "Optimize further"
     optimizeFurther: bool = False
-    # the person's input price in USD per 1,000 tokens for this target (extension Settings), so the audit's saved
-    # cost is the one they're shown. None (not set) prices it from config/prices.yaml instead
-    inputTokenRate: float | None = Field(default=None, ge=0)
-    context: list[ContextCreate] = []
+    context: list[ContextCreate] = Field(default_factory=list, max_length=5)
     # Anthropic key
     apiKey: SecretStr | None = Field(default=None, max_length=200)
+    prompt_id: int | None = None
 
     @model_validator(mode="after")
     def paid_pass_needs_api_key(self):

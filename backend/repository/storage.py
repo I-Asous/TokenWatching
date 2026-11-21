@@ -9,6 +9,13 @@ def create_context_upload_url(db: Client, path: str) -> dict:
    except Exception as e:
       raise RuntimeError(f"Storage error: {str(e)}")
 
+# deletes an image from the context bucket
+def delete_context_file(db: Client, path: str) -> dict:
+   try:
+      return db.storage.from_(CONTEXT_BUCKET).remove([path])
+   except Exception as e:
+      raise RuntimeError(f"Storage error: {str(e)}")
+
 # checks that the file exists
 def context_file_exists(db: Client, path: str) -> bool:
    try:

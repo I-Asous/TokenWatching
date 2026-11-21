@@ -24,12 +24,12 @@ ws_router = APIRouter()
 FIRST_MESSAGE_TIMEOUT = 10
 
 # the person's answers to clarifying questions, in the form the pipeline takes
-def toAnswers(body: OrchestrationRequest) -> list[Answer]:
+def to_answers(body: OrchestrationRequest) -> list[Answer]:
     return [Answer(question=item.question, answer=item.answer) for item in body.answers]
+
 # Anthropic key
 def api_key(body: OrchestrationRequest) -> str | None:
     return body.apiKey.get_secret_value() if body.apiKey else None
-
 
 # this is a route that should be able to call the orchestrator of the
 # ai agents and be able to return the final result of the orchestrator,
@@ -38,8 +38,8 @@ def api_key(body: OrchestrationRequest) -> str | None:
 def orchestrator(body: OrchestrationRequest, user_id: Annotated[str, Depends(current_user)]):
     try:
         return RunOrchestrator(user_id=user_id, prompt=body.prompt, target=body.target, context=body.context,
-                               answers=toAnswers(body), llm=body.optimizeFurther,
-                               input_token_rate=body.inputTokenRate, api_key=api_key(body)).execute()
+                               answers=to_answers(body), llm=body.optimizeFurther, api_key=api_key(body),
+                               prompt_id=body.prompt_id).execute()
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=f"orchestrator: {e}") from e
 
@@ -69,12 +69,11 @@ async def orchestrator_ws(websocket: WebSocket):
         from_thread.run(websocket.send_json, {"stage": stage})
 
     run = RunOrchestrator(user_id=user_id, prompt=body.prompt, target=body.target,
-                          context=body.context, answers=toAnswers(body), llm=body.optimizeFurther,
-                          api_key=api_key(body), on_stage=send_stage,
-                          input_token_rate=body.inputTokenRate)
+                          context=body.context, answers=to_answers(body), llm=body.optimizeFurther,
+                          api_key=api_key(body), prompt_id=body.prompt_id, on_stage=send_stage)
     try:
         result = await to_thread.run_sync(run.execute)
-        reply = {"stage": "done", "result": jsonable_encoder(result)}
+        reply = {"stage": "done", "result": {**jsonable_encoder(result), "prompt_id": run.prompt_id}}
     except Exception:
         logger.exception("orchestrator websocket run failed")
         reply = {"stage": "failed"}
