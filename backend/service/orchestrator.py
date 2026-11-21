@@ -87,7 +87,12 @@ class RunOrchestrator(OrchestrationHooks):
 
         keyToken = runApiKey.set(self.api_key)
         try:
-            return runPipeline(self.prompt, self.target, hook=self, answers=self.answers, llm=self.llm)
+            result = runPipeline(self.prompt, self.target, hook=self, answers=self.answers, llm=self.llm)
+            if not result.wasOptimized:
+                result.finalPrompt = self.prompt
+            for answer in self.answers:
+                result.finalPrompt = result.finalPrompt.replace(f"{answer.question.strip()} {answer.answer.strip()}", answer.answer.strip())
+            return result
         except Exception as e:
             self.saveFailure(e)
             raise RuntimeError(f"Orchestration error: {str(e)}") from e
