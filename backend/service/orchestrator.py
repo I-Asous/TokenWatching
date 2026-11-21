@@ -109,7 +109,7 @@ class RunOrchestrator(OrchestrationHooks):
             savedContext = None
             if self.context:
                 for i in self.context:
-                    context_formatted.append(ContextInsert(**i.model_dump(), user_id=self.user_id, prompt_id=self.prompt_id))
+                    context_formatted.append(ContextInsert(**i.model_dump(exclude={"in_context_storage"}), in_context_storage=True, user_id=self.user_id, prompt_id=self.prompt_id))
                 savedContext = create_contexts(self.db, context_formatted)
 
         savedRun = create_orchestration(self.db, OrchestrationInsert(user_id=self.user_id, prompt_id=self.prompt_id))
