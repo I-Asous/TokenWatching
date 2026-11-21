@@ -48,6 +48,7 @@ class OrchestrationRequest(BaseModel):
     context: list[ContextCreate] = Field(default_factory=list, max_length=5)
     # Anthropic key
     apiKey: SecretStr | None = Field(default=None, max_length=200)
+    prompt_id: int | None = None
 
     @model_validator(mode="after")
     def paid_pass_needs_api_key(self):

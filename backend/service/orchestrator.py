@@ -15,7 +15,7 @@ from repository.client import get_supabase
 from repository.context import create_contexts
 from repository.llm_call import create_llm_call
 from repository.orchestration import create_orchestration, update_orchestration, update_orchestration_status
-from repository.prompts import create_prompt
+from repository.prompts import create_prompt, get_user_input_prompt
 from repository.optimized_prompts import create_optimized_prompt
 
 from repository.storage import context_file_exists
@@ -47,6 +47,7 @@ class RunOrchestrator(OrchestrationHooks):
     on_stage: Callable[[str], None] | None = None
     # the user's Anthropic key for this run's Optimizer and Validator requests
     api_key: str | None = None
+    prompt_id: int | None = None
     db: Client = field(default_factory=get_supabase, init=False)
     run_id: int | None = field(default=None, init=False)
     status: str = field(default="pending", init=False)
@@ -57,27 +58,30 @@ class RunOrchestrator(OrchestrationHooks):
 
     # before we can run the pipeline, we save anything necessary beforehand and then we can continue (and actually run it!)
     def execute(self) -> OrchestrationResult:
-        # for our context, we make sure that it is legit context and not fake!
-        # TODO: make this into another function perhaps
-        # TODO: PART 2, change the exception bc it's generic right now
-        for i in self.context:
-            # checking to make sure that the file is actually the user's file
-            curr = i.file_link
-            folder = curr.split("/")
+        if self.prompt_id:
+            self.loadPrompt()
+        else:
+            # for our context, we make sure that it is legit context and not fake!
+            # TODO: make this into another function perhaps
+            # TODO: PART 2, change the exception bc it's generic right now
+            for i in self.context:
+                # checking to make sure that the file is actually the user's file
+                curr = i.file_link
+                folder = curr.split("/")
 
-            # since files should be in the "user_id/id.ext" format
-            if len(folder) != 2:
-                raise Exception("this is not a valid file link")
+                # since files should be in the "user_id/id.ext" format
+                if len(folder) != 2:
+                    raise Exception("this is not a valid file link")
 
-            # check to make sure the file is theirs
-            # we check [-2] in the case that people upload a file like "attacker/../victim/whatever.ext"
-            # in this case the .. collapses and supabase gets "victim/whatever.ext" that is bad security!!
-            if folder[-2] != self.user_id:
-                raise Exception("this is not your file")
+                # check to make sure the file is theirs
+                # we check [-2] in the case that people upload a file like "attacker/../victim/whatever.ext"
+                # in this case the .. collapses and supabase gets "victim/whatever.ext" that is bad security!!
+                if folder[-2] != self.user_id:
+                    raise Exception("this is not your file")
 
-            # checking to make sure the file actually exists
-            if not context_file_exists(db=get_supabase(),path=curr):
-                raise Exception("this file doesn't even exist!")
+                # checking to make sure the file actually exists
+                if not context_file_exists(db=get_supabase(),path=curr):
+                    raise Exception("this file doesn't even exist!")
 
         self.saveRun()
 
@@ -94,18 +98,21 @@ class RunOrchestrator(OrchestrationHooks):
     # saves the prompt, context, and creates the run. this is in another function to add error handling
     @ignore_db_errors
     def saveRun(self):
-        promptFormatted : PromptInsert = PromptInsert(user_id=self.user_id, txt_prompt=self.prompt, target=self.target)
-        savedPrompt = create_prompt(self.db, promptFormatted)
+        # unless the user asked questions and we start a new run, we have to save the prompt
+        if not self.prompt_id:
+            promptFormatted : PromptInsert = PromptInsert(user_id=self.user_id, txt_prompt=self.prompt, target=self.target)
+            savedPrompt = create_prompt(self.db, promptFormatted)
+            self.prompt_id = savedPrompt[0]["prompt_id"]
 
-        # inserting context in the db
-        context_formatted = []
-        savedContext = None
-        if self.context:
-            for i in self.context:
-                context_formatted.append(ContextInsert(**i.model_dump(), user_id=self.user_id, prompt_id=savedPrompt[0]["prompt_id"]))
-            savedContext = create_contexts(self.db, context_formatted)
+            # inserting context in the db
+            context_formatted = []
+            savedContext = None
+            if self.context:
+                for i in self.context:
+                    context_formatted.append(ContextInsert(**i.model_dump(), user_id=self.user_id, prompt_id=self.prompt_id))
+                savedContext = create_contexts(self.db, context_formatted)
 
-        savedRun = create_orchestration(self.db, OrchestrationInsert(user_id=self.user_id, prompt_id=savedPrompt[0]["prompt_id"]))
+        savedRun = create_orchestration(self.db, OrchestrationInsert(user_id=self.user_id, prompt_id=self.prompt_id))
         self.run_id = savedRun[0]["run_id"]
 
     # saves error that occurs WHEN IN THE EXECUTE()
@@ -168,3 +175,11 @@ class RunOrchestrator(OrchestrationHooks):
             orchestrationFormated.error_stage = self.status
             orchestrationFormated.error_message = result.error
         update_orchestration(self.db, self.run_id, orchestrationFormated)
+
+    # if a user asks questions and we have to start a new run, then this function allows us to get the prompt
+    def loadPrompt(self):
+        prompt = get_user_input_prompt(self.db, self.prompt_id)
+        if not prompt or prompt["user_id"] != self.user_id:
+            raise Exception("this is not your prompt")
+        self.prompt = prompt["txt_prompt"]
+        self.target = prompt["target"]
