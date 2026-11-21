@@ -1,0 +1,3 @@
+#Eval-only: the DSPy prompt-optimization experiment (scripts/dspy_validator.py). Kept out of requirements-dev.txt so
+#CI doesn't install it; its tests skip without it
+dspy==3.5.0

@@ -168,9 +168,12 @@ def parseVerdict(reply: str) -> tuple[int, bool, str, str]:
 * 3. A reply cut off at max_tokens, refused, with no text or not a valid verdict raises ValidatorReplyError.
 * 4. The parsed values are returned.
 * 5. With onCall, the API request is reported to it (llm_calls.py), failed or not.
+* 6. systemPrompt replaces VALIDATOR_SYSTEM_PROMPT for this call only. The pipeline never passes it; it's how an
+*    experiment (scripts/dspy_validator.py) measures a candidate prompt through the same call as production.
 """
 def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str = "",
-                     onCall: OnCall | None = None, lessons=()) -> tuple[int, bool, str, str]:
+                     onCall: OnCall | None = None, lessons=(),
+                     systemPrompt: str = VALIDATOR_SYSTEM_PROMPT) -> tuple[int, bool, str, str]:
     response = createMessage(
         client, "validator", onCall,
         model=VALIDATOR_MODEL,
@@ -179,7 +182,7 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
         #Cached (VALIDATOR_CACHE_TTL); everything per-call stays in messages, after the breakpoint
         system=[{
             "type": "text",
-            "text": VALIDATOR_SYSTEM_PROMPT,
+            "text": systemPrompt,
             "cache_control": {"type": "ephemeral", "ttl": VALIDATOR_CACHE_TTL},
         }],
         messages=[{
