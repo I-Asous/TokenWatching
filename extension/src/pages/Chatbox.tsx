@@ -37,6 +37,7 @@ type ChatTurn = {
   questions: string[];
   // files uploaded with this prompt, sent again with every later run of it (they're uploaded once)
   context: ContextCreate[];
+  promptId: number | null;
 };
 
 function AttachedNames({ context }: { context: ContextCreate[] }) {
@@ -185,7 +186,7 @@ function Chatbox() {
       { id: turnId, prompt: txtPrompt, target, result: null, status: "processing", wasOptimized: null,
         optimizationMessage: null, details: null, stage: null, canOptimizeFurther: false,
         optimizingFurther: false, furtherDetails: null, rewrittenByLlm: false, furtherMessage: null,
-        promptSource: null, applyMessage: null, answers: [], questions: [], context: [] },
+        promptSource: null, applyMessage: null, answers: [], questions: [], context: [], promptId: null },
     ]);
 
     try {
@@ -221,6 +222,7 @@ function Chatbox() {
               canOptimizeFurther: Boolean(result.canOptimizeFurther),
               optimizationMessage: optimizationMessage(result),
               questions: clarifyingQuestions(result),
+              promptId: result.prompt_id ?? null,
             }
           : turn,
       ));
@@ -307,6 +309,7 @@ function Chatbox() {
     try {
       const result = await runOrchestrator(
         { prompt: turn.prompt, target: turn.target, answers, context: turn.context,
+          ...(turn.promptId ? { prompt_id: turn.promptId } : {}),
           ...(apiKey ? { optimizeFurther: true, apiKey } : {}) },
         (stage) => setTurns((current) => current.map((item) => item.id === turnId ? { ...item, stage } : item)));
       window.dispatchEvent(new Event("prompt-history-updated"));
