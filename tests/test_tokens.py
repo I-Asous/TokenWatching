@@ -143,3 +143,35 @@ def test_localSaving():
     saved, percent = tokens.localSaving("Please write a poem.", "Write a poem.")
     assert saved == tokens.localTokenCount("Please write a poem.") - tokens.localTokenCount("Write a poem.")
     assert percent == round(saved / tokens.localTokenCount("Please write a poem.") * 100, 2)
+
+
+#A prompt and its rewrite are counted the same way: both exact when the API answers for both
+def test_countPair_counts_both_exactly(fakeClient):
+    fakeClient()
+    assert tokens.countPair("Please write a short story", "Write a short story", tokens.CLAUDE) == (5, 4)
+
+#When the API fails for one of the two, both are estimated: an exact count minus a 1.48x estimate would show a
+#saving that isn't there (here the estimate of the shorter rewrite is higher than the original's exact count)
+def test_countPair_never_mixes_exact_and_estimated(fakeClient, monkeypatch):
+    fakeClient()
+    original, rewrite = "Please write a short story", "Write a short story"
+    tokens.countTokens(original, tokens.CLAUDE)
+    monkeypatch.setattr(tokens.client.messages, "fail", True)
+    assert tokens.countPair(original, rewrite, tokens.CLAUDE) == (tokens.estimateTokens(original, tokens.CLAUDE),
+                                                                  tokens.estimateTokens(rewrite, tokens.CLAUDE))
+
+#Without exact, savingCounts makes no API call; the saving is never negative
+def test_savingCounts(fakeClient):
+    messages = fakeClient()
+    original, rewrite = "Please write a short story", "Write a short story"
+    estimated = tokens.savingCounts(original, rewrite, tokens.CLAUDE, exact=False)
+    assert messages.calls == []
+    assert estimated[:2] == (tokens.estimateTokens(original, tokens.CLAUDE), tokens.estimateTokens(rewrite, tokens.CLAUDE))
+    assert tokens.savingCounts(original, rewrite, tokens.CLAUDE) == (5, 4, 1, 20.0)
+    assert tokens.savingCounts(rewrite, original, tokens.CHATGPT)[2:] == (0, 0.0)
+
+def test_countsLocally():
+    assert tokens.countsLocally(tokens.CHATGPT) is True
+    assert tokens.countsLocally(tokens.CLAUDE) is False
+    with pytest.raises(ValueError):
+        tokens.countsLocally("gemini")

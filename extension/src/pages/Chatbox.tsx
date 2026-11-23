@@ -268,8 +268,11 @@ function Chatbox() {
         context = outcome.context;
         setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, context } : turn));
       }
+      // the free cleanup is shown as soon as the backend has it, while the AI rewrite still runs
       const result = await runOrchestrator({ prompt: txtPrompt, target: promptTarget, context, optimizeFurther: true },
-        (stage) => recordStage(turnId, stage));
+        (stage) => recordStage(turnId, stage),
+        (draft) => setTurns((current) => current.map((turn) => turn.id === turnId && turn.status === "processing"
+          ? { ...turn, result: draft.finalPrompt } : turn)));
       const questions = askedQuestions(result);
       window.dispatchEvent(new Event("prompt-history-updated"));
 
@@ -503,6 +506,10 @@ function Chatbox() {
               </div>
               <div className="chat-message result-message">
                 <span className="message-label">{turn.mode === "audit" ? "Audit" : "Result"}</span>
+                {turn.status === "processing" && turn.mode === "optimize" && turn.result && <>
+                  <p className="result-prompt draft-prompt">{turn.result}</p>
+                  <small>Free cleanup ready. Checking whether an AI rewrite can do more…</small>
+                </>}
                 {turn.status === "processing" && (turn.mode === "audit"
                   ? <p className="progress" role="status"><span className="spinner" aria-hidden="true" />Auditing your prompt…</p>
                   : <StageProgress stage={turn.stage} runs={turn.traceRuns} />)}

@@ -246,19 +246,37 @@ def test_runPipeline_validator_api_error_returns_original(fakeAgents, monkeypatc
     assert result.tokensSaved == 0
     assert result.error.startswith("Validator call failed")
 
-#An unusable Validator reply (cut off, no text) is handled like a failed call, not as a crash or a rejection
+#An unusable Validator reply (cut off, no text) is asked once more with more room; if that one is unusable too, it's
+#handled like a failed call, not as a crash or a rejection
 def test_runPipeline_validator_reply_error_returns_original(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)] * 2)
-    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None, lessons=(), conversation=()):
+    maxTokens = []
+    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None, lessons=(), conversation=(), **kwargs):
+        maxTokens.append(kwargs.get("maxTokens"))
         raise ValidatorReplyError("Validator reply unusable (stop reason: max_tokens)")
     monkeypatch.setattr(orchestrator, "validatePrompt", fail)
     result = orchestrator.runPipeline(PROMPT)
 
+    assert maxTokens == [None, orchestrator.VALIDATOR_RETRY_MAX_TOKENS]
     assert len(fake.optimizerCalls) == 1
     assert result.finalPrompt == PROMPT
     assert result.wasOptimized is False
     assert result.attempts == []
     assert result.error.startswith("Validator call failed")
+
+#A reply cut off once doesn't throw away the draft: the retry's verdict is used
+def test_runPipeline_validator_reply_error_is_retried_once(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)], verdicts=[(True, "Nothing lost.")])
+    def cutOffOnce(originalPrompt, optimizedPrompt, typeRules="", onCall=None, lessons=(), conversation=(), **kwargs):
+        if "maxTokens" not in kwargs:
+            raise ValidatorReplyError("Validator reply unusable (stop reason: max_tokens)")
+        return fake.validatePrompt(originalPrompt, optimizedPrompt, typeRules, onCall, lessons, conversation)
+    monkeypatch.setattr(orchestrator, "validatePrompt", cutOffOnce)
+    result = orchestrator.runPipeline(PROMPT)
+
+    assert result.finalPrompt == REWRITE and result.wasOptimized is True
+    assert result.error is None
+    assert fake.validatorCalls == [REWRITE]
 
 #A prompt that isn't English never reaches the Optimizer: the local checks can't read a rewrite of it
 def test_runPipeline_non_english_skips_optimizer(fakeAgents):
@@ -688,6 +706,62 @@ def test_runPipeline_after_the_free_pass_has_to_beat_the_local_rewrite(fakeAgent
     assert fake.offers[0]["minTokensSaved"] == orchestrator.MIN_TOKENS_SAVED + localSaved
     assert result.wasOptimized is True
     assert result.finalPrompt == (better if used else REWRITE)
+
+#A hook that shows the free result while the Optimizer works (the websocket's "draft"), and records what it showed
+class DraftHook(orchestrator.OrchestrationHooks):
+    def __init__(self, delivered=True):
+        self.delivered = delivered
+        self.drafts = []
+
+    def showDraft(self, result):
+        self.drafts.append(result)
+        return self.delivered
+
+#The local rewrite is shown as a draft before the Optimizer runs. Once the person has seen it, the run is held to
+#beating it, as after the free pass; a hook that can't show it leaves use_local_rewrite on offer
+@pytest.mark.parametrize("delivered", [True, False])
+def test_runPipeline_shows_the_local_rewrite_as_a_draft(fakeAgents, monkeypatch, delivered):
+    fake = fakeAgents(issues=["filler", "long sentences"], rewrites=[(PROMPT, 0)])
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    monkeypatch.setattr(orchestrator, "runRuleCheck", lambda *args: ["long sentences"])
+    hook = DraftHook(delivered)
+    result = orchestrator.runPipeline(PROMPT, hook=hook)
+
+    [draft] = hook.drafts
+    assert draft.finalPrompt == REWRITE and draft.wasOptimized is True and draft.tokensSaved > 0
+    assert (fake.offers[0]["localResult"] is None) is delivered
+    assert result.finalPrompt == REWRITE
+
+#No draft in a conversation (the local rewrite can't work in what the person said), or when the Optimizer won't run
+def test_runPipeline_no_draft_in_a_conversation(fakeAgents, monkeypatch):
+    fakeAgents(issues=["filler"], rewrites=[(PROMPT, 0)])
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: LOCAL_REWRITE)
+    hook = DraftHook()
+    orchestrator.runPipeline(PROMPT, hook=hook, conversation=[ChatMessage("user", "make it about a red dragon")])
+    assert hook.drafts == []
+
+#A vague prompt the gate keeps from the Optimizer is asked about with the vagueness report's questions, with no LLM
+#call; the free pass (llm=False) still just returns it
+@pytest.mark.parametrize("llm", [True, False])
+def test_runPipeline_asks_about_a_short_vague_prompt_without_the_llm(fakeAgents, llm):
+    fake = fakeAgents(issues=[])
+    result = orchestrator.runPipeline("Write a blog post.", llm=llm)
+
+    assert fake.optimizerCalls == [] and fake.validatorCalls == []
+    assert result.finalPrompt == "Write a blog post." and result.wasOptimized is False
+    assert result.optimizerSkipped == orchestrator.SKIP_NOTHING_CUTTABLE
+    if llm:
+        assert result.needsClarification is True
+        assert result.questions == result.vagueness.questions[:orchestrator.MAX_ASKED_QUESTIONS] != []
+        assert result.reply == orchestrator.REPLY_ASKING
+    else:
+        assert result.needsClarification is False and result.canOptimizeFurther is False
+
+#A clear prompt the gate skips is still returned as it was, with nothing asked
+def test_runPipeline_clear_short_prompt_isnt_asked_about(fakeAgents):
+    fakeAgents(issues=[])
+    result = orchestrator.runPipeline("Write a 300-word blog post about composting for beginners.")
+    assert result.needsClarification is False and result.questions == []
 
 #A local rewrite that leaves no politeness at all is the whole answer, however little it saves: the Optimizer would
 #only be called to look for what the checks already say isn't there. One that leaves some, under the Auditor's bar,

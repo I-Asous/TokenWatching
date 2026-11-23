@@ -1,16 +1,18 @@
 import re
 import logging
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 import textstat
 import tiktoken
-from agents.llm.tokens import countTokens, localTokenCount, DEFAULT_TARGET
+from agents.llm.tokens import countTokens, countsLocally, localTokenCount, DEFAULT_TARGET
 from agents.llm.calls import promptTokenPrice
 from agents.analysis.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
 from agents.analysis.style import findStyle, describeRequirement
 from agents.analysis.vagueness import findOptionalMarkers, findMaterialStart
 from agents.observability.tracing import traceable
-from agents.text.nlp import loadNlp
+from agents.text.nlp import loadNlp, parse
 from agents.text.patterns import CODE_BLOCK_RE, QUOTE_RE
 
 logger = logging.getLogger(__name__)
@@ -537,7 +539,7 @@ def spacyFindings(text: str, checkAdverbs: bool = True, index: SentenceIndex | N
     if nlp is None or not text.strip():
         return []
 
-    doc = nlp(text)
+    doc = parse(text)
     issues = []
 
     words = [token for token in doc if token.is_alpha]
@@ -620,14 +622,23 @@ def determineSeverity(removableTokens: int, totalTokens: int, cuttable: bool) ->
 *    the Optimizer's message; issues are their messages. removableTokens is what the cuttable findings could save
 *    (never more than the prompt), and the severity is rated from it (determineSeverity).
 * 4. A populated AuditResult object is returned, containing all of the above.
+* 5. A target counted by an API call (Claude) is counted on another thread while the rule checks run, since the
+*    count is only shown and nothing here waits on it; a ChatGPT count is local and done in place.
 """
 @traceable(name="Auditor")
 def auditPrompt(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozenset[str] = frozenset(),
                 inputTokenRate: float | None = None) -> AuditResult:
-    token_count = countTokens(prompt, target)
+    if countsLocally(target):
+        token_count = countTokens(prompt, target)
+        findings = auditFindings(prompt, skipChecks)
+    else:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            #copy_context keeps the run's context (tracing) on the counting thread
+            counting = pool.submit(contextvars.copy_context().run, countTokens, prompt, target)
+            findings = auditFindings(prompt, skipChecks)
+            token_count = counting.result()
     localTokens = localTokenCount(prompt)
     cost = estimateCost(token_count, inputTokenRate)
-    findings = auditFindings(prompt, skipChecks)
     removable = min(sum(finding.tokens for finding in findings if finding.cuttable), localTokens)
     severity = determineSeverity(removable, localTokens, any(finding.cuttable for finding in findings))
 

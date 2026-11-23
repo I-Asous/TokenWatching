@@ -5,7 +5,7 @@ from agents.audit.auditor import (MAX_SPANS_SHOWN, HOPE_PATTERN, maskProtected, 
 from agents.text.patterns import CODE_BLOCK_RE
 from agents.rewrite.edits import cutsQuestionOpening
 from agents.rewrite.optimizer import OptimizationResult, findRewriteProblems
-from agents.llm.tokens import countTokens, DEFAULT_TARGET
+from agents.llm.tokens import localSaving, savingCounts, DEFAULT_TARGET
 from agents.analysis.vagueness import findMaterialStart
 from agents.observability.tracing import traceable
 from agents.text.sentences import WORD_RE, sentenceRanges, strippedRange, repairSentence
@@ -314,12 +314,14 @@ def localEdits(prompt: str) -> tuple[str, list[str]]:
 * @post
 * 1. The edits are made by localEdits: blank lines and repeated punctuation, word-for-word repeated sentences,
 *    wordy phrases, and politeness and filler.
-* 2. The rewrite must pass findRewriteProblems, save tokens with the target's tokenizer, and, if requireClean,
-*    leave nothing for the rule checks to flag (minus skipChecks). Otherwise None is returned and the
-*    Optimizer handles the prompt.
+* 2. The rewrite must pass findRewriteProblems, save tokens on the local count (tokens.localSaving, the count every
+*    decision uses), and, if requireClean, leave nothing for the rule checks to flag (minus skipChecks). Otherwise
+*    None is returned and the Optimizer handles the prompt.
 * 3. Without requireClean the rewrite may leave other issues (long sentences, dense wording). It's still
 *    safe, so the orchestrator offers it to the Optimizer and falls back to it when no LLM rewrite passes.
-* 4. Returns an OptimizationResult like the Optimizer's, with one change line per kind of edit.
+* 4. Returns an OptimizationResult like the Optimizer's, with one change line per kind of edit. Its counts are the
+*    target's local estimates, with no API call: the orchestrator counts exactly (optimizer.recount) only the
+*    result it shows.
 """
 @traceable(name="localRewrite")
 def localRewrite(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozenset[str] = frozenset(),
@@ -328,19 +330,17 @@ def localRewrite(prompt: str, target: str = DEFAULT_TARGET, skipChecks: frozense
     if not rewrite or rewrite == prompt.strip() or findRewriteProblems(prompt, rewrite):
         return None
 
-    originalTokens = countTokens(prompt, target)
-    optimizedTokens = countTokens(rewrite, target)
-    if optimizedTokens >= originalTokens or (requireClean and runRuleCheck(rewrite, skipChecks)):
+    if localSaving(prompt, rewrite)[0] <= 0 or (requireClean and runRuleCheck(rewrite, skipChecks)):
         return None
 
-    tokensSaved = originalTokens - optimizedTokens
+    originalTokens, optimizedTokens, tokensSaved, percentSaved = savingCounts(prompt, rewrite, target, exact=False)
     return OptimizationResult(
         originalPrompt=prompt,
         optimizedPrompt=rewrite,
         originalTokens=originalTokens,
         optimizedTokens=optimizedTokens,
         tokensSaved=tokensSaved,
-        percentSaved=round(tokensSaved / originalTokens * 100, 2),
+        percentSaved=percentSaved,
         changes=changes,
     )
 

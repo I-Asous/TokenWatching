@@ -149,7 +149,7 @@ def test_callValidatorLLM_sends_request(fakeClient):
     assert request["system"] == [{
         "type": "text",
         "text": validator.VALIDATOR_SYSTEM_PROMPT,
-        "cache_control": {"type": "ephemeral", "ttl": validator.VALIDATOR_CACHE_TTL},
+        "cache_control": {"type": "ephemeral", "ttl": validator.promptCacheTtl(False)},
     }]
     assert request["model"] == validator.VALIDATOR_MODEL
     assert request["output_config"] == {"effort": validator.VALIDATOR_EFFORT, "format": validator.VERDICT_FORMAT}
@@ -212,3 +212,15 @@ def test_buildUserMessage_with_conversation():
                                          conversation=[("assistant", "Which language?"), ("user", "Python")])
     assert "<conversation>\nAssistant: Which language?\nPerson: Python\n</conversation>" in message
     assert message.index("<conversation>") < message.index("<original>")
+
+#In a conversation the prompt stays cached for an hour (the person's replies come minutes apart); a first send's for
+#five minutes. maxTokens replaces the default, for the retry after a cut-off reply
+def test_callValidatorLLM_cache_ttl_and_max_tokens(fakeClient):
+    messages = fakeClient(verdict())
+    validator.callValidatorLLM("Please write a poem.", "Write a poem.", conversation=[("user", "about rain")],
+                               maxTokens=validator.VALIDATOR_RETRY_MAX_TOKENS)
+    assert messages.lastRequest["system"][0]["cache_control"]["ttl"] == validator.promptCacheTtl(True) == "1h"
+    assert messages.lastRequest["max_tokens"] == validator.VALIDATOR_RETRY_MAX_TOKENS
+    validator.callValidatorLLM("Please write a poem.", "Write a poem.")
+    assert messages.lastRequest["system"][0]["cache_control"]["ttl"] == validator.promptCacheTtl(False) == "5m"
+    assert messages.lastRequest["max_tokens"] == validator.VALIDATOR_MAX_TOKENS

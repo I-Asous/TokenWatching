@@ -9,13 +9,15 @@ from pydantic import ValidationError
 from agents.audit.auditor import estimateCost, AuditFinding, FINDING_REPEATED_REQUIREMENTS
 from agents.rewrite.edits import (Edit, EditSubmission, EDIT_SUBMISSION_SCHEMA, applyEdits, deletionsAreCovered,
                           numberSentences)
-from agents.llm.tokens import countTokens, localTokenCount, localSaving, DEFAULT_TARGET
+#countTokens isn't used here any more (counts go through savingCounts), but callers and tests use optimizer.countTokens
+from agents.llm.tokens import (countTokens, estimateTokens, localTokenCount, localSaving,  # pylint: disable=unused-import
+                               savingCounts, DEFAULT_TARGET)
 from agents.analysis.locks import findBrokenLocks, shorten
 from agents.analysis.intent import findIntentChanges
 from agents.analysis.vagueness import findDroppedOptions
 from agents.analysis.style import findDroppedStyle
 from agents.validate.validator import ValidationResult
-from agents.llm.calls import createMessage, OnCall
+from agents.llm.calls import createMessage, promptCacheTtl, OnCall
 from agents.observability.tracing import traceable, traceClient, withoutInputs
 
 #Per turn, while the person waits. A turn writes a few hundred tokens, so 15 seconds is generous; a hung call raises
@@ -32,11 +34,12 @@ logger = logging.getLogger(__name__)
 #short prompt is a small task, and every submission is still checked locally and by the Validator.
 #Go back to "claude-sonnet-5-5" if the eval shows worse rewrites
 OPTIMIZER_MODEL = "claude-haiku-5-5"
-#The system prompt and tools (~5,100 tokens) are the same on every run, but people optimize a prompt minutes apart,
-#so a 5-minute cache entry is gone by the next run and each run paid to write it again (1.25x, ~$0.00064, more than
-#a warm run's whole cost). A 1-hour entry costs 2x to write, but once per hour of traffic, and every read refreshes
-#it. Back to "5m" only if runs come less than 5 minutes apart all day
-OPTIMIZER_CACHE_TTL = "1h"
+#The system prompt and tools (~5,100 tokens) are the same on every run and cached, for how long by
+#calls.promptCacheTtl: each person's runs only read their own cache, since every paid call uses their key
+#Room for a submit_rewrite call: a few hundred tokens for a short prompt, a couple of thousand for a long one with
+#many edits. Was 16000: a runaway reply then ran into the 15-second timeout and was retried, instead of stopping
+#here as "max_tokens", which ends the run with the free result (callOptimizerLLM)
+OPTIMIZER_MAX_TOKENS = 2048
 #Most API calls in one optimizer run: a submission plus fixes after refusals, local or the Validator's.
 #Every call resends the conversation, so this also caps what one rewrite can cost
 MAX_TOOL_TURNS = 4
@@ -247,8 +250,10 @@ OPTIMIZER_TOOLS = [
     {
         "name": LOCAL_TOOL,
         "description": ("Accepts the local rewrite shown in the message as the final answer and ends the task. "
-                        "It only deletes politeness and filler, so it can't change the request and needs no "
-                        "further check. Only available when the message shows a local rewrite."),
+                        "It only deletes politeness, filler, word-for-word repeated sentences, extra blank lines "
+                        "and repeated punctuation, and shortens fixed wordy phrases (\"in order to\" -> \"to\"), so "
+                        "it can't change the request and needs no further check. Only available when the message "
+                        "shows a local rewrite."),
         "input_schema": {
             "type": "object",
             "properties": {"reason": REASON_PROPERTY, "reply": REPLY_PROPERTY},
@@ -519,7 +524,8 @@ def buildUserMessage(prompt: str, issues: list[str], rejectedAttempts: list[Reje
 
     localSection = ""
     if context.localRewrite:
-        localSection = (f"Local rewrite (only politeness and filler deleted, saves {localSaved} tokens). "
+        localSection = (f"Local rewrite (only politeness, filler, repeats and wordy phrases cut, saves {localSaved} "
+                        f"tokens). "
                         f"use_local_rewrite accepts it as is:\n<local_rewrite>\n{context.localRewrite}\n</local_rewrite>\n\n")
 
     rejectedSection = ""
@@ -554,10 +560,15 @@ def buildUserMessage(prompt: str, issues: list[str], rejectedAttempts: list[Reje
             f"{PROMPT_HEADER}\n{numberSentences(prompt)}"
             )
 
-#The conversation as the Optimizer reads it, or "" without one
+#The conversation as the Optimizer reads it, or "" without one. Only the latest rewrite shown is included: every
+#earlier one was a full copy of the prompt (up to 20,000 characters each), resent on every turn, and the
+#Optimizer only needs the one the person is reacting to
 def renderConversation(conversation: list[ChatMessage] = None) -> str:
+    conversation = conversation or []
+    latestShown = next((index for index in range(len(conversation) - 1, -1, -1)
+                        if conversation[index].role != USER_ROLE and conversation[index].prompt.strip()), None)
     lines = []
-    for message in conversation or []:
+    for index, message in enumerate(conversation):
         if message.role == USER_ROLE:
             if message.content.strip():
                 lines.append(f"Person: {message.content.strip()}")
@@ -565,7 +576,7 @@ def renderConversation(conversation: list[ChatMessage] = None) -> str:
         line = f"You: {message.content.strip()}"
         if message.questions:
             line += "\n  (asked: " + " | ".join(question.strip() for question in message.questions) + ")"
-        if message.prompt.strip():
+        if index == latestShown:
             line += f"\n  (rewrite shown: {message.prompt.strip()})"
         lines.append(line)
     if not lines:
@@ -753,13 +764,13 @@ def callOptimizerLLM(prompt: str, issues: list[str],
         response = createMessage(
             client, "optimizer", onCall,
             model=OPTIMIZER_MODEL,
-            max_tokens=16000,
+            max_tokens=OPTIMIZER_MAX_TOKENS,
             #The system prompt (and the tools before it) is identical on every call, so cache it; per-prompt text
-            #stays in messages. On the 1-hour TTL (OPTIMIZER_CACHE_TTL)
+            #stays in messages. For as long as calls.promptCacheTtl says the person's next run is likely to come
             system=[{
                 "type": "text",
                 "text": OPTIMIZER_SYSTEM_PROMPT,
-                "cache_control": {"type": "ephemeral", "ttl": OPTIMIZER_CACHE_TTL},
+                "cache_control": {"type": "ephemeral", "ttl": promptCacheTtl(bool(conversation))},
             }],
             tools=OPTIMIZER_TOOLS,
             tool_choice=OPTIMIZER_TOOL_CHOICE,
@@ -845,7 +856,8 @@ def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_
                    onCall: OnCall | None = None, attachments: list[str] = None,
                    maxTurns: int = MAX_TOOL_TURNS, findings: list[AuditFinding] = None) -> OptimizationResult:
     issues = issues or []
-    originalTokens = countTokens(prompt, target)
+    #Only an ask_user result uses it, and nobody is shown its count: the local estimate, with no API call
+    originalTokens = estimateTokens(prompt, target)
     conversation = conversation or []
     context = ToolContext(checkAgainst=checkAgainst, savingAgainst=savingAgainst,
                           localRewrite=localResult.optimizedPrompt if localResult else None,
@@ -855,8 +867,10 @@ def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_
                           validate=validate, mustPreserve=mustPreserve or [],
                           attachments=attachments or [], maxTurns=maxTurns)
 
+    #The local rewrite's saving on the local count, like the minimum saving the message gives next to it
+    localSaved = localSaving(localResult.originalPrompt, localResult.optimizedPrompt)[0] if localResult else 0
     rewrite = callOptimizerLLM(prompt, issues, rejectedAttempts, mustPreserve, typeRules, conversation, questions,
-                               context, localResult.tokensSaved if localResult else 0, onCall, findings)
+                               context, localSaved, onCall, findings)
     if isinstance(rewrite, Choice) and rewrite.action == "local":
         logger.info("Optimizer chose the local rewrite: %s", rewrite.reason)
         return replace(localResult, action="local", reply=rewrite.reply)
@@ -871,20 +885,19 @@ def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_
 * @brief Turns a Rewrite into an OptimizationResult with the target's token counts.
 * @post
 * 1. With no rewrite, one marked unchanged, or an empty one, the prompt is kept (zero savings).
-* 2. Tokens saved and percent saved are computed, never negative.
-* 3. optimizePrompt uses this for its result, and the orchestrator for each draft it validates during the run.
+* 2. Tokens saved and percent saved are computed, never negative, from counts of the same kind (tokens.savingCounts):
+*    with exact, the target's own; without it, the local estimates, with no API call.
+* 3. optimizePrompt uses this for its result (exact, since it may be shown), and the orchestrator for each draft it
+*    validates during the run (not exact: a draft is only saved to the run's history).
 """
-def rewriteResult(prompt: str, rewrite: Rewrite | None, target: str = DEFAULT_TARGET) -> OptimizationResult:
-    originalTokens = countTokens(prompt, target)
+def rewriteResult(prompt: str, rewrite: Rewrite | None, target: str = DEFAULT_TARGET,
+                  exact: bool = True) -> OptimizationResult:
     if rewrite is None or rewrite.unchanged or not rewrite.optimizedPrompt:
         optimizedPrompt, changes = prompt, []
     else:
         optimizedPrompt, changes = rewrite.optimizedPrompt, rewrite.changes
-    optimizedTokens = countTokens(optimizedPrompt, target)
- 
-    tokensSaved = max(originalTokens - optimizedTokens, 0)
-    percentSaved = round((tokensSaved / originalTokens) * 100, 2) if originalTokens > 0 else 0.0
- 
+    originalTokens, optimizedTokens, tokensSaved, percentSaved = savingCounts(prompt, optimizedPrompt, target, exact)
+
     return OptimizationResult(
         originalPrompt=prompt,
         optimizedPrompt=optimizedPrompt,
@@ -896,6 +909,15 @@ def rewriteResult(prompt: str, rewrite: Rewrite | None, target: str = DEFAULT_TA
         preservedConstraints=rewrite.preservedConstraints if rewrite else [],
         reply=rewrite.reply if rewrite else "",
     )
+
+#The result with the target's own counts (tokens.savingCounts), for one the person is shown: the local rewrite
+#counts with estimates, so it's counted exactly only once it's the answer. Claude counts are cached, so recounting
+#the same text again makes no new API call
+def recount(result: OptimizationResult, target: str = DEFAULT_TARGET) -> OptimizationResult:
+    originalTokens, optimizedTokens, tokensSaved, percentSaved = savingCounts(result.originalPrompt,
+                                                                              result.optimizedPrompt, target)
+    return replace(result, originalTokens=originalTokens, optimizedTokens=optimizedTokens, tokensSaved=tokensSaved,
+                   percentSaved=percentSaved)
 
 """
 * @brief Formats an OptimizationResult as a side-by-side comparison table.

@@ -1,6 +1,7 @@
 """
 Offline unit tests for second agent
 """
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -143,7 +144,7 @@ def test_callOptimizerLLM_sends_system_prompt(fakeClient):
     assert messages.lastRequest["system"] == [{
         "type": "text",
         "text": optimizer.OPTIMIZER_SYSTEM_PROMPT,
-        "cache_control": {"type": "ephemeral", "ttl": optimizer.OPTIMIZER_CACHE_TTL},
+        "cache_control": {"type": "ephemeral", "ttl": optimizer.promptCacheTtl(False)},
     }]
     assert messages.lastRequest["tools"] is optimizer.OPTIMIZER_TOOLS
     assert messages.lastRequest["tool_choice"] == optimizer.OPTIMIZER_TOOL_CHOICE == {"type": "any"}
@@ -844,3 +845,35 @@ def test_saving_measured_against_guided_prompt():
     assert optimizer.findSubmissionProblems(rewrite, prompt, context) is None
     padded = optimizer.Rewrite("Write a Python function that reverses a list, written very carefully and clearly please.")
     assert "Refused" in optimizer.findSubmissionProblems(padded, prompt, context)
+
+#Only the latest rewrite shown is repeated in the conversation: each earlier one was a full copy of the prompt
+def test_renderConversation_shows_only_the_latest_rewrite():
+    conversation = [optimizer.ChatMessage("assistant", "Trimmed it.", prompt="Write a poem."),
+                    optimizer.ChatMessage("user", "about rain"),
+                    optimizer.ChatMessage("assistant", "Added rain.", prompt="Write a poem about rain."),
+                    optimizer.ChatMessage("user", "make it short"),
+                    optimizer.ChatMessage("assistant", "Quick one:", questions=["How short?"])]
+    rendered = optimizer.renderConversation(conversation)
+    assert rendered.count("(rewrite shown:") == 1
+    assert "You: Added rain.\n  (rewrite shown: Write a poem about rain.)" in rendered
+    assert "You: Trimmed it.\nPerson: about rain" in rendered
+
+#Each turn has room for a submission and no more; in a conversation the prompt is cached for an hour
+def test_callOptimizerLLM_max_tokens_and_cache_ttl(fakeClient):
+    messages = fakeClient({"edits": [{"sentence": 1, "op": "delete", "find": "Please", "replaceWith": ""}]})
+    optimizer.callOptimizerLLM("Please write a poem.", [],
+                               conversation=[optimizer.ChatMessage("user", "about rain")])
+    assert messages.lastRequest["max_tokens"] == optimizer.OPTIMIZER_MAX_TOKENS == 2048
+    assert messages.lastRequest["system"][0]["cache_control"]["ttl"] == optimizer.promptCacheTtl(True)
+
+#A draft is counted with local estimates (no API call); a result that may be shown is counted with the target's own
+#counts, and recount puts those on a local rewrite
+def test_rewriteResult_counts_drafts_locally(monkeypatch):
+    calls = []
+    monkeypatch.setattr(optimizer, "savingCounts",
+                        lambda original, rewritten, target, exact=True: calls.append(exact) or (10, 8, 2, 20.0))
+    draft = optimizer.rewriteResult(POLITE, makeRewrite(STORY), "claude", exact=False)
+    shown = optimizer.rewriteResult(POLITE, makeRewrite(STORY), "claude")
+    recounted = optimizer.recount(replace(shown, tokensSaved=99), "claude")
+    assert calls == [False, True, True]
+    assert (draft.tokensSaved, shown.tokensSaved, recounted.tokensSaved) == (2, 2, 2)

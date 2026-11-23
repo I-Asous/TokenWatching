@@ -7,9 +7,10 @@ from anthropic import APIError
 
 from agents.audit.auditor import (auditPrompt, runRuleCheck, cuttableIssues, estimateRemovableTokens, AuditResult,
                             MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE, MIN_REMOVABLE_FOR_SHARE)
-from agents.rewrite.optimizer import (optimizePrompt, rewriteResult, OptimizationResult, ChatMessage, Rewrite,
-                                      MAX_TOOL_TURNS, userMessages)
-from agents.validate.validator import validatePrompt, ValidationResult, ValidatorReplyError
+from agents.rewrite.optimizer import (optimizePrompt, rewriteResult, recount, OptimizationResult, ChatMessage,
+                                      Rewrite, MAX_TOOL_TURNS, MAX_ASKED_QUESTIONS, userMessages)
+from agents.validate.validator import (validatePrompt, ValidationResult, ValidatorReplyError,
+                                       VALIDATOR_RETRY_MAX_TOKENS)
 from agents.validate.lessons import selectLessons
 from agents.analysis.locks import extractLocks, shorten
 from agents.rewrite.local import localRewrite, isFillerOnlyEdit
@@ -66,6 +67,9 @@ REPLY_ONLY_TRIMMED = ("I couldn't work that in without changing what your prompt
                       "filler. Try saying it another way.")
 REPLY_FAILED = "Something went wrong reaching the AI, so your prompt is unchanged. Try again in a moment."
 REPLY_NOT_REWRITTEN = "This prompt can't be rewritten safely, so I've left it as it was."
+REPLY_ASKING = "Your prompt leaves a few things open. Answer below and I'll work your answers in."
+#The vagueness report's level for a prompt too vague to answer well (vagueness.findVagueness)
+VAGUE_LEVEL = "vague"
 #A submission that only deleted words the rewrite still says (edits.deletionsAreCovered: no negation, number,
 #question or qualifier among them) passes without a Validator call, like a filler-only edit. Set False to send
 #those to the Validator too, if an eval finds one it should have caught
@@ -231,7 +235,9 @@ class SubmissionValidator:
 
     @traceable(name="validateSubmission")
     def __call__(self, rewrite: Rewrite) -> ValidationResult:
-        draft = rewriteResult(self.prompt, rewrite, self.target)
+        #Counted locally: a draft is only saved to the run's history, and the one accepted is counted exactly by
+        #optimizePrompt, so a Claude prompt doesn't wait on a count_tokens call before every review
+        draft = rewriteResult(self.prompt, rewrite, self.target, exact=False)
         self.hook.saveOptimization(draft)
         self.hook.updateStage("validating")
         #A rewrite the local checks had doubts about (rewrite.warnings) always gets the Validator
@@ -243,11 +249,7 @@ class SubmissionValidator:
             if self.lessons is None:
                 self.lessons = selectLessons(self.prompt, self.promptTypes)
             try:
-                validation = validatePrompt(self.prompt, draft.optimizedPrompt,
-                                            typeRules=self.typeRules,
-                                            onCall=self.hook.saveLLMCall,
-                                            lessons=self.lessons,
-                                            conversation=self.conversation)
+                validation = self.review(draft.optimizedPrompt)
             except (APIError, ValidatorReplyError):
                 self.apiFailed = True
                 raise
@@ -257,6 +259,18 @@ class SubmissionValidator:
             self.accepted[draft.optimizedPrompt] = validation
         self.hook.updateStage("optimizing")
         return validation
+
+    #One Validator review. A reply it couldn't use (cut off at max_tokens or refused, ValidatorReplyError) is asked
+    #once more, with more room, before it's raised: raising ends the Optimizer's run and throws away the draft it
+    #paid for. A failed API call (APIError) isn't retried here; the SDK already retried it
+    def review(self, rewrite: str) -> ValidationResult:
+        request = {"typeRules": self.typeRules, "onCall": self.hook.saveLLMCall, "lessons": self.lessons,
+                   "conversation": self.conversation}
+        try:
+            return validatePrompt(self.prompt, rewrite, **request)
+        except ValidatorReplyError as error:
+            logger.warning("%s, asking the Validator once more", error)
+            return validatePrompt(self.prompt, rewrite, **request, maxTokens=VALIDATOR_RETRY_MAX_TOKENS)
 
 #The result when no rewrite is used: the prompt as the person wrote it. Never with the conversation pasted in
 def unchangedResult(prompt: str, auditResult: AuditResult, vagueness: VaguenessReport,
@@ -352,6 +366,14 @@ def acceptLocal(prompt: str, localResult: OptimizationResult, auditResult: Audit
 * 1e. With llm=False, the run stops where the Optimizer would be called: the local rewrite from 1b is
 *    returned if there is one, otherwise the prompt unchanged, with canOptimizeFurther set. No API call is
 *    made at all, so the person gets an answer at once and can ask for the full pass, which runs again with llm=True.
+* 1f. With llm=True and no conversation, a prompt the vagueness report rates "vague" that 1c or 1d keeps from the
+*    Optimizer comes back with needsClarification and the report's questions (at most optimizer.MAX_ASKED_QUESTIONS),
+*    with no LLM call, and the local rewrite if there is one. The answers come back in the next run's conversation.
+* 1g. Before the Optimizer is called (not in a conversation), the local rewrite is offered to hook.showDraft, so the
+*    person can see it while the LLM works. If they were shown it, the run goes on as with freeResultShown.
+* 1h. Counts the person sees (tokensSaved, percentSaved) are the target's own, for the original and the result alike
+*    (tokens.countPair); every decision uses the local count. Drafts and the local rewrite count with local
+*    estimates until one is the result shown, so a Claude prompt makes one count_tokens call for its result.
 * 2. The Optimizer is called once, with the Auditor's issues (as findings placed on the prompt's sentence numbers),
 *    the type's rules and the list of what this prompt must keep (buildMustPreserve). It submits edits through submit_rewrite, and each submission
 *    is checked inside its own tool loop (optimizer.py's findSubmissionProblems): the local checks
@@ -369,8 +391,8 @@ def acceptLocal(prompt: str, localResult: OptimizationResult, auditResult: Audit
 *      conversation, since it can't work in anything the person said. Otherwise offered when it saves enough but leaves other
 *      issues. That rewrite is accepted with no Validator call. A local rewrite that saves less isn't
 *      offered, but is still the fallback when no LLM rewrite passes.
-*      With freeResultShown (the person already has the free result and asked for more: the extension's
-*      "Make it clearer"), it's never offered, since choosing it paid for a reply that changed nothing
+*      With freeResultShown (the person already has the free result and asked for more: the MCP server's
+*      clarify_prompt, or a draft shown in 1g), it's never offered, since choosing it paid for a reply that changed nothing
 *      (29 of 157 phase8 Optimizer runs). A changed rewrite then has to save MIN_TOKENS_SAVED more than the
 *      local rewrite did, so it never replaces what the person has with something that saves less. The local
 *      rewrite stays the fallback.
@@ -472,11 +494,31 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
         skipped = SKIP_NOT_ENGLISH
     optimizerRuns = skipped is None
 
+    #A vague prompt the gate keeps from the Optimizer (short ones mostly: "Write a blog post.") is asked about with the
+    #vagueness report's own questions, with no LLM call. ask_user only exists inside the Optimizer, so before this
+    #these prompts came back unchanged with nothing asked (phase9: 29 of 33 missed "vague" cases never reached it).
+    #Only when the person asked for the full pass (llm), so the free pass's result stays as it was
+    if llm and not chatting and not optimizerRuns and vagueness.level == VAGUE_LEVEL and vagueness.questions:
+        if localResult:
+            localResult = recount(localResult, target)
+            hook.updateStage("optimizing")
+            hook.saveOptimization(localResult)
+            orchestrationResult = acceptLocal(prompt, localResult, auditResult, [], vagueness, promptTypes, hook)
+        else:
+            orchestrationResult = unchangedResult(prompt, auditResult, vagueness, promptTypes)
+        orchestrationResult.optimizerSkipped = skipped
+        orchestrationResult.needsClarification = True
+        orchestrationResult.questions = vagueness.questions[:MAX_ASKED_QUESTIONS]
+        orchestrationResult.reply = REPLY_ASKING
+        hook.finishJob(orchestrationResult)
+        return orchestrationResult
+
     #The local rewrite is the whole rewrite, with no Optimizer or Validator call, when the Optimizer won't run, or when
     #it's finished (localIsFinished: nothing left that a rewrite can cut), however little it saved. One that leaves
     #cuttable issues is offered to the Optimizer when it saves enough, and is the fallback if no LLM rewrite passes
     if localResult and (not optimizerRuns
                         or not chatting and not forceOptimizer and localIsFinished(localResult, profile.skipChecks)):
+        localResult = recount(localResult, target)
         hook.updateStage("optimizing")
         hook.saveOptimization(localResult)
         orchestrationResult = acceptLocal(prompt, localResult, auditResult, [], vagueness, promptTypes, hook)
@@ -497,6 +539,7 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
     #Without the LLM - free result is the answer and the Optimizer pass is offered instead of run
     if not llm:
         if localResult:
+            localResult = recount(localResult, target)
             hook.updateStage("optimizing")
             hook.saveOptimization(localResult)
             orchestrationResult = acceptLocal(prompt, localResult, auditResult, [], vagueness, promptTypes, hook)
@@ -505,6 +548,15 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
         orchestrationResult.canOptimizeFurther = True
         hook.finishJob(orchestrationResult)
         return orchestrationResult
+
+    #The free result is shown while the Optimizer works (hooks.showDraft, the websocket's "draft" message), so the
+    #person isn't left waiting on the LLM for what the local rewrite already did. Once they've seen it, it counts as
+    #the free result they already have (step 2b). It's counted exactly here, since it's shown; the count is cached, so
+    #the fallback below doesn't count it again
+    if localResult and not chatting:
+        localResult = recount(localResult, target)
+        draft = acceptedResult(prompt, localResult, auditResult, [], vagueness, promptTypes)
+        freeResultShown = hook.showDraft(draft) or freeResultShown
 
     #The bar a changed submission has to clear, the same as savesEnough; in a conversation only a rewrite longer than
     #the guided prompt is refused. After the free pass, it's counted on top of what the local rewrite already saved (step 2b)
@@ -556,6 +608,9 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
                                                  promptTypes)
             orchestrationResult.reply = optimizationResult.reply
         else:
+            #The local rewrite it chose is shown, so it's counted exactly (it carries the local estimates)
+            if optimizationResult.action == "local":
+                optimizationResult = recount(optimizationResult, target)
             hook.saveOptimization(optimizationResult)
             #The Optimizer chose to ask: nothing is rewritten until the person answers
             if optimizationResult.action == "ask_user":
@@ -579,6 +634,7 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
     keptOnPurpose = (optimizationResult is not None and optimizationResult.action == "rewrite"
                      and optimizationResult.optimizedPrompt == prompt and optimizationResult.reply)
     if orchestrationResult is None and localResult:
+        localResult = recount(localResult, target)
         hook.saveOptimization(localResult)
         orchestrationResult = acceptLocal(prompt, localResult, auditResult, attempts, vagueness,
                                           promptTypes, hook, error)

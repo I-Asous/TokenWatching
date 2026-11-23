@@ -3,7 +3,7 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from spacy.tokens import Span, Token
-from agents.text.nlp import loadNlp
+from agents.text.nlp import loadNlp, parse
 from agents.text.patterns import CODE_BLOCK_RE
 
 #Action classes and the verbs (lemmas) that signal them
@@ -343,7 +343,7 @@ def parseIntent(prompt: str) -> Intent | None:
     intent = Intent()
     if not text.strip():
         return intent
-    doc = nlp(text)
+    doc = parse(text)
     if not looksEnglish(doc):
         intent.isEnglish = False
         return intent
@@ -422,8 +422,7 @@ def describeIntent(intent: Intent | None) -> list[str]:
 """
 @lru_cache(maxsize=1024)
 def wordForms(text: str) -> frozenset[str]:
-    nlp = loadNlp()
-    return frozenset(form for token in nlp(text) if not token.is_space for form in (token.lemma_.lower(), token.lower_))
+    return frozenset(form for token in parse(text) if not token.is_space for form in (token.lemma_.lower(), token.lower_))
 
 """
 * @brief Compares the actions of an optimized rewrite against the original's. Runs locally, no API call.

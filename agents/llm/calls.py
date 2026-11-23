@@ -21,6 +21,21 @@ UNUSABLE_STOP_REASONS = ("refusal", "max_tokens")
 
 runApiKey: ContextVar[str | None] = ContextVar("runApiKey", default=None)
 
+#How long the Optimizer's and the Validator's fixed prefixes (system prompt, and the Optimizer's tools) stay cached.
+#Prompt caches are isolated per workspace, and every paid call runs on the person's own key (runApiKey), so an entry
+#is only ever read by that person's next call, never by other people's traffic (the evals ran on one shared key,
+#which is why phase9 read 894k cached tokens for 38k written). A 1-hour write costs 2x the input price and a 5-minute
+#one 1.25x, so the 1-hour TTL only pays when the person's next call is 5 to 60 minutes away:
+#- a first send: most people send it and leave, so the 5-minute entry costs less to write
+#- in a conversation: they reply after reading the last answer, often more than 5 minutes later, and every reply
+#  is another call, so the 1-hour entry is read more than once
+#Check per-user cache reads against writes in the llm_call table before changing either
+FIRST_SEND_CACHE_TTL = "5m"
+CHAT_CACHE_TTL = "1h"
+
+def promptCacheTtl(inConversation: bool) -> str:
+    return CHAT_CACHE_TTL if inConversation else FIRST_SEND_CACHE_TTL
+
 #One API request an agent made, for OrchestrationHooks.saveLLMCall. Failed requests are recorded too
 @dataclass
 class LLMCall:

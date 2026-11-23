@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Literal
 from anthropic import Anthropic
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from agents.llm.calls import createMessage, OnCall
+from agents.llm.calls import createMessage, promptCacheTtl, OnCall
 from agents.validate.lessons import renderLessons
 from agents.observability.tracing import traceable, traceClient, withoutInputs
 
@@ -27,12 +27,14 @@ VALIDATOR_MODEL = "claude-haiku-5-5"
 VALIDATOR_EFFORT = "low"
 #Room for thinking plus the verdict
 VALIDATOR_MAX_TOKENS = 4096
+#For the one retry after a reply cut off at VALIDATOR_MAX_TOKENS (the orchestrator's SubmissionValidator), so the
+#same thinking has room to finish
+VALIDATOR_RETRY_MAX_TOKENS = 8192
 #The system prompt and verdict schema (~1,350 of the ~1,535 input tokens a call sends, phase10 traces) are the same on
 #every call, so they're cached; only the message (type rules, lessons, the two prompts) is new each time. Haiku 5.5
-#caches prefixes from 512 tokens. The Validator runs about as often as the Optimizer (99 vs 125 runs in phase10), so
-#it takes the same 1-hour TTL (optimizer.OPTIMIZER_CACHE_TTL): a 2x write once per hour of traffic, then reads at
-#0.1x. Before this every call paid full price for the prefix, ~28% of the pipeline's spend in phase10
-VALIDATOR_CACHE_TTL = "1h"
+#caches prefixes from 512 tokens. How long they're kept is calls.promptCacheTtl, like the Optimizer's: each person's
+#calls only read their own cache. Before caching, every call paid full price for the prefix, ~28% of the pipeline's
+#spend in phase10
 
 #The Validator's reply was cut off, refused or not a valid verdict. Raised instead of failing the rewrite:
 #that would fail it silently and send the Optimizer a reason that says nothing about the rewrite
@@ -172,7 +174,7 @@ def parseVerdict(reply: str) -> tuple[int, bool, str, str]:
 """
 * @brief Sends both prompt versions to Claude for a quality comparison.
 * @post
-* 1. A request is sent to the Claude API with the validator system prompt (cached, VALIDATOR_CACHE_TTL), the type
+* 1. A request is sent to the Claude API with the validator system prompt (cached, calls.promptCacheTtl), the type
 *    rules (if any) in the message, and the Verdict schema as the output format.
 * 2. The reply's text blocks are joined and parsed with parseVerdict. Thinking blocks are skipped: the reply
 *    can start with one, so it's read by block type, not position.
@@ -181,21 +183,23 @@ def parseVerdict(reply: str) -> tuple[int, bool, str, str]:
 * 5. With onCall, the API request is reported to it (llm_calls.py), failed or not.
 * 6. systemPrompt replaces VALIDATOR_SYSTEM_PROMPT for this call only. The pipeline never passes it; it's how an
 *    experiment (scripts/dspy_validator.py) measures a candidate prompt through the same call as production.
+* 7. maxTokens replaces VALIDATOR_MAX_TOKENS, for the retry after a reply was cut off.
 """
 def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str = "",
                      onCall: OnCall | None = None, lessons=(),
                      systemPrompt: str = VALIDATOR_SYSTEM_PROMPT,
-                     conversation: list[tuple[str, str]] = ()) -> tuple[int, bool, str, str]:
+                     conversation: list[tuple[str, str]] = (),
+                     maxTokens: int = VALIDATOR_MAX_TOKENS) -> tuple[int, bool, str, str]:
     response = createMessage(
         client, "validator", onCall,
         model=VALIDATOR_MODEL,
-        max_tokens=VALIDATOR_MAX_TOKENS,
+        max_tokens=maxTokens,
         output_config={"effort": VALIDATOR_EFFORT, "format": VERDICT_FORMAT},
-        #Cached (VALIDATOR_CACHE_TTL); everything per-call stays in messages, after the breakpoint
+        #Cached (calls.promptCacheTtl); everything per-call stays in messages, after the breakpoint
         system=[{
             "type": "text",
             "text": systemPrompt,
-            "cache_control": {"type": "ephemeral", "ttl": VALIDATOR_CACHE_TTL},
+            "cache_control": {"type": "ephemeral", "ttl": promptCacheTtl(bool(conversation))},
         }],
         messages=[{
             "role": "user",
@@ -225,11 +229,13 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
 *    learned from its past mistakes. None are added by default.
 * 7. conversation ((role, content) pairs from the chat about the prompt) is shown to the Validator, so a detail the
 *    person gave there may appear in the rewrite without failing it.
+* 8. maxTokens is passed on to callValidatorLLM, for a retry after a reply was cut off.
 """
 @traceable(name="Validator", process_inputs=withoutInputs("onCall", "lessons"))
 def validatePrompt(originalPrompt: str, optimizedPrompt: str, typeRules: str = "",
                    onCall: OnCall | None = None, lessons=(),
-                   conversation: list[tuple[str, str]] = ()) -> ValidationResult:
+                   conversation: list[tuple[str, str]] = (),
+                   maxTokens: int = VALIDATOR_MAX_TOKENS) -> ValidationResult:
     if originalPrompt.strip() == optimizedPrompt.strip():
         return ValidationResult(
             originalPrompt=originalPrompt,
@@ -241,7 +247,7 @@ def validatePrompt(originalPrompt: str, optimizedPrompt: str, typeRules: str = "
         )
 
     score, passed, reason, reactTrace = callValidatorLLM(originalPrompt, optimizedPrompt, typeRules, onCall, lessons,
-                                                         conversation=conversation)
+                                                         conversation=conversation, maxTokens=maxTokens)
     return ValidationResult(
         originalPrompt=originalPrompt,
         optimizedPrompt=optimizedPrompt,

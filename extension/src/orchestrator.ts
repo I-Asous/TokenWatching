@@ -122,12 +122,31 @@ export function keepsPreviousResult(result: OrchestrationResponse, previousPromp
   return Boolean(result.error) || !result.wasOptimized || result.finalPrompt === previousPrompt;
 }
 
+// Whether a "done" or "draft" message carries a result the extension can show
+function isResult(result: unknown): result is OrchestrationResponse {
+  const candidate = result as Partial<OrchestrationResponse> | null;
+  return Boolean(candidate) && typeof candidate!.finalPrompt === "string" && typeof candidate!.wasOptimized === "boolean"
+    && (candidate!.attempts === undefined || Array.isArray(candidate!.attempts));
+}
+
+// How long the socket stays open after the result, waiting for the backend to say the run's history is saved
+export const SAVED_WAIT_MS = 30_000;
+
+export type OrchestrationEvents = {
+  // the free result, sent while the AI rewrite is still running (backend "draft" message)
+  onDraft?: (draft: OrchestrationResponse) => void;
+  // the run's history is saved (backend "saved" message, after the result): reload History now to see this run.
+  // Without it the socket closes as soon as the result arrives
+  onSaved?: () => void;
+};
+
 export function runOrchestration(
   apiBaseUrl: string,
   token: string,
   body: OrchestrationRequest,
   onStage: (stage: string) => void,
   signal: AbortSignal,
+  events: OrchestrationEvents = {},
 ): Promise<OrchestrationResponse> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -138,16 +157,28 @@ export function runOrchestration(
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(url);
     let settled = false;
+    let savedTimer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => finish(new Error("Optimization timed out. Please try again.")), 180_000);
     const abort = () => finish(new Error("Optimization cancelled."));
+
+    function close() {
+      clearTimeout(savedTimer);
+      ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+      ws.close();
+    }
 
     function finish(error: Error | null, result?: OrchestrationResponse) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal.removeEventListener("abort", abort);
-      ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
-      ws.close();
+      if (error || !events.onSaved) {
+        close();
+      } else {
+        // the result is in; the socket stays open for the "saved" message, or closes quietly without it
+        ws.onerror = ws.onclose = () => close();
+        savedTimer = setTimeout(close, SAVED_WAIT_MS);
+      }
       if (error) reject(error);
       else resolve(result!);
     }
@@ -155,15 +186,29 @@ export function runOrchestration(
     signal.addEventListener("abort", abort, { once: true });
     ws.onopen = () => ws.send(JSON.stringify({ ...body, token }));
     ws.onmessage = (event) => {
+      if (settled) {
+        // after the result only "saved" matters; anything else is ignored
+        try {
+          if (JSON.parse(event.data)?.stage === "saved") {
+            close();
+            events.onSaved?.();
+          }
+        } catch {
+          close();
+        }
+        return;
+      }
       try {
         const message = JSON.parse(event.data);
         if (message?.stage === "done") {
           const result = message.result;
-          if (!result || typeof result.finalPrompt !== "string" || typeof result.wasOptimized !== "boolean"
-            || (result.attempts !== undefined && !Array.isArray(result.attempts))) {
+          if (!isResult(result)) {
             throw new Error("Invalid result");
           }
-          finish(null, result as OrchestrationResponse);
+          finish(null, result);
+        } else if (message?.stage === "draft") {
+          // a draft that can't be read is skipped: the final result still comes
+          if (isResult(message.result)) events.onDraft?.(message.result);
         } else if (message?.stage === "failed") {
           finish(new Error("Optimization failed. Please try again."));
         } else if (typeof message?.stage === "string") {

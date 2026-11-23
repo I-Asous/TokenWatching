@@ -1,6 +1,6 @@
 import { useAuth } from '@clerk/chrome-extension';
 import { useCallback, useEffect, useRef } from 'react';
-import { runOrchestration, type OrchestrationRequest } from './orchestrator';
+import { runOrchestration, type OrchestrationRequest, type OrchestrationResponse } from './orchestrator';
 import { loadApiKey } from './settings';
 
 export function useApi() {
@@ -30,7 +30,10 @@ export function useOrchestrator() {
     controllers.current.clear();
   }, [userId]);
 
-  return useCallback(async (body: OrchestrationRequest, onStage: (stage: string) => void) => {
+  // onDraft gets the free result while the AI rewrite is still running. History reloads again once the backend has
+  // saved the run (it writes the run's history after sending the result)
+  return useCallback(async (body: OrchestrationRequest, onStage: (stage: string) => void,
+    onDraft?: (draft: OrchestrationResponse) => void) => {
     const controller = new AbortController();
     controllers.current.add(controller);
     try {
@@ -45,7 +48,10 @@ export function useOrchestrator() {
         delete request.apiKey;
       }
       const apiBaseUrl = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
-      return await runOrchestration(apiBaseUrl, token, request, onStage, controller.signal);
+      return await runOrchestration(apiBaseUrl, token, request, onStage, controller.signal, {
+        ...(onDraft ? { onDraft } : {}),
+        onSaved: () => { window.dispatchEvent(new Event('prompt-history-updated')); },
+      });
     } finally {
       controllers.current.delete(controller);
     }

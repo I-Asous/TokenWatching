@@ -20,6 +20,11 @@ class OrchestrationHooks:
     # USE WHEN THE ORCHESTRATOR IS DONE AND REACHED A CONCLUSION
     def finishJob(self, result: OrchestrationResult): pass
 
+    # USE TO SHOW THE FREE RESULT WHILE THE LLM PASS IS STILL RUNNING. returns whether the person was shown it
+    # (the pipeline then holds the LLM's rewrite to saving more than it, see runPipeline's freeResultShown)
+    def showDraft(self, result: OrchestrationResult) -> bool:  # pylint: disable=unused-argument
+        return False
+
 # keeps every API request the agents make, so a run's token use and cost can be reported
 # (scripts/run_pipeline.py, the MCP server's clarify_prompt)
 class CallCollector(OrchestrationHooks):

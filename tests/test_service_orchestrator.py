@@ -226,3 +226,72 @@ def test_own_context_file_is_accepted(run, monkeypatch):
     attach(runner, "user_me/a.pdf")
     runner.execute()
     assert ran == ["prompt", "context", "run", "pipeline"]
+
+
+#With defer_saves, nothing is written while the run goes on: the saves wait for flush(), which writes them in the
+#order they happened, so every link (verdict -> draft, verdict -> Validator call, run -> final draft) is the same
+def test_deferred_saves_wait_for_flush_and_keep_their_links(run, monkeypatch):
+    runner, saved = run
+    runner.defer_saves = True
+    statuses = []
+    monkeypatch.setattr(service, "update_orchestration_status", lambda db, runId, status: statuses.append(status))
+    finishedRows = []
+    monkeypatch.setattr(service, "update_orchestration", lambda db, runId, row: finishedRows.append(row) or [{}])
+    runner.updateStage("optimizing")
+    runner.saveOptimization(optimization())
+    runner.saveLLMCall(VALIDATOR_CALL)
+    runner.saveValidation(validation(passed=False))
+    runner.saveOptimization(optimization("Write a sea poem."))
+    runner.saveValidation(validation())
+    runner.finishJob(finished())
+    assert saved == [] and finishedRows == [] and len(runner.pending) == 6
+
+    runner.flush()
+    assert [table for table, _ in saved] == ["optimized_prompt", "llm_call", "validation", "optimized_prompt",
+                                             "validation"]
+    validations = [row for table, row in saved if table == "validation"]
+    assert [(row.optimized_prompt_id, row.llm_call_id) for row in validations] == [(1, 2), (4, None)]
+    #the second draft links back to the verdict that rejected the first, and the run to the draft that passed
+    assert saved[3][1].feedback_validation_id == 3
+    [finishedRow] = finishedRows
+    assert finishedRow.final_optimized_prompt_id == 4
+    #stages are only sent to the person; the final status is written by finishJob
+    assert statuses == []
+    assert runner.pending == []
+
+#A run that fails part-way still saves what it did, and then the failure, at the stage it reached
+def test_deferred_saves_are_written_when_the_run_fails(run, monkeypatch):
+    runner, saved = run
+    runner.defer_saves = True
+    monkeypatch.setattr(service, "create_prompt", lambda db, row: [{"prompt_id": 1}])
+    monkeypatch.setattr(service, "create_orchestration", lambda db, row: [{"run_id": 7}])
+    failures = []
+    monkeypatch.setattr(service, "update_orchestration", lambda db, runId, row: failures.append(row) or [{}])
+    def pipeline(prompt, target, hook, **kwargs):
+        hook.updateStage("validating")
+        hook.saveLLMCall(VALIDATOR_CALL)
+        raise ValueError("the run failed")
+    monkeypatch.setattr(service, "runPipeline", pipeline)
+    with pytest.raises(RuntimeError):
+        runner.execute()
+    assert [table for table, _ in saved] == ["llm_call"]
+    assert [(row.status, row.error_stage) for row in failures] == [("failed", "validating")]
+
+#The free result reaches the person through on_draft, and the pipeline is told whether it did
+def test_showDraft(run):
+    runner, _ = run
+    assert runner.showDraft(finished()) is False
+    shown = []
+    runner.on_draft = shown.append
+    assert runner.showDraft(finished()) is True and len(shown) == 1
+
+#The pipeline decides whether the free result was shown (by the draft): the backend no longer claims it was
+def test_execute_leaves_freeResultShown_to_the_pipeline(run, monkeypatch):
+    runner, _ = run
+    runner.llm = True
+    monkeypatch.setattr(service, "create_prompt", lambda db, row: [{"prompt_id": 1}])
+    monkeypatch.setattr(service, "create_orchestration", lambda db, row: [{"run_id": 7}])
+    seen = {}
+    monkeypatch.setattr(service, "runPipeline", lambda *args, **kwargs: seen.update(kwargs) or finished())
+    runner.execute()
+    assert "freeResultShown" not in seen and seen["llm"] is True

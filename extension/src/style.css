@@ -244,6 +244,8 @@ input:not(:placeholder-shown) + .lableLine {
 .optimize-workspace .result-message { margin-top: 14px; border-color: #c8dfcf; background: #f4faf6; color: #213f2c; }
 .optimize-workspace .chat-turn-audit .result-message { border-color: #ead8b8; background: #fffaf0; color: #5d4827; }
 .optimize-workspace .result-prompt { font-weight: 500; }
+/* the free cleanup shown while the AI rewrite still runs: readable, but visibly not the final result yet */
+.optimize-workspace .result-prompt.draft-prompt { opacity: 0.75; }
 .optimize-workspace .message-label { color: inherit; }
 .optimize-workspace .result-message > small { display: block; margin: 12px 0; color: #66756b; font-size: 11px; line-height: 1.6; }
 .optimize-workspace .view-details-button { margin-top: 14px; }

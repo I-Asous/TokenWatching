@@ -73,6 +73,54 @@ test("optional rewrite requests the full pass and retains validation details", a
   assert.deepEqual(stages, ["auditing", "optimizing", "validating"]);
 });
 
+function startWithEvents(events) {
+  const controller = new AbortController();
+  const stages = [];
+  const promise = runOrchestration("https://example.test/api/", "session-token",
+    { prompt: result.originalPrompt, target: "chatgpt", optimizeFurther: true },
+    (stage) => stages.push(stage), controller.signal, events);
+  return { promise, stages, socket: Socket.instances.at(-1) };
+}
+
+test("the free result arrives as a draft before the final result, and isn't a stage", async () => {
+  const drafts = [];
+  const { promise, socket, stages } = startWithEvents({ onDraft: (draft) => drafts.push(draft) });
+  socket.open();
+  socket.message({ stage: "auditing" });
+  socket.message({ stage: "draft", result: { ...result, finalPrompt: "Write a story, free." } });
+  socket.message({ stage: "draft", result: { finalPrompt: 7 } });
+  socket.message({ stage: "optimizing" });
+  socket.message({ stage: "done", result });
+  assert.deepEqual(await promise, result);
+  assert.deepEqual(drafts.map((draft) => draft.finalPrompt), ["Write a story, free."]);
+  assert.deepEqual(stages, ["auditing", "optimizing"]);
+});
+
+test("with onSaved, the socket stays open after the result until the history is saved", async () => {
+  let saved = 0;
+  const { promise, socket } = startWithEvents({ onSaved: () => { saved += 1; } });
+  socket.open();
+  socket.message({ stage: "done", result });
+  assert.deepEqual(await promise, result);
+  assert.equal(socket.closed, undefined);
+  assert.equal(saved, 0);
+  socket.message({ stage: "saved" });
+  assert.equal(saved, 1);
+  assert.equal(socket.closed, true);
+  assert.equal(socket.onmessage, null);
+});
+
+test("a socket that closes after the result without saving resolves anyway and cleans up", async () => {
+  let saved = 0;
+  const { promise, socket } = startWithEvents({ onSaved: () => { saved += 1; } });
+  socket.open();
+  socket.message({ stage: "done", result });
+  socket.onclose({ code: 1006 });
+  assert.deepEqual(await promise, result);
+  assert.equal(saved, 0);
+  assert.equal(socket.closed, true);
+});
+
 test("failed stage rejects without accepting a partial result", async () => {
   const { promise, socket } = start();
   socket.message({ stage: "failed" });
