@@ -3,14 +3,14 @@ import type { ContextCreate } from "./contextTypes";
 // An answer to a clarifying question, sent back with the same prompt so the pipeline can work it in
 export type ClarifyingAnswer = { question: string; answer: string };
 
-export const MAX_PROMPT_LENGTH = 20_000;
-
 export type OrchestrationRequest = {
   prompt: string;
   target: string;
   // every answer so far, sent with the original prompt (the backend adds them to it)
   answers?: ClarifyingAnswer[];
   optimizeFurther?: boolean;
+  // USD per 1,000 input tokens set in Settings for this target, so the cost the backend saves matches PromptCost
+  inputTokenRate?: number | null;
   // the user's own Anthropic key, only sent with optimizeFurther
   apiKey?: string;
   // files already uploaded for this prompt (context.ts), sent with every run of it: each run is saved on its own
@@ -30,7 +30,6 @@ export type OptimizationAttempt = {
 };
 
 export type OrchestrationResponse = {
-  originalPrompt?: string;
   finalPrompt: string;
   wasOptimized: boolean;
   error?: string | null;
@@ -49,13 +48,10 @@ export type OrchestrationResponse = {
   }>;
   canOptimizeFurther?: boolean;
   needsClarification?: boolean;
-  // Only an explicit server confirmation means the supplied answers were used.
-  answersApplied?: boolean;
   questions?: string[];
-  // Free ambiguity findings; optional for older saved responses.
-  vagueness?: { level?: string; score?: number; questions?: string[] };
+  // how vague the prompt is, with free clarifying questions (agents/vagueness.py)
+  vagueness?: { level: string; score: number; questions: string[] };
   prompt_id?: number;
-
 };
 
 // Most questions answered for one prompt, the same as MAX_ANSWERED_QUESTIONS in agents/orchestrator.py: past it the
@@ -91,7 +87,7 @@ export function mergeAnswers(previous: ClarifyingAnswer[], added: ClarifyingAnsw
 
 export const STAGE_MESSAGES: Record<string, string> = {
   uploading: "Uploading files",
-  auditing: "Auditing your prompt",
+  auditing: "Calculating cost",
   optimizing: "Optimizing prompt",
   validating: "Checking the meaning stayed the same",
 };

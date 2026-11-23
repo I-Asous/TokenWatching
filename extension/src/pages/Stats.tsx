@@ -1,12 +1,10 @@
 import { useEffect, useState } from "react";
-import { useAuth } from "@clerk/chrome-extension";
 import { useApi } from "../api";
 import type { PromptActivity } from "../types";
-import AuditIssueChart from "../components/AuditIssueChart";
-import { useAuditIssueStats } from "../hooks/useAuditIssueStats";
+import { usePreferences } from "../hooks/usePreferences";
+import { formatUsd, inputTokenCost, inputTokenRate } from "../pricing";
 
 type StatsRange = "today" | "week" | "month";
-type SavedHistory = { userId: string; records: PromptActivity[]; loading: boolean; error: string };
 
 type ChartBucket = {
   key: string;
@@ -38,50 +36,31 @@ function thisMonth(): string {
 }
 
 export default function Stats() {
-  const { userId } = useAuth();
   const api = useApi();
-  const [history, setHistory] = useState<SavedHistory | null>(null);
+  const preferences = usePreferences();
+  const [records, setRecords] = useState<PromptActivity[]>([]);
   const [selectedMonth, setSelectedMonth] = useState(thisMonth);
   const [selectedRange, setSelectedRange] = useState<StatsRange>("week");
-  const [weekOffset, setWeekOffset] = useState(0);
-  const currentHistory = userId && history?.userId === userId ? history : null;
-  const records = currentHistory?.records ?? [];
-  const isLoading = Boolean(userId) && (!currentHistory || currentHistory.loading);
-  const loadError = currentHistory?.error ?? "";
-
-  function changeMonth(offset: number) {
-    setSelectedMonth((current) => {
-      const [year, month] = current.split("-").map(Number);
-      const next = dateKey(new Date(year!, month! - 1 + offset, 1)).slice(0, 7);
-      return next > thisMonth() ? thisMonth() : next;
-    });
-  }
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
-    if (!userId) { setHistory(null); return; }
-    const ownerId = userId;
     let active = true;
-    let version = 0;
-    async function refreshHistory() {
-      const request = ++version;
-      setHistory((current) => ({ userId: ownerId, records: current?.userId === ownerId ? current.records : [], loading: true, error: "" }));
-      try {
-        const data: PromptActivity[] = await api("/prompt-w-optimized");
-        if (active && request === version) setHistory({ userId: ownerId,
-          records: data.filter((record) => record.user_id === undefined || record.user_id === ownerId), loading: false, error: "" });
-      } catch (error: unknown) {
-        if (active && request === version) setHistory({ userId: ownerId, records: [], loading: false,
-          error: error instanceof Error ? error.message : "Could not load stats." });
-      }
-    }
-    void refreshHistory();
-    window.addEventListener("prompt-history-updated", refreshHistory);
+    api("/prompt-w-optimized")
+      .then((data: PromptActivity[]) => {
+        if (active) setRecords(data);
+      })
+      .catch((error: unknown) => {
+        if (active) setLoadError(error instanceof Error ? error.message : "Could not load stats.");
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
 
     return () => {
       active = false;
-      window.removeEventListener("prompt-history-updated", refreshHistory);
     };
-  }, [api, userId]);
+  }, [api]);
 
   const today = dateKey(new Date());
   const todayRecords = records.filter((record) => dateKey(record.org_prompt_input_time) === today);
@@ -89,15 +68,11 @@ export default function Stats() {
   const sumSaved = (items: PromptActivity[]) => items.reduce((sum, item) => sum + (item.tokens_saved ?? 0), 0);
   const weekStart = new Date();
   weekStart.setHours(0, 0, 0, 0);
-  weekStart.setDate(weekStart.getDate() - weekStart.getDay() + weekOffset * 7);
+  weekStart.setDate(weekStart.getDate() - weekStart.getDay());
   const weekStartKey = dateKey(weekStart);
   const weekEnd = new Date(weekStart);
   weekEnd.setDate(weekEnd.getDate() + 7);
   const weekEndKey = dateKey(weekEnd);
-  const weekLastDay = new Date(weekEnd);
-  weekLastDay.setDate(weekLastDay.getDate() - 1);
-  const weekDateOptions = { month: "short", day: "numeric", year: "numeric" } as const;
-  const weekLabel = `${weekStart.toLocaleDateString(undefined, weekDateOptions)} – ${weekLastDay.toLocaleDateString(undefined, weekDateOptions)}`;
   const weekRecords = records.filter((record) => {
     const key = dateKey(record.org_prompt_input_time);
     return key >= weekStartKey && key < weekEndKey;
@@ -110,10 +85,15 @@ export default function Stats() {
   const periodName = selectedRange === "today"
     ? "Today"
     : selectedRange === "week"
-      ? weekOffset === 0 ? "This Week" : `Week of ${weekStart.toLocaleDateString(undefined, weekDateOptions)}`
+      ? "This Week"
       : new Date(Number(selectedMonth.slice(0, 4)), Number(selectedMonth.slice(5, 7)) - 1, 1)
           .toLocaleString(undefined, { month: "long", year: "numeric" });
   const periodTokensSaved = sumSaved(periodRecords);
+  const pricedSavings = preferences ? periodRecords.flatMap((record) => {
+    const cost = inputTokenCost(record.tokens_saved, inputTokenRate(preferences.inputTokenPrices, record.target));
+    return cost === null ? [] : [cost];
+  }) : [];
+  const estimatedSavings = pricedSavings.reduce((sum, cost) => sum + cost, 0);
   const periodOriginalTokens = periodRecords.reduce((sum, item) => sum + (item.org_prompt_tokens ?? 0), 0);
   const periodReductionPercent = periodOriginalTokens > 0 ? (periodTokensSaved / periodOriginalTokens) * 100 : 0;
   const totalTokensSaved = sumSaved(records);
@@ -125,11 +105,6 @@ export default function Stats() {
   const promptsWithoutTokensSaved = periodRecords.length - promptsWithTokensSaved;
 
   const [year = new Date().getFullYear(), month = new Date().getMonth() + 1] = selectedMonth.split("-").map(Number);
-  const auditPeriodStart = selectedRange === "today" ? new Date(new Date().setHours(0, 0, 0, 0))
-    : selectedRange === "week" ? weekStart : new Date(year, month - 1, 1);
-  const auditPeriodEnd = selectedRange === "today" ? new Date(auditPeriodStart.getFullYear(), auditPeriodStart.getMonth(), auditPeriodStart.getDate() + 1)
-    : selectedRange === "week" ? weekEnd : new Date(year, month, 1);
-  const auditStats = useAuditIssueStats(records, auditPeriodStart.getTime(), auditPeriodEnd.getTime());
   const daysInMonth = new Date(year, month, 0).getDate();
   const isCurrentMonth = selectedMonth === thisMonth();
   const todayDate = new Date().getDate();
@@ -178,78 +153,64 @@ export default function Stats() {
   const chartSavedPercent = chartOriginalTotal > 0 ? Math.round((chartSaved / chartOriginalTotal) * 100) : 0;
   const chartMax = Math.max(1, ...chartBuckets.map((bucket) => Math.max(bucket.original, bucket.optimized)));
   const barHeight = (value: number) => (value > 0 ? Math.max(3, Math.round((value / chartMax) * PLOT_HEIGHT)) : 0);
-  const chartEyebrow = selectedRange === "week"
-    ? weekOffset === 0 ? "Saved this week" : `Saved during ${weekLabel}`
-    : `Saved in ${periodName}`;
+  const chartEyebrow = selectedRange === "week" ? "Saved this week" : `Saved in ${periodName}`;
 
   return (
     <div className="Board1 stats-page">
-      <section className="stats-overview" aria-labelledby="stats-overview-heading">
-        <h4 className="activity-section-title" id="stats-overview-heading">Prompt activity</h4>
-        <div className="stats-range-tabs" role="group" aria-label="Choose stats time period">
-          {(["today", "week", "month"] as const).map((range) => (
-            <button
-              key={range}
-              type="button"
-              aria-pressed={selectedRange === range}
-              className={selectedRange === range ? "stats-range-tab active" : "stats-range-tab"}
-              onClick={() => setSelectedRange(range)}
-            >
-              {range === "today" ? "Today" : range === "week" ? "Week" : "Month"}
-            </button>
-          ))}
-        </div>
-        {selectedRange === "week" && <nav className="stats-period-navigation" aria-label="Week navigation">
-          <button type="button" aria-label="Previous week" title="Previous week" onClick={() => setWeekOffset((offset) => offset - 1)}>‹</button>
-          <div className="stats-period-label" aria-live="polite">
-            <span>{weekLabel}</span>
-            {weekOffset === 0 ? <small>This week</small>
-              : <button type="button" onClick={() => setWeekOffset(0)}>This week</button>}
-          </div>
-          <button type="button" aria-label="Next week" title="Next week" disabled={weekOffset === 0}
-            onClick={() => setWeekOffset((offset) => Math.min(0, offset + 1))}>›</button>
-        </nav>}
-        {selectedRange === "month" && <nav className="stats-period-navigation" aria-label="Month navigation">
-          <button type="button" aria-label="Previous month" title="Previous month" onClick={() => changeMonth(-1)}>‹</button>
-          <div className="stats-period-label" aria-live="polite">
-            <span>{periodName}</span>
-            {isCurrentMonth ? <small>This month</small>
-              : <button type="button" onClick={() => setSelectedMonth(thisMonth())}>This month</button>}
-          </div>
-          <button type="button" aria-label="Next month" title="Next month" disabled={selectedMonth >= thisMonth()}
-            onClick={() => changeMonth(1)}>›</button>
-        </nav>}
-        <div className="activity-grid">
-          <section className="activity-card" aria-label={`${periodName} prompt count`}>
-            <h5>Prompts</h5>
-            <strong className="activity-total">{periodRecords.length}</strong>
-          </section>
-          <section className="activity-card" aria-label={`Token reduction ${periodName.toLowerCase()}`}>
-            <h5>Reduction</h5>
-            <strong className="activity-total">{periodReductionPercent.toFixed(1)}%</strong>
-            <span className="activity-caption">of original tokens</span>
-          </section>
-        </div>
-
-        <div className="stats-outcome-grid" aria-label="Prompt token savings counts">
-          <section className="stats-outcome-card stats-outcome-card-saved" aria-label="Prompts that saved tokens">
-            <h5>Optimized</h5>
-            <strong>{promptsWithTokensSaved}</strong>
-          </section>
-          <section className="stats-outcome-card" aria-label="Prompts that did not save tokens">
-            <h5>Original Kept</h5>
-            <strong>{promptsWithoutTokensSaved}</strong>
-          </section>
-        </div>
-
-        <section className="activity-card activity-card-overall stats-lifetime-summary" aria-label="All-time token reduction across all prompts">
+      <h4 className="activity-section-title">Prompt Activity</h4>
+      <div className="stats-range-tabs" role="group" aria-label="Choose stats time period">
+        {(["today", "week", "month"] as const).map((range) => (
+          <button
+            key={range}
+            type="button"
+            aria-pressed={selectedRange === range}
+            className={selectedRange === range ? "stats-range-tab active" : "stats-range-tab"}
+            onClick={() => setSelectedRange(range)}
+          >
+            {range === "today" ? "Today" : range === "week" ? "Week" : "Month"}
+          </button>
+        ))}
+      </div>
+      <div className="activity-grid">
+        {pricedSavings.length > 0 && <section className="activity-card activity-card-cost" aria-label="Estimated input-token cost saved">
+          <h5>Estimated Cost Saved</h5>
+          <strong className="activity-total">{formatUsd(estimatedSavings)}</strong>
+          <span className="activity-caption">{pricedSavings.length} of {periodRecords.length} prompts · current input-token rates</span>
+        </section>}
+        <section className="activity-card" aria-label={`${periodName} prompt count`}>
+          <h5>{`${periodName} Prompts`}</h5>
+          <strong className="activity-total">{periodRecords.length}</strong>
+          <span className="activity-caption">prompts</span>
+        </section>
+        <section className="activity-card activity-card-saved" aria-label={`Tokens saved ${periodName.toLowerCase()}`}>
+          <h5>Tokens Saved</h5>
+          <strong className="activity-total">{periodTokensSaved}</strong>
+          <span className="activity-caption">tokens</span>
+        </section>
+        <section className="activity-card" aria-label={`Token reduction ${periodName.toLowerCase()}`}>
+          <h5>Reduction</h5>
+          <strong className="activity-total">{periodReductionPercent.toFixed(1)}%</strong>
+          <span className="activity-caption">of original tokens</span>
+        </section>
+        <section className="activity-card activity-card-overall" aria-label="All-time token reduction across all prompts">
           <h5>All-Time Reduction</h5>
           <strong className="activity-total">{overallReductionPercent.toFixed(1)}%</strong>
           <span className="activity-caption">
-            {totalTokensSaved.toLocaleString()} / {totalOriginalTokens.toLocaleString()} tokens saved
+            {totalTokensSaved.toLocaleString()} of {totalOriginalTokens.toLocaleString()} original tokens saved
           </span>
         </section>
-      </section>
+      </div>
+
+      <div className="stats-outcome-grid" aria-label="Prompt token savings counts">
+        <section className="stats-outcome-card stats-outcome-card-saved" aria-label="Prompts that saved tokens">
+          <h5>Optimized</h5>
+          <strong>{promptsWithTokensSaved}</strong>
+        </section>
+        <section className="stats-outcome-card" aria-label="Prompts that did not save tokens">
+          <h5>Original Kept</h5>
+          <strong>{promptsWithoutTokensSaved}</strong>
+        </section>
+      </div>
 
       {isLoading && <p role="status">Loading stats…</p>}
       {loadError && <p role="alert">Could not load stats: {loadError}</p>}
@@ -266,7 +227,7 @@ export default function Stats() {
                 value={selectedMonth}
                 max={thisMonth()}
                 onChange={(event) => {
-                  if (event.target.value && event.target.value <= thisMonth()) setSelectedMonth(event.target.value);
+                  if (event.target.value) setSelectedMonth(event.target.value);
                 }}
                 aria-label="Choose stats month"
               />
@@ -334,8 +295,6 @@ export default function Stats() {
           </div>
         </section>
       )}
-      <AuditIssueChart {...auditStats} periodLabel={periodName} loading={isLoading || auditStats.loading}
-        error={[loadError ? `Could not load saved optimization history: ${loadError}` : "", auditStats.error].filter(Boolean).join(" ")} />
     </div>
   );
 }

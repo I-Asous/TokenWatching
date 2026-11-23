@@ -6,9 +6,7 @@ import Stats from './pages/Stats';
 import Settings from './pages/Settings';
 import Navbar, { type Tab } from './components/Navbar';
 import PasswordStrength from './components/PasswordStrength';
-import TabHelp from './components/TabHelp';
 import GoogleTab from './GoogleTab';
-
 import extensionLogo from '../../Logo.png';
 
 // Done with google login
@@ -55,9 +53,8 @@ function App() {
         <img className="extension-logo-icon" src={extensionLogo} alt="" />
         <h1>Token Watching</h1>
         <Show when="signed-in">
-          <div className="header-actions">
-            {tab !== 'settings' && <TabHelp key={tab} tab={tab} />}
-            <div className="user-button-top"><UserButton /></div>
+          <div className="user-button-top">
+            <UserButton />
           </div>
         </Show>
       </div>

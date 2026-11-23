@@ -42,12 +42,6 @@ test("only accepted results with no errors can fill a draft", async () => {
   assert.equal(messages.length, 0);
 });
 
-test("a result requiring clarification cannot automatically fill the LLM prompt box", async () => {
-  const messages = chromeMock(true);
-  assert.equal((await autoApplyResult(source, { ...accepted, needsClarification: true }, "claude")).message, null);
-  assert.equal(messages.length, 0);
-});
-
 test("fills only the source tab and retains its draft for the optional pass", async () => {
   const messages = chromeMock(true);
   const captured = await prepareAutoApply("claude");

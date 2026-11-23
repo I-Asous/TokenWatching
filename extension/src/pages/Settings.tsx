@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_PREFERENCES, loadPreferences, savePreferences, type UserPreferences } from "../settings";
+import type { PromptTarget } from "../promptCapture";
 import ApiKeySettings from "../components/ApiKeySettings";
 
 export default function Settings() {
@@ -13,19 +14,17 @@ export default function Settings() {
   const changeVersion = useRef(0);
 
   useEffect(() => {
-    let active = true;
-    void loadPreferences().then((value) => {
-      if (!active) return;
-      latestPreferences.current = savedPreferences.current = value;
-      setPreferences(value);
-    }).catch(() => {
-      if (active) setSaveMessage("Could not load preferences from extension storage.");
-    }).finally(() => { if (active) setIsLoaded(true); });
-    return () => { active = false; };
+    loadPreferences()
+      .then((value) => {
+        latestPreferences.current = savedPreferences.current = value;
+        setPreferences(value);
+      })
+      .catch(() => setSaveMessage("Could not load preferences from extension storage."))
+      .finally(() => setIsLoaded(true));
   }, []);
 
   function updatePreferences(changes: Partial<UserPreferences>) {
-    // Merge edits against the latest state, including queued changes.
+    // Merge edits against the latest state, including price-field blur before a switch click.
     const next = { ...latestPreferences.current, ...changes };
     latestPreferences.current = next;
     const version = ++changeVersion.current;
@@ -73,6 +72,30 @@ export default function Settings() {
         </section>
 
         <section className="settings-section">
+          <h3>Input-token pricing</h3>
+          <p>Enter the rate for the model you use on each site, in USD per 1,000 input tokens. Estimates use these rates and exclude output tokens, subscriptions, and optimization costs.</p>
+          {(["chatgpt", "claude"] as PromptTarget[]).map((target) => <div className="settings-price-field" key={target}>
+            <label htmlFor={`token-price-${target}`}>{target === "claude" ? "Claude" : "ChatGPT"} model</label>
+            <div className="settings-price-input">
+              <span aria-hidden="true">$</span>
+              <input id={`token-price-${target}`} type="number" min="0" step="any" inputMode="decimal"
+                placeholder="Not set" defaultValue={preferences.inputTokenPrices[target] ?? ""}
+                aria-label={`${target === "claude" ? "Claude" : "ChatGPT"} cost in USD per 1,000 input tokens`}
+                onBlur={(event) => {
+                  const raw = event.currentTarget.value;
+                  const value = raw === "" ? null : Number(raw);
+                  if (!event.currentTarget.validity.valid || (value !== null && (!Number.isFinite(value) || value < 0))) {
+                    setSaveMessage("Enter a valid price of zero or more.");
+                    return;
+                  }
+                  void updatePreferences({ inputTokenPrices: { ...latestPreferences.current.inputTokenPrices, [target]: value } });
+                }} />
+              <span>/ 1,000 tokens</span>
+            </div>
+          </div>)}
+        </section>
+
+        <section className="settings-section">
           <label htmlFor="validator-score">Validator acceptance score</label>
           <p>Choose the minimum score a rewrite must receive to be accepted. Higher scores are stricter.</p>
           <select
@@ -91,11 +114,9 @@ export default function Settings() {
 
         <section className="settings-section">
           <label htmlFor="rewrite-attempts">Maximum rewrite attempts</label>
-          <p id="rewrite-attempts-help">Unavailable until the backend supports this setting. The server currently controls the attempt limit.</p>
+          <p>Each attempt may call the optimizer and validator. More attempts can improve the result, but may take longer.</p>
           <select
             id="rewrite-attempts"
-            disabled
-            aria-describedby="rewrite-attempts-help"
             value={preferences.maxOptimizationAttempts}
             onChange={(event) => void updatePreferences({
               maxOptimizationAttempts: Number(event.target.value),

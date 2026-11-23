@@ -9,6 +9,7 @@ const { outputFiles } = buildSync({
 const { runOrchestration, keepsPreviousResult, clarifyingQuestions, mergeAnswers, MAX_ANSWERS } = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`
 );
+
 // Implements the shared backend's authenticated first message and stage/result events.
 class Socket {
   static instances = [];
@@ -137,45 +138,6 @@ test("Claude targets are preserved for cleanup and optional rewrites", async () 
     socket.message({ stage: "done", result });
     await promise;
   }
-});
-
-test("typed clarification answers travel separately from the original prompt", async () => {
-  for (const target of ["chatgpt", "claude"]) {
-    const original = "Summarize or translate the notes.";
-    const taskQuestion = "Do you want all of these, or only one: summarize or translate?";
-    const first = start({ prompt: original, target });
-    first.socket.open();
-    first.socket.message({ stage: "done", result: { ...result, finalPrompt: original, wasOptimized: false,
-      vagueness: { level: "vague", questions: [taskQuestion] },
-    } });
-    const questions = clarifyingQuestions(await first.promise);
-    const answers = mergeAnswers([], questions.map((question) => ({ question, answer: "Summarize the notes." })));
-    const next = start({ prompt: original, target, optimizeFurther: true, answers });
-    next.socket.open();
-    next.socket.message({ stage: "done", result: { ...result, finalPrompt: "Summarize the notes." } });
-    await next.promise;
-    assert.equal(next.socket.request.target, target);
-    assert.equal(next.socket.request.optimizeFurther, true);
-    assert.equal(next.socket.request.token, "session-token");
-    assert.equal(next.socket.request.prompt, original);
-    assert.deepEqual(next.socket.request.answers, answers);
-    assert.equal(next.socket.request.prompt.includes("choiceId"), false);
-  }
-});
-
-test("a typed interpretation reaches the pipeline without changing the original prompt", async () => {
-  const original = "Please test this code.";
-  const question = "Should I write tests, or run it and report what happens?";
-  const answer = "Write tests for this code.";
-  const answers = [{ question, answer }];
-  const next = start({ prompt: original, target: "chatgpt", optimizeFurther: true, answers });
-  next.socket.open();
-  next.socket.message({ stage: "done", result: { ...result, finalPrompt: "Write tests for this code." } });
-  await next.promise;
-  assert.equal(next.socket.request.prompt, original);
-  assert.deepEqual(next.socket.request.answers, answers);
-  // The typed answer travels separately; the question is not appended to the original prompt.
-  assert.doesNotMatch(next.socket.request.prompt, /run it and report|under 150|word count|word limit|choiceId/);
 });
 
 test("answers to clarifying questions are sent with the original prompt", async () => {

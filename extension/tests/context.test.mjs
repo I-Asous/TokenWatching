@@ -92,14 +92,14 @@ test("a signed url for a different file name throws instead of uploading to it",
   assert.equal(puts.length, 0);
 });
 
-test("addAttachments leaves out files over 10 MB and past 5 files, saying why", () => {
-  const four = Array.from({ length: 4 }, (_, i) => file(`f${i}.txt`));
-  const { files, notices } = addAttachments(four, [file("huge.zip", 10 * MB + 1), file("ok.txt"), file("extra.txt")]);
-  assert.equal(files.length, 5);
+test("addAttachments leaves out files over 10 MB and past 10 files, saying why", () => {
+  const nine = Array.from({ length: 9 }, (_, i) => file(`f${i}.txt`));
+  const { files, notices } = addAttachments(nine, [file("huge.zip", 10 * MB + 1), file("ok.txt"), file("extra.txt")]);
+  assert.equal(files.length, 10);
   assert.equal(files.at(-1).name, "ok.txt");
   assert.equal(notices.length, 2);
   assert.match(notices[0], /10 MB: huge\.zip/);
-  assert.match(notices[1], /Up to 5 files.*1 left out/);
+  assert.match(notices[1], /Up to 10 files.*1 left out/);
 });
 
 test("addAttachments keeps a file of exactly 10 MB with no notice", () => {

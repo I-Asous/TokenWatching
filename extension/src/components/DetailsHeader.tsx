@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-export default function DetailsHeader({ onBack, title }: { onBack: () => void; title: string }) {
+export default function DetailsHeader({ onBack }: { onBack: () => void }) {
   useEffect(() => {
     function closeOnEscape(event: KeyboardEvent) {
       if (event.key === "Escape") onBack();
@@ -12,7 +12,6 @@ export default function DetailsHeader({ onBack, title }: { onBack: () => void; t
   return (
     <header className="details-toolbar">
       <button type="button" className="details-back-button" onClick={onBack}>Back</button>
-      <h2 className="details-title">{title}</h2>
     </header>
   );
 }
