@@ -21,8 +21,8 @@ Needs sentence-transformers (requirements-embed.txt), imported only when a model
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 
-from agents.local_rewrite import deleteFiller
-from agents.locks import splitSentences
+from agents.rewrite.local import deleteFiller
+from agents.analysis.locks import splitSentences
 
 #DeBERTa-v3-large trained on MNLI, FEVER, ANLI, LingNLI and WANLI: among the most accurate open NLI models.
 #"cross-encoder/nli-deberta-v3-base" is ~2.5x smaller and faster, and a little less accurate

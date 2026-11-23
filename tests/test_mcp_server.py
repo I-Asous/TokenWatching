@@ -8,10 +8,10 @@ import anyio
 import pytest
 from mcp import Client
 
-from agents import tokens
-from agents.auditor import AuditResult
-from agents.llm_calls import LLMCall
-from agents.orchestrator import OrchestrationResult
+from agents.llm import tokens
+from agents.audit.auditor import AuditResult
+from agents.llm.calls import LLMCall
+from agents.pipeline.orchestrator import OrchestrationResult
 from mcp_server import server
 
 PADDED = "Hi there! Could you please kindly write me a short poem about cats? Thank you so much!"
@@ -82,7 +82,7 @@ def test_audit_prompt_finds_filler():
 
 def test_clean_prompt_cuts_filler_for_free(monkeypatch):
     #The free path must not reach an agent
-    monkeypatch.setattr("agents.orchestrator.optimizePrompt", lambda *a, **k: pytest.fail("Optimizer called"))
+    monkeypatch.setattr("agents.pipeline.orchestrator.optimizePrompt", lambda *a, **k: pytest.fail("Optimizer called"))
     result = callTool("clean_prompt", {"prompt": PADDED})
     cleanup = result.structured_content
     assert cleanup["changed"] is True

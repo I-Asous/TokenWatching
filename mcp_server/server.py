@@ -30,15 +30,15 @@ from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from mcp.types import ToolAnnotations  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
-from agents.auditor import AuditResult, auditPrompt, estimateCost  # noqa: E402
-from agents.hooks.orchestrator import CallCollector  # noqa: E402
-from agents.optimizer import Answer  # noqa: E402
-from agents.orchestrator import OrchestrationResult, runPipeline  # noqa: E402
-from agents.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
-from agents.tokens import DEFAULT_TARGET, countTokensWithSource  # noqa: E402
-from agents import otel_tracing  # noqa: E402
-from agents.tracing import traceContext  # noqa: E402
-from agents.vagueness import VaguenessReport, findVagueness  # noqa: E402
+from agents.audit.auditor import AuditResult, auditPrompt, estimateCost  # noqa: E402
+from agents.pipeline.hooks import CallCollector  # noqa: E402
+from agents.rewrite.optimizer import Answer  # noqa: E402
+from agents.pipeline.orchestrator import OrchestrationResult, runPipeline  # noqa: E402
+from agents.analysis.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
+from agents.llm.tokens import DEFAULT_TARGET, countTokensWithSource  # noqa: E402
+from agents.observability import otel as otel_tracing  # noqa: E402
+from agents.observability.tracing import traceContext  # noqa: E402
+from agents.analysis.vagueness import VaguenessReport, findVagueness  # noqa: E402
 
 #stdout carries the protocol over stdio, so nothing else may write to it
 logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 #Longer than any prompt typed into a chat box, short enough that a stray paste can't start a huge paid run
 MAX_PROMPT_CHARS = 50_000
-#The tags runs from here get in LangSmith or the local trace store (agents/tracing.py)
+#The tags runs from here get in LangSmith or the local trace store (agents/observability/tracing.py)
 TRACE_TAGS = ["mcp"]
 
 INSTRUCTIONS = """\

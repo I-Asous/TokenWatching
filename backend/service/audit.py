@@ -1,6 +1,6 @@
 from supabase import Client
 
-from agents.auditor import AuditResult
+from agents.audit.auditor import AuditResult
 from repository.audit import create_audit
 from repository.audit_issue import create_audit_issues
 from schema.audit_issue import AuditIssueInsert

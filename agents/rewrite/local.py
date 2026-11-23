@@ -1,13 +1,13 @@
 import re
 from dataclasses import dataclass
-from agents.auditor import (MAX_SPANS_SHOWN, CODE_BLOCK_RE, HOPE_PATTERN, maskProtected, findWordyPhraseMatches,
+from agents.audit.auditor import (MAX_SPANS_SHOWN, CODE_BLOCK_RE, HOPE_PATTERN, maskProtected, findWordyPhraseMatches,
                             shortFormOf, runRuleCheck)
-from agents.edits import cutsQuestionOpening
-from agents.optimizer import OptimizationResult, findRewriteProblems
-from agents.tokens import countTokens, DEFAULT_TARGET
-from agents.vagueness import findMaterialStart
-from agents.tracing import traceable
-from agents.sentences import WORD_RE, sentenceRanges, strippedRange, repairSentence
+from agents.rewrite.edits import cutsQuestionOpening
+from agents.rewrite.optimizer import OptimizationResult, findRewriteProblems
+from agents.llm.tokens import countTokens, DEFAULT_TARGET
+from agents.analysis.vagueness import findMaterialStart
+from agents.observability.tracing import traceable
+from agents.text.sentences import WORD_RE, sentenceRanges, strippedRange, repairSentence
 
 #Only the edges of a prompt or sentence are deleted, never a word inside one: "How do I say thank you in Japanese?",
 #"the just war theory" and "a band like Thank You Scientist" all use these words as what they're asking about.

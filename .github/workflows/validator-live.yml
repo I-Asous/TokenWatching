@@ -10,7 +10,7 @@ on:
   push:
     branches: [main]
     paths:
-      - agents/validator.py
+      - agents/validate/validator.py
       - tests/test_validator_live.py
 
 concurrency:

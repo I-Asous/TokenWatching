@@ -1,8 +1,8 @@
 """
-Offline unit tests for prompt type detection (agents/prompt_types.py). No API calls
+Offline unit tests for prompt type detection (agents/analysis/prompt_types.py). No API calls
 """
 import pytest
-from agents.prompt_types import (PROFILES, SIGNALS, DEFAULT_TYPE, CHECK_READABILITY, CHECK_TOKEN_RATIO,
+from agents.analysis.prompt_types import (PROFILES, SIGNALS, DEFAULT_TYPE, CHECK_READABILITY, CHECK_TOKEN_RATIO,
                                  detectPromptTypes, detectSignals, combineProfiles)
 
 #One clear example per type

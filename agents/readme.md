@@ -25,7 +25,7 @@ The spaCy checks need the English model: `pip install -r requirements.txt` then 
 ### Design decisions
 
 - **Tiered analysis (rule-based first, LLM only when needed):** since Agent 1's whole job is flagging wasted tokens, it shouldn't itself waste tokens doing so itself. Cheaper, deterministic checks run first (token-to-word ratio, removable politeness/filler tokens, excessive blank lines). The LLM review only fires if the prompt has at least `LLM_REVIEW_MIN_TOKENS` (150) tokens and none of the rule-based checks caught anything ie there might be subtler issues.
-- **Plain functions, not a class:** originally tried wrapping everything in a `@dataclass class Auditor` with methods... reverted this. None of the functions need shared state (so no `self.something` is used across calls), thus plain top-level functions are simpler and match how the orchestrator will call this file later (`from agents.auditor import auditPrompt`).
+- **Plain functions, not a class:** originally tried wrapping everything in a `@dataclass class Auditor` with methods... reverted this. None of the functions need shared state (so no `self.something` is used across calls), thus plain top-level functions are simpler and match how the orchestrator will call this file later (`from agents.audit.auditor import auditPrompt`).
 - **`AuditResult` is a separate dataclass, data only:** keeps the "what data comes back" separate from "how it's calculated". Overall its just cleaner to reason about and test.
 - **Token counting is shared, not owned by Agent 1:** `countTokens()` used to live here. It moved to `tokens.py` so Agents 1 and 2 count the same way for the same target, and the result is cached between them.
 - **`estimateCost()` returns the unrounded value:** rounding happens where the number is displayed (e.g. `formatComparisonTable()` formats with 3 decimals). Rounding inside the function made every normal prompt cost `0.0`.
@@ -81,7 +81,7 @@ The spaCy checks need the English model: `pip install -r requirements.txt` then 
 
 ### Tests (`tests/test_auditor.py`)
 
-Offline unit tests. They need no API key and never call Claude. Run from the repo root with `pytest` (`pytest.ini` puts the repo root on the path, so tests import the agents as `from agents import auditor`).
+Offline unit tests. They need no API key and never call Claude. Run from the repo root with `pytest` (`pytest.ini` puts the repo root on the path, so tests import the agents as `from agents.audit import auditor`).
 
 | Test                                                     | Checks                                                                        |
 | -------------------------------------------------------- | ----------------------------------------------------------------------------- |
@@ -105,7 +105,7 @@ Replaced the old pylint-only workflow (which was failing on every PR at a 5.61/1
 - **CI (`.github/workflows/ci.yml`)** runs on every PR and push to `main`: pylint + `pytest` on Python 3.12/3.13/3.14, plus separate jobs for the dashboard (lint + build) and the extension (manifest check + zip packaging)
 - **Pylint gate:** `pylintrc.toml` sets `fail-under = 4.0` (lowered from 8.0; the current score is about 6.2), so CI passes today but fails if code quality drops. Raise this as the existing warnings in `auditor.py` are cleaned up (missing docstrings, trailing whitespace, and the `"""..."""` comment blocks above functions, which pylint flags as `pointless-string-statement`. Moving them *inside* the function as docstrings fixes both)
 - **Dev dependencies:** `pip install -r requirements-dev.txt` installs the runtime deps plus `pylint` and `pytest`
-- **Validator (Agent 3):** `tests/test_validator.py` runs offline in CI with a fake client (same pattern as the optimizer tests). `tests/test_validator_live.py` calls the real API to check the validator still passes a filler-only rewrite and fails one that drops a constraint. These tests are marked `live`, are skipped by default (`pytest.ini` sets `-m "not live"`), and run in `.github/workflows/validator-live.yml` on manual dispatch or when `agents/validator.py` changes on `main`. That workflow needs the `ANTHROPIC_API_KEY` repo secret. To run them locally: `pytest -m live`
+- **Validator (Agent 3):** `tests/test_validator.py` runs offline in CI with a fake client (same pattern as the optimizer tests). `tests/test_validator_live.py` calls the real API to check the validator still passes a filler-only rewrite and fails one that drops a constraint. These tests are marked `live`, are skipped by default (`pytest.ini` sets `-m "not live"`), and run in `.github/workflows/validator-live.yml` on manual dispatch or when `agents/validate/validator.py` changes on `main`. That workflow needs the `ANTHROPIC_API_KEY` repo secret. To run them locally: `pytest -m live`
 - **Releases:** bump `version` in `manifest.json`, then push a matching tag (`git tag v1.1 && git push origin v1.1`), and a GitHub Release with the extension zip is created automatically
 
 ## Agent 2 — Optimizer (`optimizer.py`)
@@ -193,8 +193,8 @@ If the LLM marks the prompt as already concise, refuses, is cut off, or gets no 
 ### Example
 
 ```python
-from agents.auditor import auditPrompt
-from agents.optimizer import optimizePrompt, formatComparisonTable
+from agents.audit.auditor import auditPrompt
+from agents.rewrite.optimizer import optimizePrompt, formatComparisonTable
 
 prompt = ("Please, could you kindly help me write a short story? I would really "
           "appreciate it if you could make it about a dragon. Thank you so much!")
@@ -314,8 +314,8 @@ Takes the original prompt and Agent 2's rewrite, asks Claude whether the rewrite
 ### Example
 
 ```python
-from agents.optimizer import optimizePrompt
-from agents.validator import validatePrompt
+from agents.rewrite.optimizer import optimizePrompt
+from agents.validate.validator import validatePrompt
 
 prompt = "Please, could you kindly help me write a short story about a dragon? Thank you so much!"
 optimized = optimizePrompt(prompt).optimizedPrompt     # Agent 2
@@ -473,17 +473,17 @@ The steps:
 From the repo root, with `ANTHROPIC_API_KEY` exported in the shell:
 
 ```
-python -m agents.orchestrator
+python -m agents.pipeline.orchestrator
 ```
 
-`python agents/orchestrator.py` does not work (see the first row of the bugs table).
+`python agents/pipeline/orchestrator.py` does not work (see the first row of the bugs table).
 
 The run prints the original and final prompt, the audit severity and issues, then a JSON summary: one entry per attempt (score, passed, reason) plus `changes`, `tokensSaved` and `percentSaved` when a rewrite was accepted.
 
 ### Example
 
 ```python
-from agents.orchestrator import runPipeline
+from agents.pipeline.orchestrator import runPipeline
 
 result = runPipeline("Please, could you kindly help me write a short story? I would really "
                      "appreciate it if you could make it about a dragon. Thank you so much!")
@@ -510,7 +510,7 @@ Pass `target="claude"` to count with Claude's tokenizer.
 
 | Bug                                                                                                                                                 | Cause                                                                                                                                                                                                                                                                      | Fix                                                                                                                                                                                                                                                                                          |
 | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ModuleNotFoundError: No module named 'auditor'` when running `pytest`, so `tests/test_optimizer.py` could not be collected and CI would fail | `orchestrator.py` and `optimizer.py` imported the other agents as `from auditor import ...`. That only works when a file inside `agents/` is run directly. `pytest` runs from the repo root, where the modules are `agents.auditor`, `agents.optimizer`, ... | Changed the imports to `from agents.auditor import ...` in both files (the form `optimizer.py` used before). The orchestrator is now run with `python -m agents.orchestrator` from the repo root                                                                                       |
+| `ModuleNotFoundError: No module named 'auditor'` when running `pytest`, so `tests/test_optimizer.py` could not be collected and CI would fail | `orchestrator.py` and `optimizer.py` imported the other agents as `from auditor import ...`. That only works when a file inside `agents/` is run directly. `pytest` runs from the repo root, where the modules are `agents.audit.auditor`, `agents.rewrite.optimizer`, ... | Changed the imports to `from agents.audit.auditor import ...` in both files (the form `optimizer.py` used before). The orchestrator is now run with `python -m agents.pipeline.orchestrator` from the repo root                                                                                       |
 | `wasOptimized = True` with 0 tokens saved                                                                                                         | If Agent 2 returned the prompt unchanged, Agent 3 passed it automatically (identical prompts) and it was reported as an optimization. If Agent 2 returned a longer rewrite that Agent 3 passed, the longer prompt became `finalPrompt`                                   | The loop stops when `optimizationResult.tokensSaved == 0`, before calling Agent 3, and the original is returned with `wasOptimized = False`                                                                                                                                              |
 | Every attempt would fail validation and the pipeline would always return the original after 3 attempts (6 LLM calls for nothing)                    | Agent 3's reply was cut off before the `SCORE:` line (`max_tokens=300` with the new ReAcT steps), so each rewrite parsed as a fail                                                                                                                                     | Raised `max_tokens` to 1024 in `validator.py` (see the Agent 3 table). Not confirmed with a live run yet                                                                                                                                                                                 |
 | Testing the pipeline without an API key                                                                                                             | `runPipeline()` makes up to 7 Claude calls through the three agents                                                                                                                                                                                                      | Tests replace `auditPrompt`, `optimizePrompt` and `validatePrompt` on the `orchestrator` module with fakes (`monkeypatch`). The fakes return set results and record their arguments, so the tests check the order of calls, what is passed between agents, and when the loop stops |
@@ -897,7 +897,7 @@ Missing slots depend on the task (`intent.py`): fix needs the input and what goe
 
 ---
 
-## Agent 4: the Overseer (`scripts/oversee.py`, `agents/lessons.py`)
+## Agent 4: the Overseer (`scripts/oversee.py`, `agents/validate/lessons.py`)
 
 Added 11/17/2026. A goal-based loop that teaches the Validator from its mistakes, a little like RLHF but with no training: the reward is the label on each calibration pair, and what changes is a lesson memory the Validator reads, never its prompt or thresholds.
 

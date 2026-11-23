@@ -1,10 +1,10 @@
 """
-Offline unit tests for intent detection (agents/intent.py). No API calls.
+Offline unit tests for intent detection (agents/analysis/intent.py). No API calls.
 Skipped if the spaCy model en_core_web_sm isn't installed.
 """
 import pytest
-from agents.auditor import loadNlp
-from agents.intent import QUESTION, UNCLEAR, VERB_CLASS, ACTION_CLASSES, detectIntent, describeIntent, findIntentChanges
+from agents.audit.auditor import loadNlp
+from agents.analysis.intent import QUESTION, UNCLEAR, VERB_CLASS, ACTION_CLASSES, detectIntent, describeIntent, findIntentChanges
 
 pytestmark = pytest.mark.skipif(loadNlp() is None, reason="spaCy model en_core_web_sm is not installed")
 

@@ -6,9 +6,9 @@ import json
 from types import SimpleNamespace
 import pytest
 from scripts import eval_baseline
-from agents.auditor import AuditResult
-from agents.orchestrator import OrchestrationResult, fillerOnlyValidation
-from agents.validator import ValidationResult
+from agents.audit.auditor import AuditResult
+from agents.pipeline.orchestrator import OrchestrationResult, fillerOnlyValidation
+from agents.validate.validator import ValidationResult
 
 
 def makeResult(**overrides) -> OrchestrationResult:

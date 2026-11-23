@@ -58,7 +58,7 @@ export type OrchestrationResponse = {
 
 };
 
-// Most questions answered for one prompt, the same as MAX_ANSWERED_QUESTIONS in agents/orchestrator.py: past it the
+// Most questions answered for one prompt, the same as MAX_ANSWERED_QUESTIONS in agents/pipeline/orchestrator.py: past it the
 // person isn't asked again, so they can't be kept in a loop
 export const MAX_ANSWERS = 4;
 // Most answers one request may carry (OrchestrationRequest.answers in backend/schema/orchestration.py)

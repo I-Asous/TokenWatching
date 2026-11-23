@@ -82,16 +82,16 @@ The Optimizer and the Validator use Claude Haiku 5.5. The Auditor no longer make
 
 ### Prompt Types
 
-Every prompt is sorted into one or more types (`agents/prompt_types.py`): injection, security, code, workflow, research, creative or conversational. The strictest type sets the Validator's pass score, the rules the Optimizer and Validator are given ("Code prompt: never change code, identifiers, types, error handling or conditions..."), and which Auditor checks are skipped because they misfire on that kind of prompt (token ratio and readability on code). A prompt-injection attempt is left as written.
+Every prompt is sorted into one or more types (`agents/analysis/prompt_types.py`): injection, security, code, workflow, research, creative or conversational. The strictest type sets the Validator's pass score, the rules the Optimizer and Validator are given ("Code prompt: never change code, identifiers, types, error handling or conditions..."), and which Auditor checks are skipped because they misfire on that kind of prompt (token ratio and readability on code). A prompt-injection attempt is left as written.
 
 ### The Local Checks
 
 Free, local checks that every Optimizer submission goes through before it can reach the Validator. Most problems refuse the submission without a Validator call, and the exact reasons (e.g. `number dropped or changed: "150"`) go back to the Optimizer. Four kinds that often fire on rewrites that lost nothing (a dropped rule, a changed task, what the task acts on, a dropped question) don't refuse: the rewrite goes to the Validator with them as warnings, even if it only deleted filler, and the Validator decides. Without a Validator they refuse too.
 
-- **Locks** (`agents/locks.py`): code blocks, inline code, URLs, quoted text, pasted material, numbers, rules (sentences with *must*, *never*, *always*, *do not*...) and numbered steps. A rule may be shortened (the explanation after "to prevent" or "because" can go), but negative rules must stay negative.
-- **Tasks** (`agents/intent.py`): each thing the prompt asks for, and what it acts on.
-- **Options** (`agents/vagueness.py`): "Maybe add tests" must stay optional; cutting "maybe" as filler would make it a requirement.
-- **Style** (`agents/style.py`): the tone, wording, length, format and audience asked for.
+- **Locks** (`agents/analysis/locks.py`): code blocks, inline code, URLs, quoted text, pasted material, numbers, rules (sentences with *must*, *never*, *always*, *do not*...) and numbered steps. A rule may be shortened (the explanation after "to prevent" or "because" can go), but negative rules must stay negative.
+- **Tasks** (`agents/analysis/intent.py`): each thing the prompt asks for, and what it acts on.
+- **Options** (`agents/analysis/vagueness.py`): "Maybe add tests" must stay optional; cutting "maybe" as filler would make it a requirement.
+- **Style** (`agents/analysis/style.py`): the tone, wording, length, format and audience asked for.
 
 Pasted material is what the prompt asks to be worked on: the text after "Pull the action items out of this transcript:", or after a first paragraph like "Rewrite this FAQ so each answer is under 40 words." and a blank line. It has to stay word for word, filler included, since editing it does the task instead of leaving it to the model ("Make this sentence more concise: ..." with the sentence already shortened). Only material the prompt points at ("this", "these", "the following", "below") counts, so an instruction list after "Rules:" stays editable, and a last line that only thanks the model may still go.
 
@@ -101,11 +101,11 @@ The local checks only parse English, so a prompt in another language gets the fr
 
 ### The Local Rewrite
 
-The extension's default response (`agents/local_rewrite.py`). It deletes the greeting, the request wrapper and the closing thanks, word-for-word repeated sentences, extra blank lines and repeated punctuation, and shortens wordy phrases ("in order to" → "to"). "Please, could you kindly write a story? Thanks!" becomes "Write a story." Only the edges of a prompt or sentence are cut, and a wrapper only goes before a verb that clearly asks for something, so "Can you freeze cooked rice?" and "How do I say thank you in Japanese?" stay as they are. The result must pass the local checks above. The AI pass runs only when the person clicks "Make it clearer", and the free result is what comes back if no AI rewrite passes.
+The extension's default response (`agents/rewrite/local.py`). It deletes the greeting, the request wrapper and the closing thanks, word-for-word repeated sentences, extra blank lines and repeated punctuation, and shortens wordy phrases ("in order to" → "to"). "Please, could you kindly write a story? Thanks!" becomes "Write a story." Only the edges of a prompt or sentence are cut, and a wrapper only goes before a verb that clearly asks for something, so "Can you freeze cooked rice?" and "How do I say thank you in Japanese?" stay as they are. The result must pass the local checks above. The AI pass runs only when the person clicks "Make it clearer", and the free result is what comes back if no AI rewrite passes.
 
 ### Vague Prompts
 
-`agents/vagueness.py` rates how vague a prompt is ("fix this" with nothing attached, "make it better") and suggests clarifying questions. The Optimizer never fills a gap with a guess: it keeps the prompt as vague as it was, or calls `ask_user`. The API takes the answers back (`answers` on the request) and works them into the rewrite. The extension shows the questions under a vague result with a field for each (`ClarifyingQuestions.tsx`). Answering sends the original prompt again with every answer so far: with an Anthropic API key the AI rewrite works them in, and without one the free pass adds them to the end of the prompt ("Make it clearer" can still work them in later). When the AI rewrite asks its own questions (`needsClarification`), they get the same fields.
+`agents/analysis/vagueness.py` rates how vague a prompt is ("fix this" with nothing attached, "make it better") and suggests clarifying questions. The Optimizer never fills a gap with a guess: it keeps the prompt as vague as it was, or calls `ask_user`. The API takes the answers back (`answers` on the request) and works them into the rewrite. The extension shows the questions under a vague result with a field for each (`ClarifyingQuestions.tsx`). Answering sends the original prompt again with every answer so far: with an Anthropic API key the AI rewrite works them in, and without one the free pass adds them to the end of the prompt ("Make it clearer" can still work them in later). When the AI rewrite asks its own questions (`needsClarification`), they get the same fields.
 
 ### Token Counting and Cost
 
@@ -113,12 +113,12 @@ The extension's default response (`agents/local_rewrite.py`). It deletes the gre
 - **Claude:** counted with Anthropic's free `count_tokens` endpoint, falling back to a local estimate (the `o200k_base` count times 1.48, measured with `scripts/calibrate_claude_tokens.py`) if that call fails.
 - **Decisions use the local count for both targets.** Every threshold (the rule checks, severity, which prompts reach the Optimizer) was tuned on `o200k_base`, so a Claude prompt is judged exactly like the same ChatGPT prompt. The target's own count is what the person is shown.
 - **What a prompt costs** is shown in the popup at the input price the person sets in Settings.
-- **What the pipeline costs** is recorded per Claude call, priced from `config/prices.yaml` (`agents/llm_calls.py`).
+- **What the pipeline costs** is recorded per Claude call, priced from `config/prices.yaml` (`agents/llm/calls.py`).
 - **The audit's saved cost** (`estimatedCost`) is at the person's own rate, which the extension sends with each request (`inputTokenRate`), so it matches what the popup shows. Without one it's priced at `prices.yaml`'s `saved_token_model`, the same price the eval values saved tokens at.
 
 ### The Orchestrator
 
-`agents/orchestrator.py` (`runPipeline`) detects the prompt types, runs the Auditor, the vagueness report and the local rewrite, and decides whether the Optimizer runs at all. It doesn't for an injection attempt, a prompt that isn't English, one under 15 tokens, or one the rule checks pass as clean that's under 100 tokens. It hands the Optimizer a Validator to use inside its tool loop, and falls back to the free result if an API call fails or no rewrite passes. A rewrite the Validator rejected is never returned.
+`agents/pipeline/orchestrator.py` (`runPipeline`) detects the prompt types, runs the Auditor, the vagueness report and the local rewrite, and decides whether the Optimizer runs at all. It doesn't for an injection attempt, a prompt that isn't English, one under 15 tokens, or one the rule checks pass as clean that's under 100 tokens. It hands the Optimizer a Validator to use inside its tool loop, and falls back to the free result if an API call fails or no rewrite passes. A rewrite the Validator rejected is never returned.
 
 ---
 
@@ -240,7 +240,7 @@ Without the spaCy model or `cmudict`, those checks are skipped with a warning an
 
 If `LANGSMITH_TRACING=true` is set in your environment, the tests send traces to LangSmith too. Unset it for test runs.
 
-To run an agent file on its own, run it as a module from the repo root (e.g. `python -m agents.locks`). Running the file directly (`python agents/locks.py`) fails with `No module named 'agents'`. To try the whole pipeline on your own prompt (real Claude calls): `python scripts/run_pipeline.py "your prompt" [--target claude]`, or `--file prompt.txt`.
+To run an agent file on its own, run it as a module from the repo root (e.g. `python -m agents.analysis.locks`). Running the file directly (`python agents/analysis/locks.py`) fails with `No module named 'agents'`. To try the whole pipeline on your own prompt (real Claude calls): `python scripts/run_pipeline.py "your prompt" [--target claude]`, or `--file prompt.txt`.
 
 ### Backend
 

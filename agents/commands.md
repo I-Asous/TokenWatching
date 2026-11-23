@@ -36,12 +36,12 @@ Each agent can also be run on its own built-in samples, for a quick look at one 
 
 | Command | Purpose | Calls Claude |
 |---|---|---|
-| `python3 -m agents.auditor` | Audits a few sample prompts: token counts, issues, severity | No (exact Claude counts use the free count_tokens API when the target is `claude`) |
-| `python3 -m agents.local_rewrite` | Shows the free local rewrite (politeness, filler, repeats, wordy phrases) on samples | No |
-| `python3 -m agents.prompt_types` | Shows the detected prompt types and the signals behind them | No |
-| `python3 -m agents.optimizer` | Runs the Optimizer alone on 10 edge cases and prints PASS/FAIL for each | Yes |
-| `python3 -m agents.validator` | Runs the Validator on one sample pair | Yes |
-| `python3 -m agents.orchestrator` | Runs the full pipeline on one sample prompt | Yes |
+| `python3 -m agents.audit.auditor` | Audits a few sample prompts: token counts, issues, severity | No (exact Claude counts use the free count_tokens API when the target is `claude`) |
+| `python3 -m agents.rewrite.local` | Shows the free local rewrite (politeness, filler, repeats, wordy phrases) on samples | No |
+| `python3 -m agents.analysis.prompt_types` | Shows the detected prompt types and the signals behind them | No |
+| `python3 -m agents.rewrite.optimizer` | Runs the Optimizer alone on 10 edge cases and prints PASS/FAIL for each | Yes |
+| `python3 -m agents.validate.validator` | Runs the Validator on one sample pair | Yes |
+| `python3 -m agents.pipeline.orchestrator` | Runs the full pipeline on one sample prompt | Yes |
 
 ---
 
@@ -164,11 +164,11 @@ can run in production.
 | `LOCAL_TRACING=true` | Turns on local tracing (section 6) |
 | `LOCAL_TRACES_DB=path` | Where local traces go (default `evals/traces.sqlite`) |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | LangSmith tracing. Set `LANGSMITH_TRACING=false` on a command to override `.env` |
-| `OTEL_TRACING=true` | Turns on OpenTelemetry tracing (section 6, `agents/otel_tracing.py`). Wins over LangSmith; local tracing wins over it |
+| `OTEL_TRACING=true` | Turns on OpenTelemetry tracing (section 6, `agents/observability/otel.py`). Wins over LangSmith; local tracing wins over it |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | Where spans go over OTLP/HTTP and with what auth header (standard OpenTelemetry variables). Default `http://localhost:4318` |
 | `OTEL_TRACES_EXPORTER` | `otlp` (default), `console` (stderr) or `none`; comma-separate for several |
 | `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | The service name (default `token-watching`) and extra resource attributes, e.g. `deployment.environment.name=prod` |
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` | Records prompts, replies and function arguments on spans. Off by default; leave it off in production |
-| `REDACT_PRIVATE_DATA=false` | Turns off private data redaction (`agents/redaction.py`). On by default: secrets and personal data are masked before every Claude call and restored after |
+| `REDACT_PRIVATE_DATA=false` | Turns off private data redaction (`agents/llm/redaction.py`). On by default: secrets and personal data are masked before every Claude call and restored after |
 | `REDACT_ENTITIES` | Comma-separated Presidio entities to mask, replacing the default `EMAIL_ADDRESS,PHONE_NUMBER,CREDIT_CARD,IBAN_CODE,IP_ADDRESS,US_SSN`. Add `PERSON` for names (noisy with the small spaCy model). Secrets are always masked |
 | `TYPESAFE_API_KEY` | Only for the Jev judge in calibration |

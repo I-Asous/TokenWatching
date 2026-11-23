@@ -11,9 +11,9 @@ from dataclasses import dataclass, field
 from typing import Literal
 from pydantic import BaseModel
 from spacy.lang.en.stop_words import STOP_WORDS
-from agents.auditor import CODE_BLOCK_RE, maskProtected
-from agents.locks import shorten, stripSuffix
-from agents.sentences import WORD_RE, QUESTION_STARTS, sentenceRanges, repairSentence
+from agents.audit.auditor import CODE_BLOCK_RE, maskProtected
+from agents.analysis.locks import shorten, stripSuffix
+from agents.text.sentences import WORD_RE, QUESTION_STARTS, sentenceRanges, repairSentence
 
 #A sentence piece ending in one of these didn't end a sentence ("St. Mary's Hospital", "e.g. a list"), so the next
 #piece is joined to it. Joining too much only makes a sentence longer to edit; splitting a sentence in two puts its

@@ -1,5 +1,5 @@
 """
-Offline tests for private data redaction (agents/redaction.py) and where it's applied: Claude requests
+Offline tests for private data redaction (agents/llm/redaction.py) and where it's applied: Claude requests
 (llm_calls.createMessage), Claude token counts (tokens.py), the lock check (locks.py) and runPipeline
 """
 import json
@@ -7,9 +7,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents import locks, optimizer, redaction, tokens, validator
-from agents.llm_calls import createMessage
-from agents.orchestrator import runPipeline
+from agents.analysis import locks
+
+from agents.rewrite import optimizer
+
+from agents.llm import redaction
+
+from agents.llm import tokens
+
+from agents.validate import validator
+from agents.llm.calls import createMessage
+from agents.pipeline.orchestrator import runPipeline
 
 EMAIL = "ana.lopez@acme.io"
 KEY = "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz012345"

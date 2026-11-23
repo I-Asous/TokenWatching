@@ -2,10 +2,10 @@
 Optional tracing (agents/readme.md, "Tracing"): a local SQLite trace store, OpenTelemetry, or LangSmith.
 
 Every traced call site uses the helpers here, which send spans to one backend, picked on each call (activeBackend):
-- local (agents/local_tracing.py) when LOCAL_TRACING=true. Spans go to a SQLite file on this machine (LOCAL_TRACES_DB,
+- local (agents/observability/local.py) when LOCAL_TRACING=true. Spans go to a SQLite file on this machine (LOCAL_TRACES_DB,
   default evals/traces.sqlite), browsed with scripts/traces.py. Stdlib only, no quota. It wins over LangSmith when
   both are on, since turning it on is an explicit choice and .env may turn LangSmith on for every run.
-- OpenTelemetry (agents/otel_tracing.py) when OTEL_TRACING=true: spans by the GenAI semantic conventions, sent over
+- OpenTelemetry (agents/observability/otel.py) when OTEL_TRACING=true: spans by the GenAI semantic conventions, sent over
   OTLP to any OpenTelemetry backend (OTEL_EXPORTER_OTLP_ENDPOINT, ...). It wins over LangSmith for the same reason.
 - LangSmith when the langsmith package is installed and LANGSMITH_TRACING=true (plus LANGSMITH_API_KEY, and
   LANGSMITH_PROJECT to pick the project). langsmith is a dev dependency only (requirements-dev.txt), so the
@@ -22,7 +22,9 @@ import os
 from collections.abc import Callable
 from types import SimpleNamespace
 
-from agents import local_tracing, otel_tracing
+from agents.observability import local as local_tracing
+
+from agents.observability import otel as otel_tracing
 
 try:
     from langsmith import traceable as langsmithTraceable, tracing_context

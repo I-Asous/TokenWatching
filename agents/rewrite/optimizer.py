@@ -6,22 +6,22 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from anthropic import Anthropic
 from pydantic import ValidationError
-from agents.auditor import estimateCost, AuditFinding, FINDING_REPEATED_REQUIREMENTS
-from agents.edits import (Edit, EditSubmission, EDIT_SUBMISSION_SCHEMA, applyEdits, deletionsAreCovered,
+from agents.audit.auditor import estimateCost, AuditFinding, FINDING_REPEATED_REQUIREMENTS
+from agents.rewrite.edits import (Edit, EditSubmission, EDIT_SUBMISSION_SCHEMA, applyEdits, deletionsAreCovered,
                           numberSentences)
-from agents.tokens import countTokens, localTokenCount, localSaving, DEFAULT_TARGET
-from agents.locks import findBrokenLocks, shorten
-from agents.intent import findIntentChanges
-from agents.vagueness import findDroppedOptions
-from agents.style import findDroppedStyle
-from agents.validator import ValidationResult
-from agents.llm_calls import createMessage, OnCall
-from agents.tracing import traceable, traceClient, withoutInputs
+from agents.llm.tokens import countTokens, localTokenCount, localSaving, DEFAULT_TARGET
+from agents.analysis.locks import findBrokenLocks, shorten
+from agents.analysis.intent import findIntentChanges
+from agents.analysis.vagueness import findDroppedOptions
+from agents.analysis.style import findDroppedStyle
+from agents.validate.validator import ValidationResult
+from agents.llm.calls import createMessage, OnCall
+from agents.observability.tracing import traceable, traceClient, withoutInputs
 
 #Per turn, while the person waits. A turn writes a few hundred tokens, so 15 seconds is generous; a hung call raises
 #APITimeoutError, which the orchestrator catches. One retry (the SDK default is 2) covers a dropped connection or an
 #overloaded API without tripling the wait. traceClient records each turn's full request and reply when LangSmith
-#tracing is on (agents/tracing.py)
+#tracing is on (agents/observability/tracing.py)
 OPTIMIZER_TIMEOUT_SECONDS = 15.0
 OPTIMIZER_MAX_RETRIES = 1
 client = traceClient(Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=OPTIMIZER_TIMEOUT_SECONDS,

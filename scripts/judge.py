@@ -2,7 +2,7 @@
 The independent judge: checks whether a rewritten prompt still asks for everything the original did, for the
 evals only (scripts/eval_baseline.py --judge, scripts/calibrate_judges.py). Makes real Claude API calls.
 
-It is independent of the pipeline's own Validator (agents/validator.py) in the ways that matter for trusting it:
+It is independent of the pipeline's own Validator (agents/validate/validator.py) in the ways that matter for trusting it:
 - a different, stronger model (Opus; the Validator is Haiku), so the two are less likely to make the same mistakes
 - it never sees the Validator's score or reason, only the two prompts
 - a different procedure: it lists the original's requirements first and checks each one, instead of scoring
@@ -18,8 +18,8 @@ from typing import Literal
 from anthropic import Anthropic
 from pydantic import BaseModel, ValidationError
 
-from agents.llm_calls import LLMCall, createMessage
-from agents.tracing import traceClient
+from agents.llm.calls import LLMCall, createMessage
+from agents.observability.tracing import traceClient
 
 JUDGE_MODEL = "claude-opus-5-5"
 #The judge's job is careful reading, and the evals call it on a sample, so it gets more thinking than the Validator

@@ -6,7 +6,7 @@ review, and the Overseer's daily run is untouched.
 
 Why it's an experiment and not part of the Overseer: the Overseer keeps the Validator's prompt fixed on purpose and
 teaches it through lessons, each one auditable and retirable by hand. A DSPy-rewritten prompt is neither, so it only
-goes into agents/validator.py through a reviewed PR, and only if it wins on calibration (step 4).
+goes into agents/validate/validator.py through a reviewed PR, and only if it wins on calibration (step 4).
 
 1. The Validator as a DSPy program: the same instructions (VALIDATOR_SYSTEM_PROMPT), the same inputs (type rules,
    original, rewrite) and the same outputs (lost items with a severity, a reason). passed is worked out from the
@@ -49,10 +49,10 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 load_dotenv(REPO / ".env")
 
-from agents.lessons import selectLessons  # noqa: E402
-from agents.llm_calls import LLMCall, createMessage, loadPrices  # noqa: E402
-from agents.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
-from agents.validator import (VALIDATOR_EFFORT, VALIDATOR_MAX_TOKENS, VALIDATOR_MODEL,  # noqa: E402
+from agents.validate.lessons import selectLessons  # noqa: E402
+from agents.llm.calls import LLMCall, createMessage, loadPrices  # noqa: E402
+from agents.analysis.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
+from agents.validate.validator import (VALIDATOR_EFFORT, VALIDATOR_MAX_TOKENS, VALIDATOR_MODEL,  # noqa: E402
                               VALIDATOR_SYSTEM_PROMPT, LostItem, ValidatorReplyError, callValidatorLLM)
 from scripts.build_training_set import OUTPUT as TRAINING_FILE  # noqa: E402
 from scripts.eval_baseline import RESULTS_DIR, rate, usd, wilsonInterval  # noqa: E402

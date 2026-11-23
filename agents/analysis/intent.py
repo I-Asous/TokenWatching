@@ -3,8 +3,8 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from spacy.tokens import Span, Token
-from agents.auditor import loadNlp
-from agents.prompt_types import CODE_BLOCK_RE
+from agents.audit.auditor import loadNlp
+from agents.analysis.prompt_types import CODE_BLOCK_RE
 
 #Action classes and the verbs (lemmas) that signal them
 ACTION_CLASSES: dict[str, frozenset[str]] = {

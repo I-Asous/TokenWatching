@@ -1,8 +1,8 @@
 from dataclasses import dataclass, field
-from agents.auditor import loadNlp, BREVITY_WORDS, THOROUGH_WORDS
-from agents.intent import looksEnglish, WANT_VERBS
-from agents.locks import CODE_BLOCK_RE
-from agents.vagueness import proseOf
+from agents.audit.auditor import loadNlp, BREVITY_WORDS, THOROUGH_WORDS
+from agents.analysis.intent import looksEnglish, WANT_VERBS
+from agents.analysis.locks import CODE_BLOCK_RE
+from agents.analysis.vagueness import proseOf
 
 #What the prompt asks the answer to be like, as (family, group, words). A rewrite may merge the words of one
 #group ("polished and businesslike" -> "professional"), but has to keep every group: "friendly but professional"

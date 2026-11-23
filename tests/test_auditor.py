@@ -6,10 +6,11 @@ import re
 from pathlib import Path
 import pytest
 import yaml
-from agents import auditor
-from agents import tokens, llm_calls
-from agents.auditor import runRuleCheck, AuditResult
-from agents.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
+from agents.audit import auditor
+from agents.llm import tokens
+from agents.llm import calls as llm_calls
+from agents.audit.auditor import runRuleCheck, AuditResult
+from agents.analysis.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
 
 EVAL_SET = Path(__file__).resolve().parent.parent / "evals" / "prompts.jsonl"
 

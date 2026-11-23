@@ -4,10 +4,10 @@ Offline tests for the gate eval (scripts/eval_gate.py). No API calls: runPipelin
 from types import SimpleNamespace
 import pytest
 from scripts import eval_baseline, eval_gate
-from agents import orchestrator
-from agents.auditor import AuditResult
-from agents.orchestrator import OrchestrationResult
-from agents.validator import ValidationResult
+from agents.pipeline import orchestrator
+from agents.audit.auditor import AuditResult
+from agents.pipeline.orchestrator import OrchestrationResult
+from agents.validate.validator import ValidationResult
 
 PROMPT = "Please write a haiku about autumn."
 CASE = {"id": "haiku", "category": "filler", "expect": "optimize", "prompt": PROMPT, "mustKeep": ["haiku", "autumn"]}

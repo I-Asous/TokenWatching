@@ -2,7 +2,7 @@
 Offline unit tests for the local (no LLM) rewrite and the filler-only edit check
 """
 import pytest
-from agents.local_rewrite import deleteFiller, localEdits, localRewrite, isFillerOnlyEdit, tidyWhitespace
+from agents.rewrite.local import deleteFiller, localEdits, localRewrite, isFillerOnlyEdit, tidyWhitespace
 
 #Politeness, filler and the thanks are deleted, and the leftover question becomes a direct instruction
 def test_deleteFiller_removes_politeness_and_fixes_punctuation():

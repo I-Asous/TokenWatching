@@ -40,10 +40,10 @@ from scripts.eval_baseline import (ANSWER_SAMPLE_SEED, ANSWER_WORKERS, DEFAULT_C
                                    CallRecorder, RecordingHooks, loadCases, loadPricing, mean, outcomeOf, percentile,
                                    printSummary, rate, summarizeCalls, usd, wilsonInterval)
 from scripts.judge import JUDGE_MODEL, JudgeReplyError, judgeRewrite, makeClient as makeJudgeClient  # noqa: E402
-from agents.llm_calls import USAGE_KEYS  # noqa: E402
-from agents.optimizer import findRewriteProblems  # noqa: E402
-from agents.orchestrator import GATE_SKIPS, runPipeline  # noqa: E402
-from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
+from agents.llm.calls import USAGE_KEYS  # noqa: E402
+from agents.rewrite.optimizer import findRewriteProblems  # noqa: E402
+from agents.pipeline.orchestrator import GATE_SKIPS, runPipeline  # noqa: E402
+from agents.llm.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
 
 #The gate value for a prompt the free pass would send to the Optimizer (optimizerSkipped None, canOptimizeFurther)
 SENT = "sent"

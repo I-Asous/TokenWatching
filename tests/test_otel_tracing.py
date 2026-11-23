@@ -1,5 +1,5 @@
 """
-Offline tests for OpenTelemetry tracing (agents/otel_tracing.py, dispatched from agents/tracing.py). Spans go to an
+Offline tests for OpenTelemetry tracing (agents/observability/otel.py, dispatched from agents/observability/tracing.py). Spans go to an
 in-memory exporter; nothing is sent anywhere
 """
 import json
@@ -14,9 +14,15 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcess
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 
-from agents import optimizer, otel_tracing, tracing, validator
-from agents.llm_calls import createMessage
-from agents.orchestrator import runPipeline
+from agents.rewrite import optimizer
+
+from agents.observability import otel as otel_tracing
+
+from agents.observability import tracing
+
+from agents.validate import validator
+from agents.llm.calls import createMessage
+from agents.pipeline.orchestrator import runPipeline
 
 PADDED = "Please, could you kindly write a short story about a dragon? Thank you so much!"
 MODEL = "claude-haiku-5-5"

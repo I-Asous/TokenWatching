@@ -9,7 +9,7 @@ pick what to look at, see why the Validator was wrong, and make more labeled pai
   Opus judge's, the local judges', the lock check's), its split, and the lessons it would be shown
 - generatePairs: new labeled pairs from the eval cases (calibrate_judges.MUTATIONS, or good direct forms), saved to
   evals/results/overseer-pairs.jsonl for the next oversee.py run to judge
-- queryTraces: real Validator verdicts from the local trace store (agents/local_tracing.py, LOCAL_TRACING=true)
+- queryTraces: real Validator verdicts from the local trace store (agents/observability/local.py, LOCAL_TRACING=true)
 - localJudges: the embedding and NLI judges (local models) on a pair, saved results first
 - traceDisagreements: real verdicts the NLI judge disagrees with, the likely Validator mistakes in real traffic
 
@@ -29,8 +29,8 @@ REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from agents.lessons import readLessons, selectLessons  # noqa: E402
-from agents.local_tracing import dbPath  # noqa: E402
+from agents.validate.lessons import readLessons, selectLessons  # noqa: E402
+from agents.observability.local import dbPath  # noqa: E402
 from scripts.oversee import (CACHE_FILE, CALIBRATION_FILE, EXTRA_PAIRS_FILE, FALSE_REJECT, MISSED_LOSS,  # noqa: E402
                              RESULTS_DIR, Evaluator, VerdictCache, inHeldOut, isMistake, loadAllPairs, mistakeGroups,
                              savedRejected)

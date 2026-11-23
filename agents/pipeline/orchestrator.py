@@ -5,22 +5,22 @@ from dataclasses import dataclass, field, replace
  
 from anthropic import APIError
 
-from agents.auditor import (auditPrompt, runRuleCheck, cuttableIssues, estimateRemovableTokens, AuditResult,
+from agents.audit.auditor import (auditPrompt, runRuleCheck, cuttableIssues, estimateRemovableTokens, AuditResult,
                             MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE, MIN_REMOVABLE_FOR_SHARE)
-from agents.optimizer import optimizePrompt, rewriteResult, OptimizationResult, Answer, Rewrite, MAX_TOOL_TURNS
-from agents.validator import validatePrompt, ValidationResult, ValidatorReplyError
-from agents.lessons import selectLessons
-from agents.locks import extractLocks, shorten
-from agents.local_rewrite import localRewrite, isFillerOnlyEdit
-from agents.intent import detectIntent, describeIntent
-from agents.vagueness import findVagueness, findOptionalMarkers, VaguenessReport
-from agents.style import describeStyle
-from agents.prompt_types import detectPromptTypes, combineProfiles, DEFAULT_TYPE
-from agents.tokens import countTokens, localSaving, localTokenCount, DEFAULT_TARGET
+from agents.rewrite.optimizer import optimizePrompt, rewriteResult, OptimizationResult, Answer, Rewrite, MAX_TOOL_TURNS
+from agents.validate.validator import validatePrompt, ValidationResult, ValidatorReplyError
+from agents.validate.lessons import selectLessons
+from agents.analysis.locks import extractLocks, shorten
+from agents.rewrite.local import localRewrite, isFillerOnlyEdit
+from agents.analysis.intent import detectIntent, describeIntent
+from agents.analysis.vagueness import findVagueness, findOptionalMarkers, VaguenessReport
+from agents.analysis.style import describeStyle
+from agents.analysis.prompt_types import detectPromptTypes, combineProfiles, DEFAULT_TYPE
+from agents.llm.tokens import countTokens, localSaving, localTokenCount, DEFAULT_TARGET
 
-from agents.hooks.orchestrator import OrchestrationHooks
-from agents import redaction
-from agents.tracing import traceable, withoutInputs, addMetadata
+from agents.pipeline.hooks import OrchestrationHooks
+from agents.llm import redaction
+from agents.observability.tracing import traceable, withoutInputs, addMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -254,7 +254,7 @@ def localIsFinished(localResult: OptimizationResult, skipChecks: frozenset[str])
 *    a rewrite only if it's there. A failed one goes back to the Optimizer as the refusal, in the same conversation.
 * 4. A failed Validator call (or an unusable reply, ValidatorReplyError) sets apiFailed and is raised, so the
 *    run's error says the Validator failed.
-* 5. The Overseer's lessons (agents/lessons.py) that best fit the prompt are picked once, locally, on the first
+* 5. The Overseer's lessons (agents/validate/lessons.py) that best fit the prompt are picked once, locally, on the first
 *    Validator call and sent with every review of this request. None are sent when VALIDATOR_LESSONS is off.
 """
 class SubmissionValidator:
@@ -433,7 +433,7 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    (localIsFinished), on the same turn budget a prompt sent for a look gets when nothing cuttable was flagged.
 *    The safety rules still apply: a type that may not be optimized or a prompt that isn't English never reaches it.
 * 8. Every Claude request the run makes has the prompt's and the answers' private values (secrets, emails, phone
-*    numbers..., agents/redaction.py) replaced with placeholders, and the replies get the values back, so the
+*    numbers..., agents/llm/redaction.py) replaced with placeholders, and the replies get the values back, so the
 *    Optimizer and the Validator never see them. Everything local (audit, edits, lock check, the result) uses the
 *    real text. REDACT_PRIVATE_DATA=false turns it off.
 """
@@ -456,7 +456,7 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, answers
 
     # we do this so if we want to run it without hooks, we can!
     hook = hook or OrchestrationHooks()
-    #With LangSmith tracing on (dev and evals only, see agents/tracing.py), the backend's run_id links the trace to
+    #With LangSmith tracing on (dev and evals only, see agents/observability/tracing.py), the backend's run_id links the trace to
     #its orchestration row in the DB
     addMetadata(target=target, llm=llm, freeResultShown=freeResultShown, forceOptimizer=forceOptimizer,
                 dbRunId=getattr(hook, "run_id", None))

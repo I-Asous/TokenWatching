@@ -3,13 +3,13 @@ from dataclasses import dataclass
 from typing import Literal
 from anthropic import Anthropic
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from agents.llm_calls import createMessage, OnCall
-from agents.lessons import renderLessons
-from agents.tracing import traceable, traceClient, withoutInputs
+from agents.llm.calls import createMessage, OnCall
+from agents.validate.lessons import renderLessons
+from agents.observability.tracing import traceable, traceClient, withoutInputs
 
 #While the person waits. A hung call raises APITimeoutError, which the orchestrator catches. One retry (the SDK
 #default is 2) covers a dropped connection or an overloaded API without tripling the wait. traceClient records the
-#full request and reply when LangSmith tracing is on (agents/tracing.py)
+#full request and reply when LangSmith tracing is on (agents/observability/tracing.py)
 VALIDATOR_TIMEOUT_SECONDS = 10.0
 VALIDATOR_MAX_RETRIES = 1
 client = traceClient(Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), timeout=VALIDATOR_TIMEOUT_SECONDS,
@@ -97,7 +97,7 @@ The rewrite passes if no item in lost is meaningful, and fails otherwise."""
 *    difference" or a minor loss: this is what makes code and security prompts
 *    stricter. They go in the message, not the system prompt, so the system prompt
 *    stays the same on every call.
-* 2. Lessons the Overseer learned from past mistakes (agents/lessons.py, picked by selectLessons as
+* 2. Lessons the Overseer learned from past mistakes (agents/validate/lessons.py, picked by selectLessons as
 *    (lesson, withExample) pairs) come next. They're in the message for the same reason: the system prompt stays
 *    the same, and only the few lessons that fit this prompt are paid for.
 * 3. The original and optimized prompts are both included, each in its own tags.
@@ -209,7 +209,7 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
 * 4. A populated ValidationResult is returned, containing the score,
 *    pass/fail verdict, reasoning, and reasoning trace.
 * 5. With onCall, the Validator's API request (if one is made) is reported to it.
-* 6. lessons (agents/lessons.selectLessons) are added to the message, so the Validator applies what the Overseer
+* 6. lessons (agents/validate/lessons.py, selectLessons) are added to the message, so the Validator applies what the Overseer
 *    learned from its past mistakes. None are added by default.
 """
 @traceable(name="Validator", process_inputs=withoutInputs("onCall", "lessons"))

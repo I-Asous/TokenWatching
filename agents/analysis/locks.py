@@ -1,8 +1,8 @@
 import re
 import textwrap
 from dataclasses import dataclass
-from agents import redaction
-from agents.auditor import loadNlp
+from agents.llm import redaction
+from agents.audit.auditor import loadNlp
 
 #Words that turn a sentence into a rule the rewrite has to keep ("Always use parameterized queries")
 CONSTRAINT_WORDS = ["must", "never", "always", "shall", "required", "ensure", "make sure",
@@ -303,7 +303,7 @@ def checkSteps(steps: list[str], rewrite: str) -> list[str]:
 * 4. Numbered steps must all survive, in order.
 * 5. Every number must still appear in the rewrite's prose (written as digits or as a word),
 *    and the rewrite may not add a number the original didn't have.
-*   5b. Every private value (agents/redaction.py: secrets, emails, phone numbers...) must still appear exactly, and no
+*   5b. Every private value (agents/llm/redaction.py: secrets, emails, phone numbers...) must still appear exactly, and no
 *       redaction placeholder ([EMAIL_1]) may be left in: the model sees placeholders, so one it dropped or mangled
 *       would lose the value.
 * 6. A list of readable reasons is returned, one per broken lock (empty if the rewrite keeps everything).

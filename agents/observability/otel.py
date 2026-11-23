@@ -1,7 +1,7 @@
 """
 OpenTelemetry tracing with the GenAI semantic conventions (agents/readme.md, "Tracing").
 
-agents/tracing.py dispatches here when OTEL_TRACING=true. Spans go to any OpenTelemetry backend over OTLP (Jaeger,
+agents/observability/tracing.py dispatches here when OTEL_TRACING=true. Spans go to any OpenTelemetry backend over OTLP (Jaeger,
 Grafana Tempo, Datadog, Honeycomb, LangSmith's OTLP endpoint, Azure Monitor through a collector or its distro),
 configured by the standard OTEL_* variables, so moving between vendors needs no code change.
 
@@ -40,7 +40,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter, SimpleSpanProcessor
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
-from agents import local_tracing
+from agents.observability import local as local_tracing
 
 logger = logging.getLogger(__name__)
 
@@ -345,8 +345,8 @@ def _requestContent(request: dict) -> dict:
 *    so dashboards and the DB agree. It's left out for a model with no price.
 """
 def _responseAttributes(response, requestModel: str | None) -> dict:
-    #Imported here: llm_calls imports agents.tracing, which imports this module
-    from agents.llm_calls import loadPrices, usageCounts  # pylint: disable=import-outside-toplevel
+    #Imported here: llm_calls imports agents.observability.tracing, which imports this module
+    from agents.llm.calls import loadPrices, usageCounts  # pylint: disable=import-outside-toplevel
     attributes = {RESPONSE_ID: getattr(response, "id", None), RESPONSE_MODEL: getattr(response, "model", None)}
     stopReason = getattr(response, "stop_reason", None)
     if stopReason:

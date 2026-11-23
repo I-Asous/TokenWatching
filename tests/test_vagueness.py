@@ -1,10 +1,10 @@
 """
-Offline unit tests for vagueness detection (agents/vagueness.py). No API calls.
+Offline unit tests for vagueness detection (agents/analysis/vagueness.py). No API calls.
 Skipped if the spaCy model en_core_web_sm isn't installed.
 """
 import pytest
-from agents.auditor import loadNlp
-from agents.vagueness import (SLOT_POINTS, REFERENCE_POINTS, WORD_POINTS, MAX_QUESTIONS,
+from agents.audit.auditor import loadNlp
+from agents.analysis.vagueness import (SLOT_POINTS, REFERENCE_POINTS, WORD_POINTS, MAX_QUESTIONS,
                               findVagueness, findOptionalMarkers, findDroppedOptions, hasAttachedInput)
 
 pytestmark = pytest.mark.skipif(loadNlp() is None, reason="spaCy model en_core_web_sm is not installed")

@@ -1,5 +1,5 @@
 """
-Offline tests for local tracing (agents/local_tracing.py, dispatched from agents/tracing.py) and its viewer
+Offline tests for local tracing (agents/observability/local.py, dispatched from agents/observability/tracing.py) and its viewer
 (scripts/traces.py). Every test writes to its own temporary trace file.
 """
 import json
@@ -11,9 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents import local_tracing, optimizer, tracing
-from agents.llm_calls import createMessage
-from agents.orchestrator import runPipeline
+from agents.observability import local as local_tracing
+
+from agents.rewrite import optimizer
+
+from agents.observability import tracing
+from agents.llm.calls import createMessage
+from agents.pipeline.orchestrator import runPipeline
 from scripts import eval_baseline, traces
 
 

@@ -9,14 +9,14 @@ try:
 except ImportError:
     import httpx
 from anthropic import APIConnectionError
-from agents import orchestrator
-from agents.auditor import AuditResult, ADVERBS_ISSUE, TOKEN_RATIO_ISSUE
-from agents.optimizer import (OptimizationResult, Answer, Rewrite, ToolContext, findSubmissionProblems, refuse,
+from agents.pipeline import orchestrator
+from agents.audit.auditor import AuditResult, ADVERBS_ISSUE, TOKEN_RATIO_ISSUE
+from agents.rewrite.optimizer import (OptimizationResult, Answer, Rewrite, ToolContext, findSubmissionProblems, refuse,
                               MAX_TOOL_TURNS, MAX_VALIDATIONS, MAX_REFUSALS_OF_A_KIND, REFUSAL_SAVING)
-from agents.validator import ValidationResult, ValidatorReplyError
-from agents.prompt_types import PROFILES
+from agents.validate.validator import ValidationResult, ValidatorReplyError
+from agents.analysis.prompt_types import PROFILES
 #The real local rewrite and filler check, for the tests that turn them back on
-from agents.local_rewrite import localRewrite as realLocalRewrite, isFillerOnlyEdit as realIsFillerOnlyEdit
+from agents.rewrite.local import localRewrite as realLocalRewrite, isFillerOnlyEdit as realIsFillerOnlyEdit
 
 PROMPT = "Please, could you kindly write a short story about a dragon? Thank you so much!"
 REWRITE = "Write a short story about a dragon."
@@ -1141,7 +1141,7 @@ def test_runPipeline_forceOptimizer_keeps_the_safety_rules(fakeAgents, monkeypat
 
 #The Optimizer gets the audit's findings, so its message can name the sentence each issue is in
 def test_runPipeline_passes_findings_to_the_optimizer(fakeAgents, monkeypatch):
-    from agents.auditor import AuditFinding, FindingSpan, FINDING_FILLER
+    from agents.audit.auditor import AuditFinding, FindingSpan, FINDING_FILLER
     finding = AuditFinding(FINDING_FILLER, "filler", True, "filler", (FindingSpan("Please", (1,)),), 6)
     fake = fakeAgents(issues=["filler"], rewrites=[(PROMPT, 0)])
     monkeypatch.setattr(orchestrator, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None:

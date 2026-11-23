@@ -5,10 +5,10 @@ from functools import lru_cache
 import spacy
 import textstat
 import tiktoken
-from agents.tokens import countTokens, localTokenCount, DEFAULT_TARGET
-from agents.llm_calls import promptTokenPrice
-from agents.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
-from agents.tracing import traceable
+from agents.llm.tokens import countTokens, localTokenCount, DEFAULT_TARGET
+from agents.llm.calls import promptTokenPrice
+from agents.analysis.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
+from agents.observability.tracing import traceable
 
 logger = logging.getLogger(__name__)
 
@@ -238,7 +238,7 @@ class SentenceIndex:
 
     def at(self, offset: int) -> int | None:
         if self.sentences is None:
-            from agents.edits import splitSentences  # pylint: disable=import-outside-toplevel
+            from agents.rewrite.edits import splitSentences  # pylint: disable=import-outside-toplevel
             self.sentences = [sentence for sentence in splitSentences(self.text) if sentence.number]
         return next((sentence.number for sentence in self.sentences if sentence.start <= offset < sentence.end), None)
 
@@ -285,7 +285,7 @@ def estimateCost(token_count: int, rate_per_1k: float | None = None) -> float:
 """
 @lru_cache(maxsize=1024)
 def maskProtected(text: str) -> str:
-    from agents.vagueness import findOptionalMarkers, QUOTE_RE  # pylint: disable=import-outside-toplevel
+    from agents.analysis.vagueness import findOptionalMarkers, QUOTE_RE  # pylint: disable=import-outside-toplevel
     def blank(match: re.Match) -> str:
         return re.sub(r"\S", " ", match.group(0))
     masked = QUOTE_RE.sub(blank, CODE_BLOCK_RE.sub(blank, text))
@@ -363,7 +363,7 @@ def fillerFinding(text: str, index: SentenceIndex | None = None) -> AuditFinding
 * 3. The import is done here, not at the top: vagueness.py imports this module (for loadNlp).
 """
 def findWordyPhraseMatches(text: str) -> list[re.Match]:
-    from agents.vagueness import findMaterialStart  # pylint: disable=import-outside-toplevel
+    from agents.analysis.vagueness import findMaterialStart  # pylint: disable=import-outside-toplevel
     text = text.replace("’", "'")
     masked = maskProtected(text)
     return list(WORDY_PHRASE_RE.finditer(masked, 0, findMaterialStart(text, masked)))
@@ -393,7 +393,7 @@ def findRepeatedRequirements(text: str) -> str | None:
 
 #findRepeatedRequirements as a finding: a span per requirement, with the numbers of the sentences that ask for it
 def repeatedRequirementsFinding(text: str, index: SentenceIndex | None = None) -> AuditFinding | None:
-    from agents.style import findStyle, describeRequirement  # pylint: disable=import-outside-toplevel
+    from agents.analysis.style import findStyle, describeRequirement  # pylint: disable=import-outside-toplevel
     repeated = [requirement for requirement in findStyle(text) if requirement.sentences > 1]
     if not repeated:
         return None

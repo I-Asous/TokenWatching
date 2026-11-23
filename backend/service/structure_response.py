@@ -1,9 +1,9 @@
 ## helpar to structure the response into a proper insert and stuff (bc sometimes it has more stuff...)
-from agents.auditor import AuditResult
-from agents.llm_calls import LLMCall
-from agents.optimizer import OptimizationResult
-from agents.orchestrator import OrchestrationResult
-from agents.validator import ValidationResult
+from agents.audit.auditor import AuditResult
+from agents.llm.calls import LLMCall
+from agents.rewrite.optimizer import OptimizationResult
+from agents.pipeline.orchestrator import OrchestrationResult
+from agents.validate.validator import ValidationResult
 from schema.audit import AuditInsert
 from schema.llm_call import LlmCallInsert
 from schema.optimized_prompts import OptimizedPromptInsert

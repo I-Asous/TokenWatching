@@ -1,5 +1,5 @@
 """
-Offline tests for the LLM call records the agents report (agents/llm_calls.py)
+Offline tests for the LLM call records the agents report (agents/llm/calls.py)
 """
 from types import SimpleNamespace
 import pytest
@@ -9,8 +9,9 @@ try:
 except ImportError:
     import httpx
 from anthropic import APIConnectionError
-from agents import optimizer, validator
-from agents.llm_calls import createMessage, loadPrices, runApiKey, tokenPrices
+from agents.rewrite import optimizer
+from agents.validate import validator
+from agents.llm.calls import createMessage, loadPrices, runApiKey, tokenPrices
 
 MODEL = "claude-haiku-5-5"
 
