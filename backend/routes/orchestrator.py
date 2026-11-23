@@ -39,7 +39,7 @@ def orchestrator(body: OrchestrationRequest, user_id: Annotated[str, Depends(cur
     try:
         return RunOrchestrator(user_id=user_id, prompt=body.prompt, target=body.target, context=body.context,
                                answers=to_answers(body), llm=body.optimizeFurther, api_key=api_key(body),
-                               prompt_id=body.prompt_id).execute()
+                               input_token_rate=body.inputTokenRate, prompt_id=body.prompt_id).execute()
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=f"orchestrator: {e}") from e
 
@@ -70,7 +70,8 @@ async def orchestrator_ws(websocket: WebSocket):
 
     run = RunOrchestrator(user_id=user_id, prompt=body.prompt, target=body.target,
                           context=body.context, answers=to_answers(body), llm=body.optimizeFurther,
-                          api_key=api_key(body), prompt_id=body.prompt_id, on_stage=send_stage)
+                          api_key=api_key(body), prompt_id=body.prompt_id, on_stage=send_stage,
+                          input_token_rate=body.inputTokenRate)
     try:
         result = await to_thread.run_sync(run.execute)
         reply = {"stage": "done", "result": {**jsonable_encoder(result), "prompt_id": run.prompt_id}}

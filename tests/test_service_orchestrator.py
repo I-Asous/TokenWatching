@@ -82,6 +82,10 @@ def test_failed_or_optimizer_calls_are_not_linked(run):
 def failing(*args, **kwargs):
     raise RuntimeError("Database error: connection reset")
 
+def finished(prompt="Please write a poem."):
+    return service.OrchestrationResult(originalPrompt=prompt, finalPrompt="Write a poem.", wasOptimized=True,
+                                       auditResult=None)
+
 #A save that fails is counted and logged, never raised, and nothing saved after it links to a row that isn't there
 def test_failed_saves_dont_fail_the_run_or_mislink(run, monkeypatch):
     runner, saved = run
@@ -133,11 +137,11 @@ def test_execute_returns_the_result_when_history_writes_fail(run, monkeypatch):
         hook.saveOptimization(optimization())
         hook.saveLLMCall(VALIDATOR_CALL)
         hook.saveValidation(validation())
-        hook.finishJob(service.OrchestrationResult(originalPrompt=prompt, finalPrompt="Write a poem.",
-                                                   wasOptimized=True, auditResult=None))
-        return "the result"
+        result = finished(prompt)
+        hook.finishJob(result)
+        return result
     monkeypatch.setattr(service, "runPipeline", pipeline)
-    assert runner.execute() == "the result"
+    assert runner.execute().finalPrompt == "Write a poem."
     #the status, the draft, the Validator call, the verdict and the finished run
     assert runner.failed_saves == 5
 
@@ -162,6 +166,7 @@ def test_api_key_only_applies_during_the_run(run, monkeypatch, fails):
         seen.append(runApiKey.get())
         if fails:
             raise ValueError("the run failed")
+        return finished()
     monkeypatch.setattr(service, "runPipeline", pipeline)
 
     if fails:
@@ -180,7 +185,7 @@ def stubRun(monkeypatch, existing=("user_me/a.pdf",)):
     monkeypatch.setattr(service, "create_prompt", lambda db, row: ran.append("prompt") or [{"prompt_id": 1}])
     monkeypatch.setattr(service, "create_contexts", lambda db, rows: ran.append("context"))
     monkeypatch.setattr(service, "create_orchestration", lambda db, row: ran.append("run") or [{"run_id": 7}])
-    monkeypatch.setattr(service, "runPipeline", lambda *args, **kwargs: ran.append("pipeline"))
+    monkeypatch.setattr(service, "runPipeline", lambda *args, **kwargs: ran.append("pipeline") or finished())
     return ran
 
 def attach(runner, path):

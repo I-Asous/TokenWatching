@@ -24,9 +24,9 @@ class FakeRun:  # pylint: disable=too-few-public-methods
     runs = []
     fail = False
 
-    def __init__(self, user_id, prompt, target, context, llm, on_stage, api_key=None, input_token_rate=None, answers=None):  # pylint: disable=too-many-arguments
+    def __init__(self, user_id, prompt, target, context, llm, on_stage, api_key=None, input_token_rate=None, answers=None, prompt_id=None):  # pylint: disable=too-many-arguments
         self.user_id, self.llm, self.api_key, self.on_stage = user_id, llm, api_key, on_stage
-        self.input_token_rate, self.answers = input_token_rate, answers
+        self.input_token_rate, self.answers, self.prompt_id = input_token_rate, answers, prompt_id
         FakeRun.runs.append(self)
 
     def execute(self):
@@ -58,7 +58,7 @@ def test_streams_stages_then_result_then_closes(client, fake_run):
         ws.send_json({"token": make_token(), **PROMPT})
         assert ws.receive_json() == {"stage": "auditing"}
         assert ws.receive_json() == {"stage": "optimizing"}
-        assert ws.receive_json() == {"stage": "done", "result": {"finalPrompt": "hi!"}}
+        assert ws.receive_json() == {"stage": "done", "result": {"finalPrompt": "hi!", "prompt_id": None}}
         # the server closes the connection once the result is sent
         with pytest.raises(WebSocketDisconnect):
             ws.receive_json()
