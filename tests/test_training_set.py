@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from agents.locks import CODE_BLOCK_RE, INLINE_CODE_RE, QUOTE_RE, URL_RE
+from agents.analysis.locks import CODE_BLOCK_RE, INLINE_CODE_RE, QUOTE_RE, URL_RE
 from scripts import build_training_set as training
 
 

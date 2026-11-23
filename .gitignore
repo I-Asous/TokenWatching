@@ -21,7 +21,7 @@ dist/
 # deepeval (eval-only) local state
 .deepeval/
 
-# Local trace store (agents/local_tracing.py), holds prompts in plain text
+# Local trace store (agents/observability/local.py), holds prompts in plain text
 evals/traces.sqlite*
 
 # The Overseer's verdict cache (scripts/oversee.py), holds prompts in plain text
@@ -32,3 +32,6 @@ evals/results/*.jsonl.partial
 
 # DSPy's response cache (scripts/dspy_validator.py), holds prompts in plain text
 evals/dspy_cache/
+
+# Local caches (DSPy, trace store, verdict cache), hold prompts in plain text
+.cache/

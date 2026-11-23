@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents import validator
-from agents.validator import LostItem
+from agents.validate import validator
+from agents.validate.validator import LostItem
 from scripts import dspy_validator as experiment
 
 

@@ -27,10 +27,10 @@ sys.path.insert(0, str(REPO))
 #Before the agents are imported: their clients read ANTHROPIC_API_KEY at import, and LANGSMITH_* turns on tracing
 load_dotenv(REPO / ".env")
 
-from agents.hooks.orchestrator import CallCollector  # noqa: E402
-from agents.orchestrator import runPipeline  # noqa: E402
-from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
-from agents.tracing import traceContext  # noqa: E402
+from agents.pipeline.hooks import CallCollector  # noqa: E402
+from agents.pipeline.orchestrator import runPipeline  # noqa: E402
+from agents.llm.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
+from agents.observability.tracing import traceContext  # noqa: E402
 
 
 def readPrompt(args) -> str:
@@ -57,7 +57,7 @@ def main():
 
     print("\nRunning pipeline...\n")
     collector = CallCollector()
-    #With LangSmith tracing on (agents/tracing.py), runs from this script are tagged so they're easy to find
+    #With LangSmith tracing on (agents/observability/tracing.py), runs from this script are tagged so they're easy to find
     with traceContext(tags=["run_pipeline"]):
         result = runPipeline(prompt, args.target, hook=collector)
 

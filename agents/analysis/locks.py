@@ -1,8 +1,9 @@
 import re
 import textwrap
 from dataclasses import dataclass
-from agents import redaction
-from agents.auditor import loadNlp
+from agents.llm import redaction
+from agents.text.nlp import loadNlp
+from agents.text.patterns import CODE_BLOCK_RE, QUOTE_RE, URL_RE
 
 #Words that turn a sentence into a rule the rewrite has to keep ("Always use parameterized queries")
 CONSTRAINT_WORDS = ["must", "never", "always", "shall", "required", "ensure", "make sure",
@@ -22,11 +23,8 @@ CONSTRAINT_RE = wordsRegex(CONSTRAINT_WORDS)
 NEGATION_RE = wordsRegex(NEGATION_WORDS)
 REASON_RE = wordsRegex(REASON_WORDS)
 
-CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+#Captures the code without its backticks, since that's what's locked (prompt_types' version only detects it)
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
-URL_RE = re.compile(r"https?://[^\s)>\]]+")
-#Quoted text, in double or curly quotes, or in single quotes that aren't apostrophes ("the users' table")
-QUOTE_RE = re.compile(r"[\"“][^\"”]+?[\"”]|(?<!\w)'[^'\n]+?'(?!\w)")
 #Words that point at material the person pasted in ("this sentence", "these notes", "the following", "below").
 #Narrower than vagueness.PASTED_AFTER_COLON_RE (any 8+ words after a colon), which would also freeze instruction
 #lists like "Rules: always be polite...": only material the request names is locked
@@ -303,7 +301,7 @@ def checkSteps(steps: list[str], rewrite: str) -> list[str]:
 * 4. Numbered steps must all survive, in order.
 * 5. Every number must still appear in the rewrite's prose (written as digits or as a word),
 *    and the rewrite may not add a number the original didn't have.
-*   5b. Every private value (agents/redaction.py: secrets, emails, phone numbers...) must still appear exactly, and no
+*   5b. Every private value (agents/llm/redaction.py: secrets, emails, phone numbers...) must still appear exactly, and no
 *       redaction placeholder ([EMAIL_1]) may be left in: the model sees placeholders, so one it dropped or mangled
 *       would lose the value.
 * 6. A list of readable reasons is returned, one per broken lock (empty if the rewrite keeps everything).

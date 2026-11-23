@@ -1,26 +1,27 @@
 import json
 import os
 import logging
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
  
 from anthropic import APIError
 
-from agents.auditor import (auditPrompt, runRuleCheck, cuttableIssues, estimateRemovableTokens, AuditResult,
+from agents.audit.auditor import (auditPrompt, runRuleCheck, cuttableIssues, estimateRemovableTokens, AuditResult,
                             MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE, MIN_REMOVABLE_FOR_SHARE)
-from agents.optimizer import optimizePrompt, rewriteResult, OptimizationResult, Answer, Rewrite, MAX_TOOL_TURNS
-from agents.validator import validatePrompt, ValidationResult, ValidatorReplyError
-from agents.lessons import selectLessons
-from agents.locks import extractLocks, shorten
-from agents.local_rewrite import localRewrite, isFillerOnlyEdit
-from agents.intent import detectIntent, describeIntent
-from agents.vagueness import findVagueness, findOptionalMarkers, VaguenessReport
-from agents.style import describeStyle
-from agents.prompt_types import detectPromptTypes, combineProfiles, DEFAULT_TYPE
-from agents.tokens import countTokens, localSaving, localTokenCount, DEFAULT_TARGET
+from agents.rewrite.optimizer import optimizePrompt, rewriteResult, OptimizationResult, Answer, Rewrite, MAX_TOOL_TURNS
+from agents.validate.validator import validatePrompt, ValidationResult, ValidatorReplyError
+from agents.validate.lessons import selectLessons
+from agents.analysis.locks import extractLocks, shorten
+from agents.rewrite.local import localRewrite, isFillerOnlyEdit
+from agents.analysis.intent import detectIntent, describeIntent
+from agents.analysis.vagueness import findVagueness, findOptionalMarkers, VaguenessReport
+from agents.analysis.style import describeStyle
+from agents.analysis.prompt_types import detectPromptTypes, combineProfiles
+from agents.llm.tokens import countTokens, localSaving, localTokenCount, DEFAULT_TARGET
 
-from agents.hooks.orchestrator import OrchestrationHooks
-from agents import redaction
-from agents.tracing import traceable, withoutInputs, addMetadata
+from agents.pipeline.hooks import OrchestrationHooks
+from agents.pipeline.results import OrchestrationResult
+from agents.llm import redaction
+from agents.observability.tracing import traceable, withoutInputs, addMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -68,38 +69,6 @@ SKIP_TOO_SHORT = "tooShort" #under MIN_TOKENS_FOR_OPTIMIZER
 SKIP_NOTHING_CUTTABLE = "nothingCuttable" #no cuttable issue, and under MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
 SKIP_LOCAL_FINISHED = "localFinished" #the free local rewrite left nothing for the Optimizer (localIsFinished)
 GATE_SKIPS = (SKIP_TOO_SHORT, SKIP_NOTHING_CUTTABLE, SKIP_LOCAL_FINISHED)
-
-@dataclass
-class OrchestrationResult:
-    originalPrompt: str
-    finalPrompt: str
-    wasOptimized: bool
-    auditResult: AuditResult
-    attempts: list[ValidationResult] = field(default_factory=list)
-    tokensSaved: int = 0
-    percentSaved: float = 0.0
-    changes: list[str] = field(default_factory=list)
-    #How vague the original is, with clarifying questions for the extension to ask. The Optimizer never
-    #fills these gaps itself, since any guess changes the request
-    vagueness: VaguenessReport = field(default_factory=VaguenessReport)
-    #Every type the prompt was detected as, strictest first (prompt_types.py). Their combined profile
-    #decided which audit checks ran, and the type rules the Optimizer and the Validator work from
-    promptTypes: list[str] = field(default_factory=lambda: [DEFAULT_TYPE])
-    #Set when an Optimizer or Validator API call failed and no LLM rewrite was used because of it
-    #(the original or the local rewrite was returned), so a fallback from an outage can be told apart
-    #from "no rewrite passed"
-    error: str | None = None
-    #Set when the Optimizer chose to ask instead of rewriting (ask_user): the questions to show the person.
-    #Their answers come back in the next runPipeline call, with the same prompt
-    needsClarification: bool = False
-    questions: list[str] = field(default_factory=list)
-    #Set on a run made without the LLM (runPipeline's llm=False) when the full pipeline would call the Optimizer
-    #for this prompt, so the extension can offer "Optimize further". False whenever there's nothing more to do
-    canOptimizeFurther: bool = False
-    #Why the Optimizer wasn't called (one of the SKIP_ constants), or None when it was called, when the person's
-    #answers sent the prompt to it, or when llm=False stopped the run first (canOptimizeFurther says whether it would
-    #have been). scripts/eval_gate.py uses it to measure what the gate's skips (GATE_SKIPS) leave behind
-    optimizerSkipped: str | None = None
 
 """
 * @brief Lists what a rewrite of this prompt must keep, for the Optimizer's message.
@@ -254,7 +223,7 @@ def localIsFinished(localResult: OptimizationResult, skipChecks: frozenset[str])
 *    a rewrite only if it's there. A failed one goes back to the Optimizer as the refusal, in the same conversation.
 * 4. A failed Validator call (or an unusable reply, ValidatorReplyError) sets apiFailed and is raised, so the
 *    run's error says the Validator failed.
-* 5. The Overseer's lessons (agents/lessons.py) that best fit the prompt are picked once, locally, on the first
+* 5. The Overseer's lessons (agents/validate/lessons.py) that best fit the prompt are picked once, locally, on the first
 *    Validator call and sent with every review of this request. None are sent when VALIDATOR_LESSONS is off.
 """
 class SubmissionValidator:
@@ -433,7 +402,7 @@ def acceptLocal(prompt: str, clarified: str, localResult: OptimizationResult, au
 *    (localIsFinished), on the same turn budget a prompt sent for a look gets when nothing cuttable was flagged.
 *    The safety rules still apply: a type that may not be optimized or a prompt that isn't English never reaches it.
 * 8. Every Claude request the run makes has the prompt's and the answers' private values (secrets, emails, phone
-*    numbers..., agents/redaction.py) replaced with placeholders, and the replies get the values back, so the
+*    numbers..., agents/llm/redaction.py) replaced with placeholders, and the replies get the values back, so the
 *    Optimizer and the Validator never see them. Everything local (audit, edits, lock check, the result) uses the
 *    real text. REDACT_PRIVATE_DATA=false turns it off.
 """
@@ -456,7 +425,7 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, answers
 
     # we do this so if we want to run it without hooks, we can!
     hook = hook or OrchestrationHooks()
-    #With LangSmith tracing on (dev and evals only, see agents/tracing.py), the backend's run_id links the trace to
+    #With LangSmith tracing on (dev and evals only, see agents/observability/tracing.py), the backend's run_id links the trace to
     #its orchestration row in the DB
     addMetadata(target=target, llm=llm, freeResultShown=freeResultShown, forceOptimizer=forceOptimizer,
                 dbRunId=getattr(hook, "run_id", None))

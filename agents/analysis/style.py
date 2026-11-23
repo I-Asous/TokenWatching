@@ -1,8 +1,13 @@
 from dataclasses import dataclass, field
-from agents.auditor import loadNlp, BREVITY_WORDS, THOROUGH_WORDS
-from agents.intent import looksEnglish, WANT_VERBS
-from agents.locks import CODE_BLOCK_RE
-from agents.vagueness import proseOf
+from agents.analysis.intent import looksEnglish, WANT_VERBS
+from agents.analysis.vagueness import proseOf
+from agents.text.nlp import loadNlp
+from agents.text.patterns import CODE_BLOCK_RE
+
+#Words asking for brevity and for thoroughness. They're read as one length requirement ("It shouldn't be
+#long." asks for the same as "Keep it short."), which auditor.findRepeatedRequirements uses to catch a length asked twice
+BREVITY_WORDS = frozenset({"short", "brief", "briefly", "quick", "quickly", "concise", "concisely"})
+THOROUGH_WORDS = frozenset({"long", "detailed", "lengthy", "thorough", "comprehensive"})
 
 #What the prompt asks the answer to be like, as (family, group, words). A rewrite may merge the words of one
 #group ("polished and businesslike" -> "professional"), but has to keep every group: "friendly but professional"

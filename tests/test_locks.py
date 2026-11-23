@@ -1,9 +1,10 @@
 """
-Offline unit tests for the lock check (agents/locks.py). No API calls
+Offline unit tests for the lock check (agents/analysis/locks.py). No API calls
 """
 import pytest
-from agents import auditor, locks
-from agents.locks import extractLocks, findBrokenLocks
+from agents.audit import auditor
+from agents.analysis import locks
+from agents.analysis.locks import extractLocks, findBrokenLocks
 
 SQL_PROMPT = ("You write SQL for our `orders` table. "
               "Always use parameterized queries to prevent SQL injection. "

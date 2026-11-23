@@ -2,7 +2,7 @@
 The Overseer, the fourth agent: a goal-based loop that teaches the Validator from its mistakes, a little like RLHF
 but with no training. The reward is the label on each calibration pair (scripts/calibrate_judges.py: a known-good
 rewrite should pass, a known-bad one should fail). What the Validator learns is a lesson memory
-(config/lessons.jsonl, agents/lessons.py) that it reads on later calls. Its prompts and thresholds never change.
+(config/lessons.jsonl, agents/validate/lessons.py) that it reads on later calls. Its prompts and thresholds never change.
 
 The Overseer makes no model calls of its own. It reads the Validator's saved verdicts (no calls), groups the wrong
 ones by mutation or category, and writes a lesson from a fixed rule and one labeled example (no calls). Only checking
@@ -44,11 +44,11 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 load_dotenv(REPO / ".env")
 
-from agents.lessons import (LESSONS_FILE, Lesson, LessonExample, readLessons, selectLessons,  # noqa: E402
+from agents.validate.lessons import (LESSONS_FILE, Lesson, LessonExample, readLessons, selectLessons,  # noqa: E402
                             writeLessons)
-from agents.llm_calls import LLMCall  # noqa: E402
-from agents.prompt_types import combineProfiles  # noqa: E402
-from agents.validator import (VALIDATOR_MODEL, VALIDATOR_SYSTEM_PROMPT, ValidatorReplyError,  # noqa: E402
+from agents.llm.calls import LLMCall  # noqa: E402
+from agents.analysis.prompt_types import combineProfiles  # noqa: E402
+from agents.validate.validator import (VALIDATOR_MODEL, VALIDATOR_SYSTEM_PROMPT, ValidatorReplyError,  # noqa: E402
                               buildUserMessage, validatePrompt)
 
 RESULTS_DIR = REPO / "evals" / "results"

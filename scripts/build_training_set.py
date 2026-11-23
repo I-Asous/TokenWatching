@@ -55,8 +55,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from agents.locks import QUOTE_RE, splitSentences  # noqa: E402
-from agents.optimizer import findRewriteProblems  # noqa: E402
+from agents.analysis.locks import QUOTE_RE, splitSentences  # noqa: E402
+from agents.rewrite.optimizer import findRewriteProblems  # noqa: E402
 from scripts import build_eval_set  # noqa: E402
 from scripts.build_eval_set import Core, render  # noqa: E402
 from scripts.calibrate_judges import (ADDITIONS, changeNumber, dropConstraint, dropDetail, flipNegation,  # noqa: E402

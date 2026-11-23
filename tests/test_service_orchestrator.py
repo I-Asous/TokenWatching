@@ -5,9 +5,9 @@ conftest.py puts backend/ on the path.
 import pytest
 import repository.client
 from service import orchestrator as service
-from agents.llm_calls import LLMCall, runApiKey
-from agents.optimizer import OptimizationResult
-from agents.validator import ValidationResult
+from agents.llm.calls import LLMCall, runApiKey
+from agents.rewrite.optimizer import OptimizationResult
+from agents.validate.validator import ValidationResult
 from schema.context import ContextCreate
 
 VALIDATOR_CALL = LLMCall(agent="validator", model="claude-haiku-5-5", inputTokens=300, outputTokens=40,

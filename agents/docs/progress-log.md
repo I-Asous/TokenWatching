@@ -1,10 +1,10 @@
 # Agents — Progress Log
 
-This README tracks what's been built in `agents/`, why specific decisions were made, and bugs encountered along the way (and how they were fixed). Keep this updated as agents are built — it doubles as documentation for the team and as notes for the final write-up.
+This log tracks what's been built in `agents/`, why specific decisions were made, and bugs encountered along the way (and how they were fixed). Keep this updated as agents are built — it doubles as documentation for the team and as notes for the final write-up. Entries from before 11/22/2026 may name files by their old flat names (`auditor.py`, `llm_calls.py`); `agents/README.md` maps them to the current packages.
 
 ---
 
-## Agent 1 — Auditor (`auditor.py`)
+## Agent 1 — Auditor (`audit/auditor.py`)
 
 ### Status: Issues come back as structured findings placed on the Optimizer's sentence numbers, and severity rates what could be cut (11/15/2026). Core logic working. Rule checks now include textstat readability and spaCy grammar checks (10/18/2026). `llmReview()` reworked: structured reply, error handling, caching, `claude-haiku-5-5` (10/14/2026)
 
@@ -25,7 +25,7 @@ The spaCy checks need the English model: `pip install -r requirements.txt` then 
 ### Design decisions
 
 - **Tiered analysis (rule-based first, LLM only when needed):** since Agent 1's whole job is flagging wasted tokens, it shouldn't itself waste tokens doing so itself. Cheaper, deterministic checks run first (token-to-word ratio, removable politeness/filler tokens, excessive blank lines). The LLM review only fires if the prompt has at least `LLM_REVIEW_MIN_TOKENS` (150) tokens and none of the rule-based checks caught anything ie there might be subtler issues.
-- **Plain functions, not a class:** originally tried wrapping everything in a `@dataclass class Auditor` with methods... reverted this. None of the functions need shared state (so no `self.something` is used across calls), thus plain top-level functions are simpler and match how the orchestrator will call this file later (`from agents.auditor import auditPrompt`).
+- **Plain functions, not a class:** originally tried wrapping everything in a `@dataclass class Auditor` with methods... reverted this. None of the functions need shared state (so no `self.something` is used across calls), thus plain top-level functions are simpler and match how the orchestrator will call this file later (`from agents.audit.auditor import auditPrompt`).
 - **`AuditResult` is a separate dataclass, data only:** keeps the "what data comes back" separate from "how it's calculated". Overall its just cleaner to reason about and test.
 - **Token counting is shared, not owned by Agent 1:** `countTokens()` used to live here. It moved to `tokens.py` so Agents 1 and 2 count the same way for the same target, and the result is cached between them.
 - **`estimateCost()` returns the unrounded value:** rounding happens where the number is displayed (e.g. `formatComparisonTable()` formats with 3 decimals). Rounding inside the function made every normal prompt cost `0.0`.
@@ -81,7 +81,7 @@ The spaCy checks need the English model: `pip install -r requirements.txt` then 
 
 ### Tests (`tests/test_auditor.py`)
 
-Offline unit tests. They need no API key and never call Claude. Run from the repo root with `pytest` (`pytest.ini` puts the repo root on the path, so tests import the agents as `from agents import auditor`).
+Offline unit tests. They need no API key and never call Claude. Run from the repo root with `pytest` (`pytest.ini` puts the repo root on the path, so tests import the agents as `from agents.audit import auditor`).
 
 | Test                                                     | Checks                                                                        |
 | -------------------------------------------------------- | ----------------------------------------------------------------------------- |
@@ -105,10 +105,10 @@ Replaced the old pylint-only workflow (which was failing on every PR at a 5.61/1
 - **CI (`.github/workflows/ci.yml`)** runs on every PR and push to `main`: pylint + `pytest` on Python 3.12/3.13/3.14, plus separate jobs for the dashboard (lint + build) and the extension (manifest check + zip packaging)
 - **Pylint gate:** `pylintrc.toml` sets `fail-under = 4.0` (lowered from 8.0; the current score is about 6.2), so CI passes today but fails if code quality drops. Raise this as the existing warnings in `auditor.py` are cleaned up (missing docstrings, trailing whitespace, and the `"""..."""` comment blocks above functions, which pylint flags as `pointless-string-statement`. Moving them *inside* the function as docstrings fixes both)
 - **Dev dependencies:** `pip install -r requirements-dev.txt` installs the runtime deps plus `pylint` and `pytest`
-- **Validator (Agent 3):** `tests/test_validator.py` runs offline in CI with a fake client (same pattern as the optimizer tests). `tests/test_validator_live.py` calls the real API to check the validator still passes a filler-only rewrite and fails one that drops a constraint. These tests are marked `live`, are skipped by default (`pytest.ini` sets `-m "not live"`), and run in `.github/workflows/validator-live.yml` on manual dispatch or when `agents/validator.py` changes on `main`. That workflow needs the `ANTHROPIC_API_KEY` repo secret. To run them locally: `pytest -m live`
+- **Validator (Agent 3):** `tests/test_validator.py` runs offline in CI with a fake client (same pattern as the optimizer tests). `tests/test_validator_live.py` calls the real API to check the validator still passes a filler-only rewrite and fails one that drops a constraint. These tests are marked `live`, are skipped by default (`pytest.ini` sets `-m "not live"`), and run in `.github/workflows/validator-live.yml` on manual dispatch or when `agents/validate/validator.py` changes on `main`. That workflow needs the `ANTHROPIC_API_KEY` repo secret. To run them locally: `pytest -m live`
 - **Releases:** bump `version` in `manifest.json`, then push a matching tag (`git tag v1.1 && git push origin v1.1`), and a GitHub Release with the extension zip is created automatically
 
-## Agent 2 — Optimizer (`optimizer.py`)
+## Agent 2 — Optimizer (`rewrite/optimizer.py`)
 
 ### Status: Two refusals for the same reason end the run, and a prompt sent only for the Optimizer's own look gets 2 turns (11/15/2026, not yet confirmed with an LLM eval run). Submits edits to numbered sentences instead of a full rewrite (11/10/2026, eval `phase7-edits`). Thinking off, and the minimum saving stated in the message up front (11/4/2026, not yet confirmed with an eval run). Moved to `claude-haiku-5-5` (11/4/2026). The Validator and the minimum saving now run inside the tool loop, so the model revises after a Validator rejection in the same conversation (11/3/2026). Tool-using agent since 10/30/2026. Earlier: structured outputs, worked examples, edge-case hardening (10/4/2026)
 
@@ -193,8 +193,8 @@ If the LLM marks the prompt as already concise, refuses, is cut off, or gets no 
 ### Example
 
 ```python
-from agents.auditor import auditPrompt
-from agents.optimizer import optimizePrompt, formatComparisonTable
+from agents.audit.auditor import auditPrompt
+from agents.rewrite.optimizer import optimizePrompt, formatComparisonTable
 
 prompt = ("Please, could you kindly help me write a short story? I would really "
           "appreciate it if you could make it about a dragon. Thank you so much!")
@@ -295,7 +295,7 @@ Offline, no API key needed. The fake client records the request and returns a ca
 | `test_system_prompt_is_cacheable`                        | The system prompt is long enough to be cached, with margin                                                          |
 | `test_examples_do_not_reuse_main_cases`                  | No example reuses a prompt from the `__main__` cases                                                              |
 
-## Agent 3 — Validator (`validator.py`)
+## Agent 3 — Validator (`validate/validator.py`)
 
 ### Status: Pass/fail decided by the severity of each lost item, no model-written score, no per-type pass score (11/15/2026, not yet confirmed with an LLM eval run: rerun calibration-large before shipping). Structured verdict on `claude-haiku-5-5` at effort `low` (11/4/2026). Core logic working and tested in CI, called by the orchestrator (10/1/2026)
 
@@ -314,8 +314,8 @@ Takes the original prompt and Agent 2's rewrite, asks Claude whether the rewrite
 ### Example
 
 ```python
-from agents.optimizer import optimizePrompt
-from agents.validator import validatePrompt
+from agents.rewrite.optimizer import optimizePrompt
+from agents.validate.validator import validatePrompt
 
 prompt = "Please, could you kindly help me write a short story about a dragon? Thank you so much!"
 optimized = optimizePrompt(prompt).optimizedPrompt     # Agent 2
@@ -377,7 +377,7 @@ print(result.qualityScore, result.passed, result.reasoning)
 
 Live tests (`tests/test_validator_live.py`, run with `pytest -m live`, need `ANTHROPIC_API_KEY`): `test_filler_removal_passes`, `test_dropped_constraint_fails`.
 
-## Token counting (`tokens.py`)
+## Token counting (`llm/tokens.py`)
 
 ### Status: Working and tested offline, used by Agents 1 and 2 (10/2/2026)
 
@@ -420,7 +420,7 @@ The fake client's `count_tokens` returns one token per word plus a fixed framing
 | `test_countTokens_claude_falls_back_on_api_error` | A failed `count_tokens` call gives the local estimate instead of crashing |
 | `test_countTokens_unknown_target`                 | An unknown target raises `ValueError`                                     |
 
-## Orchestrator (`orchestrator.py`)
+## Orchestrator (`pipeline/orchestrator.py`)
 
 ### Status: LLM pass is opt-in from the backend (11/4/2026). Pipeline working and tested offline. Target-aware, retries carry the rejected rewrite (10/4/2026)
 
@@ -473,17 +473,17 @@ The steps:
 From the repo root, with `ANTHROPIC_API_KEY` exported in the shell:
 
 ```
-python -m agents.orchestrator
+python -m agents.pipeline.orchestrator
 ```
 
-`python agents/orchestrator.py` does not work (see the first row of the bugs table).
+`python agents/pipeline/orchestrator.py` does not work (see the first row of the bugs table).
 
 The run prints the original and final prompt, the audit severity and issues, then a JSON summary: one entry per attempt (score, passed, reason) plus `changes`, `tokensSaved` and `percentSaved` when a rewrite was accepted.
 
 ### Example
 
 ```python
-from agents.orchestrator import runPipeline
+from agents.pipeline.orchestrator import runPipeline
 
 result = runPipeline("Please, could you kindly help me write a short story? I would really "
                      "appreciate it if you could make it about a dragon. Thank you so much!")
@@ -510,7 +510,7 @@ Pass `target="claude"` to count with Claude's tokenizer.
 
 | Bug                                                                                                                                                 | Cause                                                                                                                                                                                                                                                                      | Fix                                                                                                                                                                                                                                                                                          |
 | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ModuleNotFoundError: No module named 'auditor'` when running `pytest`, so `tests/test_optimizer.py` could not be collected and CI would fail | `orchestrator.py` and `optimizer.py` imported the other agents as `from auditor import ...`. That only works when a file inside `agents/` is run directly. `pytest` runs from the repo root, where the modules are `agents.auditor`, `agents.optimizer`, ... | Changed the imports to `from agents.auditor import ...` in both files (the form `optimizer.py` used before). The orchestrator is now run with `python -m agents.orchestrator` from the repo root                                                                                       |
+| `ModuleNotFoundError: No module named 'auditor'` when running `pytest`, so `tests/test_optimizer.py` could not be collected and CI would fail | `orchestrator.py` and `optimizer.py` imported the other agents as `from auditor import ...`. That only works when a file inside `agents/` is run directly. `pytest` runs from the repo root, where the modules are `agents.audit.auditor`, `agents.rewrite.optimizer`, ... | Changed the imports to `from agents.audit.auditor import ...` in both files (the form `optimizer.py` used before). The orchestrator is now run with `python -m agents.pipeline.orchestrator` from the repo root                                                                                       |
 | `wasOptimized = True` with 0 tokens saved                                                                                                         | If Agent 2 returned the prompt unchanged, Agent 3 passed it automatically (identical prompts) and it was reported as an optimization. If Agent 2 returned a longer rewrite that Agent 3 passed, the longer prompt became `finalPrompt`                                   | The loop stops when `optimizationResult.tokensSaved == 0`, before calling Agent 3, and the original is returned with `wasOptimized = False`                                                                                                                                              |
 | Every attempt would fail validation and the pipeline would always return the original after 3 attempts (6 LLM calls for nothing)                    | Agent 3's reply was cut off before the `SCORE:` line (`max_tokens=300` with the new ReAcT steps), so each rewrite parsed as a fail                                                                                                                                     | Raised `max_tokens` to 1024 in `validator.py` (see the Agent 3 table). Not confirmed with a live run yet                                                                                                                                                                                 |
 | Testing the pipeline without an API key                                                                                                             | `runPipeline()` makes up to 7 Claude calls through the three agents                                                                                                                                                                                                      | Tests replace `auditPrompt`, `optimizePrompt` and `validatePrompt` on the `orchestrator` module with fakes (`monkeypatch`). The fakes return set results and record their arguments, so the tests check the order of calls, what is passed between agents, and when the loop stops |
@@ -548,7 +548,7 @@ Current result: `63 passed, 2 deselected` across all five offline test files (au
 
 ---
 
-## Private data redaction (`redaction.py`)
+## Private data redaction (`llm/redaction.py`)
 
 ### Status: Working and tested offline, and checked once against the real API (11/16/2026): the Optimizer kept every placeholder and neither call's request or reply held a raw value. Not yet run over the full eval set
 
@@ -614,7 +614,7 @@ Where it applies:
 
 ---
 
-## Tracing: local, OpenTelemetry or LangSmith (`tracing.py`, `local_tracing.py`, `otel_tracing.py`)
+## Tracing: local, OpenTelemetry or LangSmith (`observability/tracing.py`, `observability/local.py`, `observability/otel.py`)
 
 ### Status: OpenTelemetry backend with the GenAI semantic conventions added, safe for production with content capture off (11/16/2026). Local SQLite tracing and the `scripts/traces.py` viewer added (11/15/2026). LangSmith tracing wired up for dev and eval runs (11/10/2026). Neither is used in production
 
@@ -732,7 +732,7 @@ Eval runs: each case is one `evalCase` trace (in the opt-in flow, both passes ar
 
 ---
 
-## Intent detection (`intent.py`)
+## Intent detection (`analysis/intent.py`)
 
 ### Status: Working and tested offline, used by the orchestrator for must-preserve lists and the local task check (10/22/2026)
 
@@ -778,7 +778,7 @@ The orchestrator uses it in two places:
 
 ---
 
-## Style requirements (`style.py`)
+## Style requirements (`analysis/style.py`)
 
 ### Status: Working and tested offline. Used for the must-preserve list and as a local check on every rewrite (11/8/2026). Not yet confirmed with an LLM eval run
 
@@ -825,7 +825,7 @@ It's used in two places:
 
 ---
 
-## Vagueness detection (`vagueness.py`)
+## Vagueness detection (`analysis/vagueness.py`)
 
 ### Status: Working and tested offline. The report is on every `OrchestrationResult` and in the backend response; the extension asks its questions under a vague result and sends the answers back (11/18/2026)
 
@@ -875,7 +875,7 @@ Missing slots depend on the task (`intent.py`): fix needs the input and what goe
 
 ---
 
-## LLM call records (`llm_calls.py`)
+## LLM call records (`llm/calls.py`)
 
 ### Status: Wired into the backend (11/8/2026). Every Optimizer turn and Validator call is saved to the `llm_call` table. Checked with one live `scripts/run_pipeline.py` run
 
@@ -897,7 +897,7 @@ Missing slots depend on the task (`intent.py`): fix needs the input and what goe
 
 ---
 
-## Agent 4: the Overseer (`scripts/oversee.py`, `agents/lessons.py`)
+## Agent 4: the Overseer (`scripts/oversee.py`, `agents/validate/lessons.py`)
 
 Added 11/17/2026. A goal-based loop that teaches the Validator from its mistakes, a little like RLHF but with no training: the reward is the label on each calibration pair, and what changes is a lesson memory the Validator reads, never its prompt or thresholds.
 

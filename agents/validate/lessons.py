@@ -15,12 +15,13 @@ from dataclasses import dataclass, field, asdict
 from functools import lru_cache
 from pathlib import Path
 
-from agents.tokens import localTokenCount
+from agents.llm.tokens import localTokenCount
+from agents.paths import CONFIG_DIR
 
 logger = logging.getLogger(__name__)
 
 #In config/, which the backend's image copies (Dockerfile), so the lessons reach production with the code
-LESSONS_FILE = Path(__file__).resolve().parent.parent / "config" / "lessons.jsonl"
+LESSONS_FILE = CONFIG_DIR / "lessons.jsonl"
 LESSONS_ENV = "VALIDATOR_LESSONS"
 #Most lessons added to one Validator call, and most tokens they may take together. Each lesson is a rule and a
 #short example, so two fit in a few hundred tokens: about $0.00003 a call at Haiku 5.5's input price

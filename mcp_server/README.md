@@ -86,7 +86,7 @@ npx @modelcontextprotocol/inspector .venv/bin/python mcp_server/server.py
 ## Notes
 
 - **Logging goes to stderr.** stdout carries the protocol, so nothing in the server may print to it.
-- **Tracing:** with LangSmith, local or OpenTelemetry tracing turned on in `.env` (`agents/tracing.py`), runs are traced and tagged `mcp`.
+- **Tracing:** with LangSmith, local or OpenTelemetry tracing turned on in `.env` (`agents/observability/tracing.py`), runs are traced and tagged `mcp`.
   With `OTEL_TRACING=true`, each call is one trace from the MCP SDK's `tools/call <tool>` span down to every
   pipeline step and Claude call, and a client that sends W3C trace context in `_meta` gets the server's spans in its
   own trace.

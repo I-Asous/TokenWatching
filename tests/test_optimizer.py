@@ -10,10 +10,11 @@ try:
 except ImportError:
     import httpx
 from anthropic import APIConnectionError
-from agents import optimizer
-from agents import tokens as optimizer_tokens, validator as optimizer_validator
-from agents.optimizer import OptimizationResult, Rewrite, RejectedAttempt
-from agents.edits import applyEdits, numberSentences, splitSentences
+from agents.rewrite import optimizer
+from agents.llm import tokens as optimizer_tokens
+from agents.validate import validator as optimizer_validator
+from agents.rewrite.optimizer import OptimizationResult, Rewrite, RejectedAttempt
+from agents.rewrite.edits import applyEdits, numberSentences, splitSentences
 
 #Heads the numbered prompt at the end of every Optimizer message
 HEADER = optimizer.PROMPT_HEADER
@@ -763,7 +764,7 @@ def test_clients_are_set_for_a_waiting_person():
 
 #The Auditor's findings are listed with the sentence numbers the prompt is shown with, in place of the plain issues
 def test_buildUserMessage_lists_findings_with_sentence_numbers():
-    from agents.auditor import AuditFinding, FindingSpan, FINDING_FILLER, FINDING_WORDY_PHRASES, FINDING_ADVERBS
+    from agents.audit.auditor import AuditFinding, FindingSpan, FINDING_FILLER, FINDING_WORDY_PHRASES, FINDING_ADVERBS
     findings = [
         AuditFinding(FINDING_FILLER, "About 6 of 20 tokens are filler: 'Hi!'", True, "About 6 of 20 tokens are filler",
                      (FindingSpan("Hi!", (1,)), FindingSpan("just", (2,)), FindingSpan("just", (2,)))),
@@ -780,7 +781,7 @@ def test_buildUserMessage_lists_findings_with_sentence_numbers():
 
 #Past MAX_SPANS_PER_FINDING the rest of a finding's spans are counted, not listed
 def test_renderFinding_caps_spans():
-    from agents.auditor import AuditFinding, FindingSpan, FINDING_FILLER
+    from agents.audit.auditor import AuditFinding, FindingSpan, FINDING_FILLER
     spans = tuple(FindingSpan(f"word{n}", (n,)) for n in range(1, optimizer.MAX_SPANS_PER_FINDING + 3))
     line = optimizer.renderFinding(AuditFinding(FINDING_FILLER, "m", True, "Filler", spans))
     assert line.endswith("; and 2 more")
@@ -788,7 +789,7 @@ def test_renderFinding_caps_spans():
 
 #A real audit's findings reach the LLM request, numbered like the prompt below them
 def test_optimizePrompt_sends_findings(monkeypatch):
-    from agents.auditor import auditPrompt
+    from agents.audit.auditor import auditPrompt
     prompt = "Hi there! Could you please write a short poem about the sea? Thanks so much!"
     captured = {}
     def fakeCall(*args, **kwargs):

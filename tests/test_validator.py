@@ -4,8 +4,8 @@ Offline unit tests for third agent
 import json
 from types import SimpleNamespace
 import pytest
-from agents import validator
-from agents.validator import ValidationResult
+from agents.validate import validator
+from agents.validate.validator import ValidationResult
 
 
 #Fake Anthropic client that records the request and returns a canned reply
@@ -135,7 +135,7 @@ def test_system_prompt_states_the_pass_rule():
 #The cached system prompt alone clears Haiku 5.5's 512-token cache minimum with margin (estimated offline: the local
 #count times tokens.CLAUDE_TOKEN_RATIO), so a trimmed prompt can't silently stop caching
 def test_system_prompt_is_cacheable():
-    from agents import tokens
+    from agents.llm import tokens
     claudeTokens = tokens.localTokenCount(validator.VALIDATOR_SYSTEM_PROMPT) * tokens.CLAUDE_TOKEN_RATIO
     assert claudeTokens > 512 * 1.2
 

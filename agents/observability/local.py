@@ -1,7 +1,7 @@
 """
-Local tracing: LangSmith-style traces kept in a SQLite file on this machine (agents/readme.md, "Tracing").
+Local tracing: LangSmith-style traces kept in a SQLite file on this machine (agents/docs/progress-log.md, "Tracing").
 
-agents/tracing.py dispatches here when LOCAL_TRACING=true. Every traced call becomes a span nested under the one
+agents/observability/tracing.py dispatches here when LOCAL_TRACING=true. Every traced call becomes a span nested under the one
 running when it started, so one runPipeline call is one tree: audit, local rewrite, Optimizer turns, tools,
 Validator. Each Claude API call is an "llm" span holding the full request and reply (llmSpan, used by
 llm_calls.createMessage). Browse them with scripts/traces.py (list, show, serve).
@@ -25,9 +25,11 @@ from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 
+from agents.paths import EVALS_DIR
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_DB = Path(__file__).resolve().parent.parent / "evals" / "traces.sqlite"
+DEFAULT_DB = EVALS_DIR / "traces.sqlite"
 #Longest JSON kept for one span's inputs or outputs. Past it, a preview is kept instead, so one huge pasted document
 #can't bloat the file. A whole Optimizer turn (system prompt, tools and conversation) is ~40,000 characters
 MAX_FIELD_CHARS = 1_000_000
