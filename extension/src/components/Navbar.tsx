@@ -17,10 +17,16 @@ function Navbar({ active, onChange }: NavbarProps) {
     <nav className="navbar">
       {TABS.map((tab) => (
         <button
+          type="button"
           key={tab.id}
-          className={active === tab.id ? 'nav-item active' : 'nav-item'}
+          className={`nav-item${tab.id === 'prompt' ? ' nav-item-optimize' : ''}${active === tab.id ? ' active' : ''}`}
+          aria-current={active === tab.id ? 'page' : undefined}
           onClick={() => onChange(tab.id)}
         >
+          {tab.id === 'prompt' && <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true" focusable="false">
+            <path d="M12 3l2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4L12 3Z" />
+          </svg>}
           {tab.label}
         </button>
       ))}
