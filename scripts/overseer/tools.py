@@ -1,5 +1,5 @@
 """
-Tools the Overseer (scripts/oversee.py) can call to look at the Validator's mistakes more closely, all free: no API
+Tools the Overseer (scripts/overseer/oversee.py) can call to look at the Validator's mistakes more closely, all free: no API
 call is made. The MCP server mcp_server/overseer.py exposes them, so an agent such as Claude Code can drive the loop:
 pick what to look at, see why the Validator was wrong, and make more labeled pairs where a group is too small.
 
@@ -25,15 +25,15 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from agents.validate.lessons import readLessons, selectLessons  # noqa: E402
 from agents.observability.local import dbPath  # noqa: E402
-from scripts.oversee import (CACHE_FILE, CALIBRATION_FILE, EXTRA_PAIRS_FILE, FALSE_REJECT, MISSED_LOSS,  # noqa: E402
-                             RESULTS_DIR, Evaluator, VerdictCache, inHeldOut, isMistake, loadAllPairs, mistakeGroups,
-                             savedRejected)
+from scripts.overseer.oversee import (CACHE_FILE, CALIBRATION_FILE, EXTRA_PAIRS_FILE, FALSE_REJECT,  # noqa: E402
+                                      MISSED_LOSS, RESULTS_DIR, Evaluator, VerdictCache, inHeldOut, isMistake,
+                                      loadAllPairs, mistakeGroups, savedRejected)
 
 EMBED_RECORDS = RESULTS_DIR / "calibration-large-embed.jsonl"
 NLI_RECORDS = RESULTS_DIR / "calibration-large-nli.jsonl"

@@ -22,9 +22,9 @@ The Validator isn't deterministic, so a lesson kept on a small group can be luck
 was kept on (metrics), and any can be retired by hand in config/lessons.jsonl.
 
 Usage:
-python3 scripts/oversee.py --dry-run                         # baseline, mistakes, candidate lessons, est. cost
-python3 scripts/oversee.py [--max-calls 300] [--budget-usd 0.10] [--max-iterations 6]
-                           [--goal-catch 0.95] [--goal-false-alarm 0.03] [--records PATH]
+python3 scripts/overseer/oversee.py --dry-run                # baseline, mistakes, candidate lessons, est. cost
+python3 scripts/overseer/oversee.py [--max-calls 300] [--budget-usd 0.10] [--max-iterations 6]
+                                    [--goal-catch 0.95] [--goal-false-alarm 0.03] [--records PATH]
 """
 import argparse
 import datetime
@@ -40,7 +40,7 @@ from pathlib import Path
 from anthropic import APIError
 from dotenv import load_dotenv
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 load_dotenv(REPO / ".env")
 
@@ -53,7 +53,7 @@ from agents.validate.validator import (VALIDATOR_MODEL, VALIDATOR_SYSTEM_PROMPT,
 
 RESULTS_DIR = REPO / "evals" / "results"
 CALIBRATION_FILE = RESULTS_DIR / "calibration-large.jsonl"
-#Pairs the Overseer generated for itself (scripts/overseer_tools.generatePairs), judged on the first run that uses them
+#Pairs the Overseer generated for itself (scripts/overseer/tools.py generatePairs), judged on the first run that uses them
 EXTRA_PAIRS_FILE = RESULTS_DIR / "overseer-pairs.jsonl"
 CACHE_FILE = REPO / "evals" / "validator_cache.sqlite"
 HELD_OUT_PERCENT = 30
@@ -596,12 +596,12 @@ def dryRun(pairs: list[dict], existing: list[Lesson], evaluator: Evaluator, held
 
 
 """
-* @brief Makes the day's new labeled pairs (overseer_tools.generatePairs), with no API call.
+* @brief Makes the day's new labeled pairs (tools.generatePairs), with no API call.
 * @post Up to n pairs, shared evenly by every mutation and good rewrites, with today's date as the seed so each day
 *       starts from other cases. A kind with nothing new left gives none. Returns how many were made per kind.
 """
 def generateDaily(n: int, out: Path, records: Path) -> dict[str, int]:
-    from scripts.overseer_tools import GOOD, generatePairs  # pylint: disable=import-outside-toplevel
+    from scripts.overseer.tools import GOOD, generatePairs  # pylint: disable=import-outside-toplevel
     kinds = [*MUTATION_LESSONS, GOOD]
     share = -(-n // len(kinds))
     seed = datetime.date.today().toordinal()

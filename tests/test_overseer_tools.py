@@ -1,5 +1,5 @@
 """
-Offline tests for the Overseer's free tools (scripts/overseer_tools.py) and their MCP server (mcp_server/overseer.py).
+Offline tests for the Overseer's free tools (scripts/overseer/tools.py) and their MCP server (mcp_server/overseer.py).
 Records, generated pairs, the verdict cache and the trace store are temporary files; local judges are faked.
 """
 import json
@@ -11,8 +11,8 @@ from mcp import Client
 
 from agents.validate.lessons import Lesson, LessonExample
 from mcp_server import overseer as overseerServer
-from scripts import overseer_tools as tools
-from scripts.oversee import VerdictCache, requestKey
+from scripts.overseer import tools
+from scripts.overseer.oversee import VerdictCache, requestKey
 
 
 def pair(pairId, label, rejected, mutation=None, category="filler", **extra):

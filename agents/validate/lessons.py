@@ -1,6 +1,6 @@
 """
 The Overseer's lesson memory: short corrections the Validator is shown on its next calls, learned offline from
-its mistakes on labeled pairs (scripts/oversee.py). Nothing here makes an API call: lessons are read from
+its mistakes on labeled pairs (scripts/overseer/oversee.py). Nothing here makes an API call: lessons are read from
 config/lessons.jsonl and picked for a prompt by local word overlap, so they cost only the input tokens they add.
 
 A lesson is a rule ("A flipped negation is a meaningful loss") and one labeled example of it. Only lessons the

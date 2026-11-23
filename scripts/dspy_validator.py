@@ -56,7 +56,7 @@ from agents.validate.validator import (VALIDATOR_EFFORT, VALIDATOR_MAX_TOKENS, V
                               VALIDATOR_SYSTEM_PROMPT, LostItem, ValidatorReplyError, callValidatorLLM)
 from scripts.build_training_set import OUTPUT as TRAINING_FILE  # noqa: E402
 from scripts.eval_baseline import RESULTS_DIR, rate, usd, wilsonInterval  # noqa: E402
-from scripts.oversee import inHeldOut  # noqa: E402
+from scripts.overseer.oversee import inHeldOut  # noqa: E402
 
 SEED = 11
 #The model that proposes new instructions (SIMBA's prompt_model, GEPA's reflection_lm): reading why verdicts went

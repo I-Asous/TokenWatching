@@ -24,8 +24,8 @@ def test_the_built_set_has_no_mistakes_or_leaks(pairs):
 
 def test_the_written_file_matches_the_build(pairs):
     written = [json.loads(line) for line in training.OUTPUT.read_text(encoding="utf-8").splitlines() if line.strip()]
-    assert [(pair["id"], pair["label"], pair["prompt"], pair["rewrite"]) for pair in written] == \
-           [(pair["id"], pair["label"], pair["prompt"], pair["rewrite"]) for pair in pairs], \
+    assert [(pair["id"], pair["label"], pair["prompt"], pair["rewrite"], pair.get("reference")) for pair in written] == \
+           [(pair["id"], pair["label"], pair["prompt"], pair["rewrite"], pair["reference"]) for pair in pairs], \
            "evals/training/pairs.jsonl is stale: run python3 scripts/build_training_set.py"
 
 
@@ -88,3 +88,15 @@ def test_a_copied_eval_prompt_is_reported_as_a_leak():
 
 def test_no_waste_or_addition_is_shared_with_the_evals():
     assert not [problem for problem in training.findLeaks([]) if problem.startswith("waste shared")]
+
+
+def test_every_composed_bad_pair_has_a_good_twin_it_was_broken_from(pairs):
+    #A reference is the faithful rewrite the bad one was made from: it must not be the bad rewrite, and when it is
+    #also in the set it must be labeled good
+    labels = {(pair["prompt"], pair["rewrite"]): pair["label"] for pair in pairs}
+    composed = [pair for pair in pairs if pair["label"] == "bad" and pair["source"] == "train-composed"]
+    assert composed
+    for pair in composed:
+        assert pair["reference"] and pair["reference"].strip() != pair["rewrite"].strip(), pair["id"]
+        assert labels.get((pair["prompt"], pair["reference"]), "good") == "good", pair["id"]
+    assert all(pair["reference"] is None for pair in pairs if pair["label"] == "good")

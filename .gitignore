@@ -24,7 +24,7 @@ dist/
 # Local trace store (agents/observability/local.py), holds prompts in plain text
 evals/traces.sqlite*
 
-# The Overseer's verdict cache (scripts/oversee.py), holds prompts in plain text
+# The Overseer's verdict cache (scripts/overseer/oversee.py), holds prompts in plain text
 evals/validator_cache.sqlite*
 
 # An eval run's records while it runs (scripts/eval_baseline.py), moved to <label>.jsonl when it finishes
@@ -35,3 +35,6 @@ evals/dspy_cache/
 
 # Local caches (DSPy, trace store, verdict cache), hold prompts in plain text
 .cache/
+
+# Trained models (scripts/train_nli_lora.py), several hundred MB each
+models/
