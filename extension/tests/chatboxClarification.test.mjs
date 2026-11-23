@@ -155,13 +155,14 @@ test("Chatbox shows the pipeline's exact vagueness questions instead of custom c
 test("answers rerun the original prompt separately and allow the pipeline to incorporate missing facts", async () => {
   const final = { ...firstResult, finalPrompt: "Plan the community garden project and assign planting tasks to volunteers.",
     vagueness: { level: "clear", questions: [] } };
-  const app = chatbox([firstResult, final]);
+  const app = chatbox([{ ...firstResult, prompt_id: 41 }, final]);
   await app.send();
   const answers = [{ question: firstResult.vagueness.questions[0], answer: "A community garden project." }];
   await app.answerNative(answers);
   assert.equal(app.requests.length, 2);
   assert.equal(app.requests[1].prompt, original);
   assert.equal(app.requests[1].optimizeFurther, true);
+  assert.equal(app.requests[1].prompt_id, 41, "Clarification reuses the saved prompt instead of creating a duplicate");
   assert.deepEqual(app.requests[1].answers, answers);
   assert.equal(app.nativeForm(), undefined);
   assert.deepEqual(app.applied, [final]);

@@ -41,6 +41,8 @@ type ChatTurn = {
   questions: string[];
   context: ContextCreate[];
   traceRuns: PipelineRun[];
+  promptId: number | null;
+
 };
 
 function AttachedNames({ context }: { context: ContextCreate[] }) {
@@ -210,7 +212,8 @@ function Chatbox() {
         optimizationMessage: null, details: null, stage: null,
         optimizingFurther: false, furtherDetails: null, furtherMessage: null,
         promptSource: null, applyMessage: null, answers: [], questions: [], context: previousTurn?.context ?? [],
-        traceRuns: [startPipelineRun(mode === "audit" ? "Audit" : previousTurn ? "Reoptimization" : "Optimization")] },
+        traceRuns: [startPipelineRun(mode === "audit" ? "Audit" : previousTurn ? "Reoptimization" : "Optimization")], promptId: null },
+
     ]);
 
     try {
@@ -259,10 +262,12 @@ function Chatbox() {
               status: "complete",
               wasOptimized: result.wasOptimized,
               details: result,
+              promptId: result.prompt_id ?? null,
               questions,
               promptSource,
               optimizationMessage: optimizationMessage(result),
               traceRuns: finishPipelineRun(turn.traceRuns, result.error ? "failed" : questions.length ? "needs-input" : "complete"),
+
             }
           : turn,
       ));
@@ -306,6 +311,7 @@ function Chatbox() {
     try {
       const result = await runOrchestrator(
         { prompt: turn.prompt, target: turn.target, answers, context: turn.context,
+          ...(turn.promptId ? { prompt_id: turn.promptId } : {}),
           ...(apiKey ? { optimizeFurther: true, apiKey } : {}) },
         (stage) => recordStage(turnId, stage));
       window.dispatchEvent(new Event("prompt-history-updated"));
@@ -314,7 +320,7 @@ function Chatbox() {
         : { ...item, result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized,
           optimizationMessage: optimizationMessage(result), optimizingFurther: false, answers,
           questions: clarifyingQuestions(result, answers),
-          submittedPrompt: result.originalPrompt ?? item.prompt, furtherDetails: null,
+          submittedPrompt: result.originalPrompt ?? item.prompt, promptId: result.prompt_id ?? item.promptId, furtherDetails: null,
           traceRuns: finishPipelineRun(item.traceRuns, result.error ? "failed" : clarifyingQuestions(result, answers).length ? "needs-input" : "complete"),
           furtherMessage: result.needsClarification ? optimizationMessage(result)
             : rewritten ? "Your answers were worked into the prompt." : "Your answers were added to the prompt." }));
@@ -527,6 +533,7 @@ function Chatbox() {
                         View follow-up details
                       </button>}
                     </div>
+
                   </>
                 )}
               </div>

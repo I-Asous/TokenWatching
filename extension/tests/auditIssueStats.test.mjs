@@ -22,4 +22,3 @@ test("real Auditor descriptions map to readable categories rather than quoted pr
   ];
   for (const [issue, category] of examples) assert.equal(auditIssueCategory(issue), category);
 });
-

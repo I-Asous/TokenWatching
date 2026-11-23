@@ -16,6 +16,7 @@ export type OrchestrationRequest = {
   // files already uploaded for this prompt (context.ts), sent with every run of it: each run is saved on its own
   // and the pipeline is told their names, so "this" or "the file" isn't read as missing material
   context?: ContextCreate[];
+  prompt_id?: number;
 };
 
 export type OptimizationAttempt = {
@@ -53,6 +54,8 @@ export type OrchestrationResponse = {
   questions?: string[];
   // Free ambiguity findings; optional for older saved responses.
   vagueness?: { level?: string; score?: number; questions?: string[] };
+  prompt_id?: number;
+
 };
 
 // Most questions answered for one prompt, the same as MAX_ANSWERED_QUESTIONS in agents/orchestrator.py: past it the

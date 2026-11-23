@@ -38,4 +38,3 @@ export function auditIssueCategory(issue: string): AuditIssueCategory {
   if (/^unnecessary blank lines|^(?:extra|unnecessary) whitespace|^whitespace/.test(text)) return "whitespace";
   return "other";
 }
-

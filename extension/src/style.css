@@ -3,7 +3,7 @@ body {
   color: #000000;
   width: 420px;
   margin: 0;
-  font-family: 'Inter';
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
   padding-top: 108px;
   padding-bottom: 0;
   border-radius: 10px;
@@ -29,7 +29,7 @@ h1{
   margin-left: 15px;
   margin-top: 10px;
   margin-bottom: 10px;
-  font-family: 'Inter';
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
   font-size: 30px;
   text-transform: uppercase;
   color: #000000;
@@ -75,7 +75,7 @@ h1{
 h2{
   margin-top: 10px;
   margin-bottom: 10px;
-  font-family: 'Inter';
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
   font-size: 25px;
   text-transform: uppercase;
   color: #000000;
@@ -85,7 +85,7 @@ h2{
 h4{
   margin-top: 20px;
   margin-bottom: 10px;
-  font-family: 'Inter';
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
   font-size: 15px;
   text-transform: uppercase;
   color: #000000;
@@ -118,7 +118,7 @@ border-radius: 10px;
   align-items: center;
   gap: 6px;
   font-size: 14px;
-  font-family: 'Inter';
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
 }
 
 .stats-filter input {
@@ -536,11 +536,6 @@ input:not(:placeholder-shown) + .lableLine {
   font-size: 12px;
   text-align: left;
   color: #D93025;
-}
-
-.chat-message p.turn-attachments {
-  font-size: 12px;
-  opacity: 0.8;
 }
 
 .prompt-example {
@@ -1535,65 +1530,185 @@ input:not(:placeholder-shown) + .lableLine {
   font-size: 13px;
 }
 
+/* each turn: the prompt as a bubble on the right, the result as a card under it, both lined up with the composer */
 .chat-history {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
+  margin-bottom: 16px;
 }
 
 .chat-turn {
-  margin: 0 12px;
-  padding: 10px;
-  border: 1px solid #000;
-  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 16px;
+  font-family: 'Inter', Arial, sans-serif;
   text-align: left;
-  margin-bottom: 10px;
 }
 
 .chat-message {
-  padding: 10px;
-  border-radius: 8px;
-}
-
-.user-message {
-  background: #000;
-  color: #fff;
-}
-
-.result-message {
-  margin-top: 8px;
-  background: #fff;
-  color: #000;
-  border: 1px solid #000;
-}
-
-.message-label {
-  font-size: 12px;
-  font-weight: 700;
+  color: #111111;
 }
 
 .chat-message p {
-  margin: 6px 0 0;
+  margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.message-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6B6B6B;
+}
+
+.user-message {
+  align-self: flex-end;
+  max-width: 85%;
+  box-sizing: border-box;
+  padding: 8px 12px 10px;
+  background: #F3F3F4;
+  border-radius: 12px 12px 4px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.user-message .message-label {
+  display: block;
+  margin-bottom: 2px;
+}
+
+.chat-message p.turn-attachments {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #6B6B6B;
+}
+
+.result-message {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  background: #FFFFFF;
+  border: 1px solid #E2E2E4;
+  border-radius: 12px;
+}
+
+.result-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.result-badge {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #1E6B3F;
+  background: #EAF6EF;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.chat-message p.result-text {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.chat-message p.result-note {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #555555;
+}
+
+.chat-message p.auto-apply-message {
+  color: #354A76;
+}
+
+/* the cost as one compact strip inside the result, instead of the full panel History shows */
+.result-message .prompt-cost {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  row-gap: 2px;
+  margin: 0;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: #F4FAF7;
+}
+
+.result-message .prompt-cost strong {
+  flex-basis: 100%;
+  font-size: 11px;
+  font-weight: 600;
+  color: #285D4C;
+}
+
+.result-message .prompt-cost p {
+  font-size: 12.5px;
+}
+
+.result-message .prompt-cost small {
+  flex-basis: 100%;
+  font-size: 10.5px;
+}
+
+.result-message .progress {
+  font-size: 12.5px;
+}
+
+.result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.result-actions .optimize-further-button,
+.result-actions .view-details-button {
+  margin: 0;
+}
+
+.result-actions .view-details-button {
+  padding: 6px 11px;
+  font-family: 'Inter', Arial, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  color: #111111;
+  background: #FFFFFF;
+  border: 1px solid #D4D4D8;
+  border-radius: 8px;
+}
+
+.result-actions .view-details-button:hover {
+  background: #F3F3F4;
 }
 
 .optimize-further-button {
   display: block;
   margin-top: 10px;
-  padding: 8px 12px;
-  border: 1px solid #4d60a5;
+  padding: 6px 12px;
+  border: 1px solid #111111;
   border-radius: 8px;
-  background: #5268bc;
-  color: #fff;
+  background: #111111;
+  color: #FFFFFF;
   font: inherit;
+  font-family: 'Inter', Arial, sans-serif;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
-.optimize-further-button:hover { background: #40549f; }
+.optimize-further-button:hover { background: #333333; }
 .optimize-further-button:disabled { opacity: 0.55; cursor: wait; }
-.optimize-further-button:focus-visible { outline: 2px solid #5268bc; outline-offset: 3px; }
+.optimize-further-button:focus-visible,
+.result-actions .view-details-button:focus-visible { outline: 2px solid #5268bc; outline-offset: 2px; }
 .optimize-further-button:disabled:not(:hover) { cursor: not-allowed; }
 
 .clarifying-questions {

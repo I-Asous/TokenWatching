@@ -7,10 +7,13 @@ import Settings from './pages/Settings';
 import Navbar, { type Tab } from './components/Navbar';
 import PasswordStrength from './components/PasswordStrength';
 import TabHelp from './components/TabHelp';
+import GoogleTab from './GoogleTab';
+
 import extensionLogo from '../../Logo.png';
 
 // Done with google login
 const googleDone = new URLSearchParams(window.location.search).get('google') === 'done';
+const googleTab = new URLSearchParams(window.location.search).get('google') === '1';
 if (googleDone) {
   chrome.tabs.getCurrent(async (tab) => {
     if (!tab?.id) return;
@@ -26,12 +29,13 @@ function App() {
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-in');
   const [tab, setTab] = useState<Tab>('prompt');
   if (googleDone) return null;
+  if (googleTab) return <GoogleTab />;
 
   // Open google login tab
   const openWebAppSignIn = (e: MouseEvent) => {
     if (!(e.target as HTMLElement).closest('.cl-socialButtonsBlockButton__google')) return;
     e.stopPropagation();
-    chrome.tabs.create({ url: `${import.meta.env.VITE_CLERK_SYNC_HOST}/?google=1&ext=${chrome.runtime.id}` });
+    chrome.tabs.create({ url: chrome.runtime.getURL('index.html?google=1') });
   };
 
   const workspace = (
@@ -59,7 +63,7 @@ function App() {
       </div>
 
       <Show when="signed-out">
-        <div className="Board1">
+        <div className="Board1" onClickCapture={openWebAppSignIn}>
           {mode === 'sign-in' ? <SignIn routing="hash" /> : (
             <PasswordStrength>
               <SignUp routing="hash" />
