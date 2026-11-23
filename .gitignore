@@ -35,3 +35,6 @@ evals/dspy_cache/
 
 # Local caches (DSPy, trace store, verdict cache), hold prompts in plain text
 .cache/
+
+# Trained models (scripts/train_nli_lora.py), several hundred MB each
+models/

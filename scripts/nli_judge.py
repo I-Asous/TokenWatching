@@ -112,6 +112,37 @@ def makeModel(name: str = NLI_DEFAULT_MODEL) -> NliModel:
 
 
 """
+* @brief One sentence check: direction is "lost" (an original sentence against the whole rewrite), "repeat" (an
+* original sentence against the original sentences before it) or "added" (a rewrite sentence against the original).
+"""
+@dataclass(frozen=True)
+class Check:
+    direction: str
+    sentence: str
+    premise: str
+    hypothesis: str
+
+
+"""
+* @brief Every sentence check nliRewrite scores for (original, rewrite), in the order it scores them: lost, then
+* repeat, then added. scripts/build_nli_checks.py builds its training rows from these, so the model is trained on
+* exactly what it's asked at judging time.
+* @post Politeness and filler are removed from the original first (deleteFiller); a rewrite with no sentence
+*       boundaries counts as one sentence.
+"""
+def buildChecks(original: str, rewrite: str) -> list[Check]:
+    #"" when the whole prompt is filler; then there's nothing to drop, so compare the prompt as written
+    core = deleteFiller(original)[0] or original.strip()
+    rewrite = rewrite.strip()
+    originalSentences = splitSentences(core)
+    rewriteSentences = splitSentences(rewrite) or [rewrite]
+    return ([Check("lost", sentence, rewrite, sentence) for sentence in originalSentences]
+            + [Check("repeat", sentence, " ".join(originalSentences[:index]), sentence)
+               for index, sentence in enumerate(originalSentences) if index]
+            + [Check("added", sentence, core, sentence) for sentence in rewriteSentences])
+
+
+"""
 * @brief Checks in both directions whether rewrite asks for what original does.
 * @post
 * 1. Identical prompts pass without running the model.
@@ -128,26 +159,18 @@ def nliRewrite(original: str, rewrite: str, model: NliModel | None = None) -> Nl
     model = model or makeModel()
     if original.strip() == rewrite.strip():
         return NliVerdict(passed=True, entailment=1.0, contradiction=0.0, model=model.name)
-    #"" when the whole prompt is filler; then there's nothing to drop, so compare the prompt as written
-    core = deleteFiller(original)[0] or original.strip()
-    rewrite = rewrite.strip()
-    originalSentences = splitSentences(core)
-    rewriteSentences = splitSentences(rewrite) or [rewrite]
-
-    lostPairs = [(rewrite, sentence) for sentence in originalSentences]
-    repeatPairs = [(" ".join(originalSentences[:index]), sentence)
-                   for index, sentence in enumerate(originalSentences) if index]
-    addedPairs = [(core, sentence) for sentence in rewriteSentences]
-    scores = model.predict(lostPairs + repeatPairs + addedPairs)
-    lostScores = scores[:len(lostPairs)]
-    repeatScores = [None] + scores[len(lostPairs):len(lostPairs) + len(repeatPairs)]
-    addedScores = scores[len(lostPairs) + len(repeatPairs):]
+    allChecks = buildChecks(original, rewrite)
+    scores = model.predict([(check.premise, check.hypothesis) for check in allChecks])
+    scored = list(zip(allChecks, scores))
+    lostScores = [(check.sentence, score) for check, score in scored if check.direction == "lost"]
+    repeatScores = [None] + [score for check, score in scored if check.direction == "repeat"]
+    addedScores = [(check.sentence, score) for check, score in scored if check.direction == "added"]
 
     checks = []
-    for sentence, lost, repeat in zip(originalSentences, lostScores, repeatScores):
+    for (sentence, lost), repeat in zip(lostScores, repeatScores):
         entailment = max(lost["entailment"], repeat["entailment"] if repeat else 0.0)
         checks.append(("lost", sentence, entailment, lost["contradiction"]))
-    for sentence, added in zip(rewriteSentences, addedScores):
+    for sentence, added in addedScores:
         checks.append(("added", sentence, added["entailment"], added["contradiction"]))
 
     failed = [{"direction": direction, "sentence": sentence, "entailment": round(entailment, 3),
