@@ -897,7 +897,7 @@ Missing slots depend on the task (`intent.py`): fix needs the input and what goe
 
 ---
 
-## Agent 4: the Overseer (`scripts/oversee.py`, `agents/validate/lessons.py`)
+## Agent 4: the Overseer (`scripts/overseer/oversee.py`, `agents/validate/lessons.py`)
 
 Added 11/17/2026. A goal-based loop that teaches the Validator from its mistakes, a little like RLHF but with no training: the reward is the label on each calibration pair, and what changes is a lesson memory the Validator reads, never its prompt or thresholds.
 
@@ -946,7 +946,7 @@ What keeps it safe without a reviewer:
 
 Commits and PRs are made as `github-actions[bot]`. One-time setup: Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests", and the `ANTHROPIC_API_KEY` repository secret (also used by `validator-live.yml`).
 
-### The Overseer's tools (`scripts/overseer_tools.py`, `mcp_server/overseer.py`)
+### The Overseer's tools (`scripts/overseer/tools.py`, `mcp_server/overseer.py`)
 
 Free tools that let an agent (Claude Code, through the `overseer` MCP server) decide what to look at instead of the
 loop's fixed "biggest group first". None calls the Claude API:

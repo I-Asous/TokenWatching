@@ -1,10 +1,10 @@
 """
 The Overseer's tools as an MCP server, for the people improving the Validator, not for end users: an MCP client such
-as Claude Code drives the Overseer (scripts/oversee.py) with them, deciding what to look at and what to try next.
+as Claude Code drives the Overseer (scripts/overseer/oversee.py) with them, deciding what to look at and what to try next.
 
 Every tool here is free: none calls the Claude API. local_judges and trace_disagreements run local models
 (sentence-transformers, from requirements-embed.txt), which load in seconds and download once. The paid step,
-re-judging pairs with the Validator, stays in scripts/oversee.py, with its call and dollar caps.
+re-judging pairs with the Validator, stays in scripts/overseer/oversee.py, with its call and dollar caps.
 
 Run it: python mcp_server/overseer.py
 Add it to Claude Code: claude mcp add overseer -- /path/to/TokenWatching/.venv/bin/python \
@@ -25,8 +25,8 @@ from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from mcp.types import ToolAnnotations  # noqa: E402
 from pydantic import Field  # noqa: E402
 
-from scripts import overseer_tools  # noqa: E402
-from scripts.overseer_tools import ToolInputError  # noqa: E402
+from scripts.overseer import tools as overseer_tools  # noqa: E402
+from scripts.overseer.tools import ToolInputError  # noqa: E402
 
 #stdout carries the protocol over stdio, so nothing else may write to it
 logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
@@ -39,10 +39,10 @@ None calls the Claude API.
 - inspect_pair: everything saved about one pair: prompts, label, the Validator's reason, the Opus judge's findings,
   the local judges' scores, and the lessons it's shown. Use it to see why the Validator was wrong.
 - generate_pairs: more labeled pairs for a group that's too small to trust a lesson on. Writes them to a file the
-  next scripts/oversee.py run judges (about $0.0002 a pair), so say how many before making many.
+  next scripts/overseer/oversee.py run judges (about $0.0002 a pair), so say how many before making many.
 - query_traces / trace_disagreements: real Validator verdicts, and the ones a local judge disagrees with. A
   likelyFalseReject is strong evidence; a possibleMissedLoss is only worth an inspect.
-The loop itself (paid, capped) is: python scripts/oversee.py --dry-run, then without --dry-run."""
+The loop itself (paid, capped) is: python scripts/overseer/oversee.py --dry-run, then without --dry-run."""
 
 mcp = MCPServer("overseer", title="Token Watching Overseer", instructions=INSTRUCTIONS)
 
@@ -97,7 +97,7 @@ def generate_pairs(kind: Annotated[Mutation, Field(description="A mutation that 
                    seed: Annotated[int, Field(description="Another seed gives other cases first")] = 0,
                    write: Annotated[bool, Field(description="False to preview without saving")] = True) -> dict:
     """Makes new labeled pairs from the eval cases, locally, for a mistake group too small to learn from. They're
-    saved to evals/results/overseer-pairs.jsonl with no Validator verdict; the next scripts/oversee.py run judges
+    saved to evals/results/overseer-pairs.jsonl with no Validator verdict; the next scripts/overseer/oversee.py run judges
     them (about $0.0002 each). casesWithNothingNew counts cases the mutation had no new rewrite for."""
     return toolCall(overseer_tools.generatePairs, kind, n, seed, write)
 

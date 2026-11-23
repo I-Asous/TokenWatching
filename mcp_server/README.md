@@ -96,7 +96,7 @@ npx @modelcontextprotocol/inspector .venv/bin/python mcp_server/server.py
 
 ## The Overseer's server (for developers)
 
-`mcp_server/overseer.py` is a second, separate server with the Overseer's tools (`scripts/overseer_tools.py`), so an
+`mcp_server/overseer.py` is a second, separate server with the Overseer's tools (`scripts/overseer/tools.py`), so an
 agent like Claude Code can study the Validator's mistakes and decide what to teach it. It's for the people improving
 the Validator, not for end users, and none of its tools calls the Claude API.
 
@@ -108,12 +108,12 @@ claude mcp add overseer -- /path/to/TokenWatching/.venv/bin/python /path/to/Toke
 | ---- | ------------ |
 | `list_mistakes` | The Validator's wrong verdicts on the labeled pairs, grouped by mutation or category, under the active lessons where cached |
 | `inspect_pair` | Everything saved about one pair: prompts, label, the Validator's reason, the Opus judge's findings, the lock check, the local judges, the lessons it's shown |
-| `generate_pairs` | More labeled pairs for a group too small to learn from, written to `evals/results/overseer-pairs.jsonl`; the next `scripts/oversee.py` run judges them (about $0.0002 each) |
+| `generate_pairs` | More labeled pairs for a group too small to learn from, written to `evals/results/overseer-pairs.jsonl`; the next `scripts/overseer/oversee.py` run judges them (about $0.0002 each) |
 | `query_traces` | Real Validator verdicts from the local trace store (`LOCAL_TRACING=true`) |
 | `local_judges` | The embedding and NLI judges on a pair (local models, saved verdicts first) |
 | `trace_disagreements` | Real verdicts the NLI judge disagrees with, strongest evidence first |
 
-The paid step, re-judging pairs with lessons, stays in `scripts/oversee.py`, with its `--max-calls` and `--budget-usd` caps.
+The paid step, re-judging pairs with lessons, stays in `scripts/overseer/oversee.py`, with its `--max-calls` and `--budget-usd` caps.
 Tests: `pytest tests/test_overseer_tools.py`.
 
 ## Next: a remote server
