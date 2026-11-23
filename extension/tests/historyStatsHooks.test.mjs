@@ -9,7 +9,7 @@ const compile = (entry, external) => buildSync({ entryPoints: [new URL(entry, im
   bundle: true, platform: "node", format: "cjs", write: false, external }).outputFiles[0].text;
 const hookCode = compile("../src/hooks/useAuditIssueStats.ts", ["react", "@clerk/chrome-extension"]);
 const statsCode = compile("../src/pages/Stats.tsx", ["react", "@clerk/chrome-extension", "chart.js", "chart.js/auto",
-  "react-chartjs-2", "../api", "../hooks/usePreferences", "../hooks/useAuditIssueStats", "../components/AuditIssueChart"]);
+  "react-chartjs-2", "../api", "../hooks/useAuditIssueStats", "../components/AuditIssueChart"]);
 
 function runtime() {
   const state = [];
@@ -59,7 +59,7 @@ const deferred = () => {
 const start = Date.parse("2026-11-13T00:00:00Z");
 const end = Date.parse("2026-11-14T00:00:00Z");
 const audit = (id, ownerId = "account-a") => ({ id, ownerId, createdAt: "2026-11-13T12:00:00Z", prompt: "Example", target: "chatgpt",
-  result: { promptTypes: [], auditResult: { issues: ["Wordiness"], severity: "Low", token_count: 10, estimatedCost: 0 } } });
+  result: { promptTypes: [], auditResult: { issues: ["Wordiness"], severity: "Low", token_count: 10 } } });
 
 function auditHook(get) {
   const app = runtime();
@@ -162,7 +162,7 @@ test("newer local History refreshes win when reads finish out of order", async (
   app.unmount();
 });
 
-function statsPage(preferences = null) {
+function statsPage() {
   const app = runtime();
   let userId = "account-a";
   const requests = [];
@@ -172,7 +172,7 @@ function statsPage(preferences = null) {
   const Stats = load(statsCode, { react: app.react,
     "@clerk/chrome-extension": { useAuth: () => ({ userId }) },
     "chart.js": { Chart: { defaults: { font: {} } } }, "chart.js/auto": {}, "react-chartjs-2": { Bar: () => null },
-    "../api": { useApi: () => api }, "../hooks/usePreferences": { usePreferences: () => preferences },
+    "../api": { useApi: () => api },
     "../hooks/useAuditIssueStats": { useAuditIssueStats: (records, periodStart, periodEnd) => {
       snapshots.push({ records, periodStart, periodEnd });
       return { counts: [], auditCount: 0, missingOptimizationCount: records.length, loading: false, error: "" };
@@ -187,37 +187,6 @@ function statsPage(preferences = null) {
     account: (value) => { userId = value; }, unmount: app.unmount,
   };
 }
-
-test("overall cost savings use each model's configured rate across History, independently of the selected period", async () => {
-  const app = statsPage({ inputTokenPrices: { chatgpt: 0.01, claude: 0.02 } });
-  app.render();
-  const saved = (id, date, target, tokens) => ({ org_prompt_id: id, org_prompt_input_time: date,
-    org_prompt_tokens: 5000, tokens_saved: tokens, target });
-  const today = new Date().toISOString();
-  app.requests[0].resolve([
-    saved(1, today, "chatgpt", 100),
-    saved(2, "2000-01-01T12:00:00Z", "claude", 2000),
-    saved(3, today, "unknown-model", 9000),
-    saved(4, today, "chatgpt", null),
-  ]);
-  await settle();
-  const textOf = (node) => node == null ? "" : typeof node !== "object" ? String(node)
-    : Array.isArray(node) ? node.map(textOf).join("") : textOf(node.props?.children);
-  const costs = () => app.page().filter((node) => node.type === "section"
-    && node.props.className.includes("activity-card-cost")).map(textOf);
-  const week = costs();
-  assert.equal(week.length, 2);
-  assert.match(week[0], /Estimated Cost Saved\$0\.0011 of 3 prompts/);
-  assert.match(week[1], /Overall Estimated Cost Saved\$0\.0412 of 4 prompts/);
-  const monthButton = app.page().find((node) => node.type === "button" && node.props.children === "Month");
-  monthButton.props.onClick();
-  const monthInput = app.page().find((node) => node.type === "input" && node.props.type === "month");
-  monthInput.props.onChange({ target: { value: "2000-01" } });
-  const january = costs();
-  assert.match(january[0], /Estimated Cost Saved\$0\.041 of 1 prompts/);
-  assert.equal(january[1], week[1], "Changing the selected period does not change overall savings");
-  app.unmount();
-});
 
 test("Stats forwards its actual saved API History rows and refreshes after deletion", async () => {
   const app = statsPage();
@@ -237,6 +206,51 @@ test("Stats forwards its actual saved API History rows and refreshes after delet
   app.render();
   assert.deepEqual(app.snapshots.at(-1).records, [missing]);
   assert.ok(app.requests.every(({ path }) => path === "/prompt-w-optimized"));
+  app.unmount();
+});
+
+test("week navigation updates totals, daily chart and audit dates together and stops at the current week", async () => {
+  const app = statsPage();
+  app.render();
+  const currentStart = new Date();
+  currentStart.setHours(0, 0, 0, 0);
+  currentStart.setDate(currentStart.getDate() - currentStart.getDay());
+  const previousStart = new Date(currentStart);
+  previousStart.setDate(previousStart.getDate() - 7);
+  const previousEnd = new Date(currentStart.getTime() - 1);
+  const saved = (id, date, tokens) => ({ org_prompt_id: id, org_prompt_input_time: date.toISOString(),
+    org_prompt_tokens: 1000, optimized_prompt_tokens: 1000 - tokens, tokens_saved: tokens, target: "chatgpt" });
+  app.requests[0].resolve([saved(1, currentStart, 50), saved(2, previousStart, 100), saved(3, previousEnd, 200)]);
+  await settle();
+  const textOf = (node) => node == null ? "" : typeof node !== "object" ? String(node)
+    : Array.isArray(node) ? node.map(textOf).join("") : textOf(node.props?.children);
+  const button = (label) => app.page().find((node) => node.type === "button" && node.props["aria-label"] === label);
+  const card = (label) => app.page().find((node) => node.type === "section" && node.props["aria-label"] === label);
+  const summary = () => textOf(app.page().find((node) => node.props?.className === "savings-chart-summary"));
+  const overall = textOf(card("All-time token reduction across all prompts"));
+  assert.equal(button("Next week").props.disabled, true);
+  assert.match(summary(), /1,000 tokens → 950/);
+  button("Previous week").props.onClick();
+  app.render();
+  assert.equal(app.snapshots.at(-1).periodStart, previousStart.getTime());
+  assert.equal(app.snapshots.at(-1).periodEnd, currentStart.getTime());
+  assert.equal(textOf(card("Token reduction week of " + previousStart.toLocaleDateString(undefined,
+    { month: "short", day: "numeric", year: "numeric" }).toLowerCase())).includes("15.0%"), true);
+  assert.match(summary(), /2,000 tokens → 1,700/);
+  assert.equal(textOf(card("All-time token reduction across all prompts")), overall);
+  assert.equal(button("Next week").props.disabled, false);
+  button("Previous week").props.onClick();
+  assert.match(summary(), /0 tokens → 0/);
+  button("Next week").props.onClick();
+  assert.match(summary(), /2,000 tokens → 1,700/);
+  const reset = app.page().find((node) => node.type === "button" && node.props.children === "This week");
+  reset.props.onClick();
+  assert.match(summary(), /1,000 tokens → 950/);
+  button("Next week").props.onClick();
+  app.render();
+  assert.equal(app.snapshots.at(-1).periodStart, currentStart.getTime());
+  assert.equal(button("Next week").props.disabled, true);
+  assert.equal(app.requests.length, 1, "Browsing weeks reuses saved History without extra requests");
   app.unmount();
 });
 
@@ -264,5 +278,43 @@ test("Stats isolates account snapshots, rejects delayed previous-account respons
   app.account(null);
   assert.equal(app.render().loading, false);
   assert.equal(app.requests.length, 3, "Signed-out Stats does not request another account's History");
+  app.unmount();
+});
+
+test("month navigation crosses year boundaries, follows the picker and updates chart and audit periods", async () => {
+  const app = statsPage();
+  app.render();
+  const saved = (id, date, tokens) => ({ org_prompt_id: id, org_prompt_input_time: date.toISOString(),
+    org_prompt_tokens: 1000, optimized_prompt_tokens: 1000 - tokens, tokens_saved: tokens, target: "chatgpt" });
+  app.requests[0].resolve([saved(1, new Date(2020, 0, 1), 100), saved(2, new Date(2019, 11, 31, 23, 59), 200)]);
+  await settle();
+  const textOf = (node) => node == null ? "" : typeof node !== "object" ? String(node)
+    : Array.isArray(node) ? node.map(textOf).join("") : textOf(node.props?.children);
+  const button = (label) => app.page().find((node) => node.type === "button" && node.props["aria-label"] === label);
+  const picker = () => app.page().find((node) => node.type === "input" && node.props.type === "month");
+  const summary = () => textOf(app.page().find((node) => node.props?.className === "savings-chart-summary"));
+  app.page().find((node) => node.type === "button" && node.props.children === "Month").props.onClick();
+  assert.equal(button("Next month").props.disabled, true);
+  picker().props.onChange({ target: { value: "2020-01" } });
+  assert.match(summary(), /1,000 tokens → 900/);
+  app.render();
+  assert.equal(app.snapshots.at(-1).periodStart, new Date(2020, 0, 1).getTime());
+  assert.equal(app.snapshots.at(-1).periodEnd, new Date(2020, 1, 1).getTime());
+  button("Previous month").props.onClick();
+  assert.equal(picker().props.value, "2019-12");
+  assert.match(summary(), /1,000 tokens → 800/);
+  app.render();
+  assert.equal(app.snapshots.at(-1).periodStart, new Date(2019, 11, 1).getTime());
+  assert.equal(app.snapshots.at(-1).periodEnd, new Date(2020, 0, 1).getTime());
+  button("Next month").props.onClick();
+  assert.equal(picker().props.value, "2020-01");
+  app.page().find((node) => node.type === "button" && node.props.children === "This month").props.onClick();
+  const currentMonth = picker().props.value;
+  assert.equal(button("Next month").props.disabled, true);
+  button("Next month").props.onClick();
+  assert.equal(picker().props.value, currentMonth);
+  picker().props.onChange({ target: { value: "9999-12" } });
+  assert.equal(picker().props.value, currentMonth, "The picker also rejects future months");
+  assert.equal(app.requests.length, 1);
   app.unmount();
 });

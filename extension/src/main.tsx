@@ -43,7 +43,9 @@ const clerkAppearance = {
       border: 'none',
       backgroundColor: 'transparent',
     },
-    footerAction: { display: 'none' },
+    // App supplies its own sign-in/sign-up switch; keep recovery/help actions visible.
+    footerAction__signIn: { display: 'none' },
+    footerAction__signUp: { display: 'none' },
     footer: { backgroundColor: 'transparent' },
     footerItem: { backgroundColor: 'transparent' },
     socialButtonsBlockButton: {

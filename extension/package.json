@@ -2,7 +2,7 @@
   "name": "tokenwatching",
   "version": "1.0.0",
   "type": "module",
-  "description": "**Real-time prompt cost optimization, built into the everyday tools you already use.**",
+  "description": "**Real-time prompt optimization, built into the everyday tools you already use.**",
   "main": "index.js",
   "scripts": {
     "dev": "vite",

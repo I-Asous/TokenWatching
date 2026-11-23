@@ -8,7 +8,6 @@ export type AuditRequest = {
 export type AuditResponse = {
   auditResult: {
     token_count: number;
-    estimatedCost: number;
     severity: string;
     issues: string[];
   };
@@ -21,7 +20,6 @@ export function isAuditResponse(value: unknown): value is AuditResponse {
   const data = value as Partial<AuditResponse> | null;
   const audit = data?.auditResult;
   if (!audit || !Number.isFinite(audit.token_count) || audit.token_count < 0
-    || !Number.isFinite(audit.estimatedCost) || audit.estimatedCost < 0
     || typeof audit.severity !== "string" || !Array.isArray(audit.issues)
     || !audit.issues.every((issue) => typeof issue === "string")
     || !Array.isArray(data?.promptTypes) || !data.promptTypes.every((type) => typeof type === "string")) {

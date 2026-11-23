@@ -15,7 +15,7 @@ const AuditFindings = compiled.exports.default;
 
 test("audit results show findings without suggesting a rewrite or validation ran", () => {
   const result = {
-    auditResult: { token_count: 25, estimatedCost: 0.000075, severity: "Medium", issues: ["Removable filler"] },
+    auditResult: { token_count: 25, severity: "Medium", issues: ["Removable filler"] },
     promptTypes: ["code"],
   };
   const html = renderToStaticMarkup(createElement(AuditFindings, { result, target: "chatgpt" }));
@@ -27,7 +27,7 @@ test("audit results show findings without suggesting a rewrite or validation ran
 
 test("an empty issue list is reported as no issues flagged", () => {
   const result = {
-    auditResult: { token_count: 2, estimatedCost: 0.000006, severity: "Low", issues: [] },
+    auditResult: { token_count: 2, severity: "Low", issues: [] },
     promptTypes: [],
   };
   const html = renderToStaticMarkup(createElement(AuditFindings, { result, target: "claude" }));

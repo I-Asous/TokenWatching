@@ -8,7 +8,7 @@ const { outputFiles } = buildSync({
 });
 const { runAudit } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
 const result = {
-  auditResult: { token_count: 25, estimatedCost: 0.000075, severity: "Medium", issues: ["Removable filler"] },
+  auditResult: { token_count: 25, severity: "Medium", issues: ["Removable filler"] },
   promptTypes: ["code"],
 };
 

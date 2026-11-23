@@ -5,15 +5,13 @@ import type { PromptActivity } from "../types";
 import ValidationScore from "../components/ValidationScore";
 import RemovedPromptText from "../components/RemovedPromptText";
 import DetailsHeader from "../components/DetailsHeader";
-import PromptCost from "../components/PromptCost";
 import { autoApplyResult, prepareAutoApply } from "../autoApply";
 import { loadAuditHistory, removeAuditHistory, type SavedAudit } from "../auditHistory";
 import { deleteSelectedHistory, type HistoryDeleteTarget } from "../historyDeletion";
 import AuditFindings from "../components/AuditFindings";
 import AuditSummary from "../components/AuditSummary";
 import { rerunHistoryPrompt } from "../historyRerun";
-import { optimizationMessage, STAGE_MESSAGES, type OrchestrationResponse } from "../orchestrator";
-import { clarificationQuestions } from "../clarification";
+import { optimizationMessage, clarifyingQuestions, STAGE_MESSAGES, type OrchestrationResponse } from "../orchestrator";
 import { filterHistoryEntries, type HistoryFilterType } from "../historyFilters";
 
 type HistoryEntry =
@@ -32,6 +30,11 @@ function formatDate(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+}
+
+function formatTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "Time unavailable" : date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 function formatSavings(item: PromptActivity): string {
@@ -226,7 +229,7 @@ export default function History() {
       const result = await rerunHistoryPrompt(item, runOrchestrator, (stage) => setReruns((current) => ({
         ...current, [item.org_prompt_id]: { ...current[item.org_prompt_id], loading: true, stage },
       })));
-      const applied = clarificationQuestions(result).length > 0 ? { message: null }
+      const applied = clarifyingQuestions(result).length > 0 ? { message: null }
         : await autoApplyResult(promptSource, result, item.target || "chatgpt");
       setReruns((current) => ({ ...current, [item.org_prompt_id]: { loading: false, result, applyMessage: applied.message } }));
       window.dispatchEvent(new Event("prompt-history-updated"));
@@ -260,7 +263,7 @@ export default function History() {
       </section>
       <section className="details-section details-section-auditor">
         <h3>Auditor</h3>
-        <AuditFindings result={selectedAudit.result} target={selectedAudit.target} />
+        <AuditFindings result={selectedAudit.result} />
       </section>
     </main>;
   }
@@ -281,15 +284,16 @@ export default function History() {
           <RemovedPromptText original={selectedPrompt.org_prompt_txt} result={selectedPrompt.optimized_prompt_txt ?? selectedPrompt.org_prompt_txt} />
         </section>}
         {(typeof selectedPrompt.tokens_saved === "number" || typeof selectedPrompt.org_prompt_tokens === "number") && <section className="details-section details-section-optimizer">
-          <h3>Optimizer</h3>
-          {typeof selectedPrompt.tokens_saved === "number" && <p>
-            {selectedPrompt.tokens_saved} tokens saved{typeof selectedPrompt.percent_saved === "number" ? ` (${selectedPrompt.percent_saved.toFixed(1)}%)` : ""}
-          </p>}
-          {typeof selectedPrompt.org_prompt_tokens === "number" && <p>
-            Token count: {selectedPrompt.org_prompt_tokens} → {selectedPrompt.optimized_prompt_tokens ?? selectedPrompt.org_prompt_tokens}
-          </p>}
-          <PromptCost target={selectedPrompt.target} originalTokens={selectedPrompt.org_prompt_tokens}
-            optimizedTokens={selectedPrompt.optimized_prompt_tokens} tokensSaved={selectedPrompt.tokens_saved} />
+          <div className="optimizer-section-heading"><h3>Optimizer</h3></div>
+          {typeof selectedPrompt.tokens_saved === "number" && <div className="optimizer-savings">
+            <div><span>Tokens saved</span><strong>{selectedPrompt.tokens_saved.toLocaleString()}</strong></div>
+            {typeof selectedPrompt.percent_saved === "number" && <span className="optimizer-reduction">{selectedPrompt.percent_saved.toFixed(1)}% reduction</span>}
+          </div>}
+          {typeof selectedPrompt.org_prompt_tokens === "number" && <div className="optimizer-token-comparison" role="group" aria-label="Token comparison">
+            <dl><dt>Original</dt><dd>{selectedPrompt.org_prompt_tokens.toLocaleString()} <small>tokens</small></dd></dl>
+            <span aria-hidden="true">→</span>
+            <dl><dt>Optimized</dt><dd>{(selectedPrompt.optimized_prompt_tokens ?? selectedPrompt.org_prompt_tokens).toLocaleString()} <small>tokens</small></dd></dl>
+          </div>}
         </section>}
         {(savedValidations.length > 0 || detailsLoading || detailsError) && <section className="details-section details-section-validator">
           <h3>Validator</h3>
@@ -353,7 +357,7 @@ export default function History() {
   return (
     <main className="Board1 history-page">
       <header className="history-heading">
-        <h4>Conversation History</h4>
+        <h4>Saved history</h4>
         <button type="button" className="history-filter-trigger"
           popoverTarget={filterPopupId} aria-haspopup="dialog" aria-expanded={filtersOpen}
           aria-controls={filterPopupId}>
@@ -402,6 +406,9 @@ export default function History() {
         </div>
       </section>
 
+      {!isHistoryLoading && historyCount > 0 && !filtered.error && <p className="history-overview">
+        {hasFilters ? `${filtered.entries.length} of ${historyCount}` : historyCount} saved {historyCount === 1 ? "entry" : "entries"}
+      </p>}
       {filtered.error && !filtersOpen && <p className="history-filter-error" role="alert">{filtered.error}</p>}
 
       {isHistoryLoading && <p role="status">Loading history…</p>}
@@ -431,15 +438,14 @@ export default function History() {
                       }}>
                       <summary className="history-item-summary">
                         <div className="history-item-header">
-                          <time dateTime={audit.createdAt}>{formatDate(audit.createdAt)}</time>
-                          <span className="history-audit-status">Audit complete</span>
+                          <span className="history-entry-type history-audit-status">Audit</span>
+                          <span className="history-entry-time"><time dateTime={audit.createdAt} title={formatDate(audit.createdAt)}>{formatTime(audit.createdAt)}</time><span className="history-entry-chevron" aria-hidden="true">⌄</span></span>
                         </div>
-                        <span className="history-token-count">{audit.result.auditResult.token_count.toLocaleString()} tokens audited</span>
                         <p className="history-preview history-audit-preview">{summarizePrompt(audit.prompt)}</p>
-                        <span className="history-expand-hint">View audit findings · saved on this device</span>
+                        <span className="history-token-count">{audit.result.auditResult.token_count.toLocaleString()} tokens audited · {audit.result.auditResult.issues.length} flagged</span>
                       </summary>
                       <div className="history-expanded-content">
-                        <AuditFindings result={audit.result} target={audit.target} />
+                        <AuditFindings result={audit.result} />
                         <div className="history-actions">
                           <button type="button" className="history-action-button" onClick={() => void copyText(audit.prompt, entry.id)}>
                             Copy prompt
@@ -460,12 +466,13 @@ export default function History() {
                     </details>;
                   }
                   const item = entry.item;
+                  const hasRewrite = Boolean(item.optimized_prompt_txt && item.optimized_prompt_txt !== item.org_prompt_txt);
                   const rerun = reruns[item.org_prompt_id];
                   const rerunResult = rerun?.result;
-                  const rerunQuestions = rerunResult ? clarificationQuestions(rerunResult) : [];
+                  const rerunQuestions = rerunResult ? clarifyingQuestions(rerunResult) : [];
                   return (
                   <details
-                    className={item.optimized_prompt_txt ? "history-item history-item-optimized" : "history-item history-item-original"}
+                    className={hasRewrite ? "history-item history-item-optimized" : "history-item history-item-original"}
                     key={entry.id}
                     open={openHistoryId === entry.id}
                     onToggle={(event) => {
@@ -478,19 +485,23 @@ export default function History() {
                   >
                     <summary className="history-item-summary">
                       <div className="history-item-header">
-                        <time dateTime={item.org_prompt_input_time}>{formatDate(item.org_prompt_input_time)}</time>
+                        <span className="history-entry-type">{hasRewrite ? "Optimized" : "Original kept"}</span>
+                        <span className="history-entry-time"><time dateTime={item.org_prompt_input_time} title={formatDate(item.org_prompt_input_time)}>{formatTime(item.org_prompt_input_time)}</time><span className="history-entry-chevron" aria-hidden="true">⌄</span></span>
                       </div>
-                      <span className="history-token-count">{formatSavings(item)}</span>
-                      <p className={`history-preview ${item.optimized_prompt_txt ? "history-optimized-preview" : "history-unoptimized-preview"}`}>
+                      <p className={`history-preview ${hasRewrite ? "history-optimized-preview" : "history-unoptimized-preview"}`}>
                         {promptSummary(item)}
                       </p>
-                      <span className="history-expand-hint">Tap to view full result and original prompt</span>
+                      <span className="history-token-count">{formatSavings(item)}</span>
                     </summary>
                     <div className="history-expanded-content">
-                      <details className="history-full-optimized">
-                        <summary>View full optimized prompt</summary>
+                      <div className="history-full-optimized">
+                        <span className="history-message-label">{hasRewrite ? "Optimized prompt" : "Original prompt kept"}</span>
                         <p>{item.optimized_prompt_txt ?? item.org_prompt_txt}</p>
-                      </details>
+                      </div>
+                      {item.optimized_prompt_txt && item.optimized_prompt_txt !== item.org_prompt_txt && <details className="history-original-prompt">
+                        <summary>Original prompt <span>{item.org_prompt_tokens ?? 0} tokens</span></summary>
+                        <p>{item.org_prompt_txt}</p>
+                      </details>}
                       <div className="history-actions">
                         <button type="button" className="history-action-button" onClick={() => void copyText(item.org_prompt_txt, `original-${item.org_prompt_id}`)}>
                           Copy original
@@ -513,9 +524,6 @@ export default function History() {
                         >
                           {rerun?.loading ? "Rerunning…" : "Rerun"}
                         </button>
-                        {rerunResult && <button type="button" className="history-action-button" onClick={() => void copyText(rerunResult.finalPrompt, `rerun-${item.org_prompt_id}`)}>
-                          Copy new result
-                        </button>}
                       </div>
                       <button type="button" className="history-action-button history-details-button" disabled={isDeleting} onClick={() => void openDetails(item)}>
                         View details
@@ -531,6 +539,7 @@ export default function History() {
                       {rerunResult && (
                         <div className="history-rerun-result">
                           <span className="history-message-label">New optimization result</span>
+                          <button type="button" className="history-action-button" onClick={() => void copyText(rerunResult.finalPrompt, `rerun-${item.org_prompt_id}`)}>Copy new result</button>
                           <p>{rerunResult.finalPrompt}</p>
                           <small>
                             {rerunQuestions.length > 0 ? "More details are needed before continuing."
@@ -549,11 +558,6 @@ export default function History() {
                           {copiedText === `failed-rerun-${item.org_prompt_id}` && <small role="alert">Copy failed. Allow clipboard access and try again.</small>}
                         </div>
                       )}
-                      <div className="history-original-prompt">
-                        <span className="history-message-label">Original prompt</span>
-                        <p>{item.org_prompt_txt}</p>
-                        <small>{item.org_prompt_tokens ?? 0} tokens before optimization</small>
-                      </div>
                     </div>
                   </details>
                 );})}

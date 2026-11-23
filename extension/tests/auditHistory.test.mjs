@@ -12,7 +12,7 @@ const { loadAuditHistory, saveAuditHistory, clearAuditHistory, removeAuditHistor
 );
 
 const result = {
-  auditResult: { token_count: 25, estimatedCost: 0.000075, severity: "Medium", issues: ["Removable filler"] },
+  auditResult: { token_count: 25, severity: "Medium", issues: ["Removable filler"] },
   promptTypes: ["code"],
 };
 

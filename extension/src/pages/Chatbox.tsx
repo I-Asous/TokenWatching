@@ -5,7 +5,7 @@ import { runAudit, type AuditResponse } from "../audit";
 import AuditFindings from "../components/AuditFindings";
 import AuditSummary from "../components/AuditSummary";
 import { saveAuditHistory } from "../auditHistory";
-import { clarifyingQuestions, keepsPreviousResult, mergeAnswers, optimizationMessage, STAGE_MESSAGES, type OrchestrationResponse } from "../orchestrator";
+import { clarifyingQuestions, mergeAnswers, MAX_PROMPT_LENGTH, optimizationMessage, STAGE_MESSAGES, type ClarifyingAnswer, type OrchestrationResponse } from "../orchestrator";
 import { addAttachments, contextName, uploadContextFiles } from "../context";
 import type { ContextCreate } from "../contextTypes";
 import AttachmentChips, { AttachButton } from "../components/AttachmentPicker";
@@ -15,13 +15,9 @@ import RemovedPromptText from "../components/RemovedPromptText";
 import DetailsHeader from "../components/DetailsHeader";
 import type { PromptTarget } from "../promptCapture";
 import { autoApplyResult, prepareAutoApply, pullChatDraft, type PromptSource } from "../autoApply";
-import PromptCost from "../components/PromptCost";
 import { loadApiKey } from "../settings";
-import ClarificationForm from "../components/ClarificationForm";
-import type { ClarificationDraft } from "../clarificationChoices";
-import { simplificationQuestions } from "../simplificationQuestions";
-import { acceptsClarificationResult, clarificationRequest, mergeClarifications,
-  MAX_CLARIFICATION_ROUNDS, MAX_PROMPT_LENGTH, type ClarifyingAnswer } from "../clarification";
+import PipelineTrace from "../components/PipelineTrace";
+import { advancePipelineRun, finishPipelineRun, startPipelineRun, pipelineStageLabel, type PipelineRun } from "../pipelineTrace";
 
 type ChatTurn = {
   id: number;
@@ -41,17 +37,10 @@ type ChatTurn = {
   furtherMessage: string | null;
   promptSource: PromptSource | null;
   applyMessage: string | null;
-  clarificationAnswers: ClarifyingAnswer[];
-  clarificationSkipped: string[];
-  clarificationApplied: boolean;
-  clarificationResult: OrchestrationResponse | null;
-  clarificationDrafts: Record<string, ClarificationDraft>;
-  clarificationError: string | null;
-  clarificationRounds: number;
-  // Native answers supply missing facts; cleanup answers stay in their own UI state.
   answers: ClarifyingAnswer[];
   questions: string[];
   context: ContextCreate[];
+  traceRuns: PipelineRun[];
 };
 
 function AttachedNames({ context }: { context: ContextCreate[] }) {
@@ -61,9 +50,11 @@ function AttachedNames({ context }: { context: ContextCreate[] }) {
 
 const SHOW_COUNTER_WITHIN = 10000;
 
-function StageProgress({ stage }: { stage: string | null }) {
+function StageProgress({ stage, runs }: { stage: string | null; runs: PipelineRun[] }) {
+  const steps = runs.at(-1)?.steps ?? [];
+  const resumedOptimizer = stage === "optimizing" && steps.at(-2)?.stage === "validating";
   return <p className="progress" role="status"><span className="spinner" aria-hidden="true" />
-    {STAGE_MESSAGES[stage ?? ""] ?? "Working on your prompt…"}
+    {resumedOptimizer ? pipelineStageLabel("optimizing", "validating") : STAGE_MESSAGES[stage ?? ""] ?? "Working on your prompt…"}
   </p>;
 }
 
@@ -92,7 +83,19 @@ function Chatbox() {
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [selectedDetails, setSelectedDetails] = useState<ChatTurn | null>(null);
   const promptInput = useRef<HTMLTextAreaElement>(null);
+  const conversationPanel = useRef<HTMLElement>(null);
+  const previousTurnCount = useRef(0);
+  const followLatest = useRef(true);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const panel = conversationPanel.current;
+    if (!panel) return;
+    if (turns.length > previousTurnCount.current || followLatest.current) {
+      panel.scrollTop = panel.scrollHeight;
+    }
+    previousTurnCount.current = turns.length;
+  }, [turns, selectedDetails]);
 
   useEffect(() => {
     loadApiKey().then((key) => setHasApiKey(Boolean(key))).catch(() => setHasApiKey(false));
@@ -115,6 +118,7 @@ function Chatbox() {
     }
 
     setShowPromptExample(true);
+    if (turns.length > 0) return;
     let transitionTimer: number | undefined;
     const cycleTimer = window.setInterval(() => {
       setShowPromptExample(false);
@@ -128,7 +132,7 @@ function Chatbox() {
       window.clearInterval(cycleTimer);
       if (transitionTimer !== undefined) window.clearTimeout(transitionTimer);
     };
-  }, [promptValue]);
+  }, [promptValue, turns.length]);
 
   const charactersLeft = MAX_PROMPT_LENGTH - promptValue.length;
   const isTooLong = charactersLeft < 0;
@@ -176,15 +180,21 @@ function Chatbox() {
     setFileErrors({});
   }
 
-  async function sendPrompt(mode: "optimize" | "audit" = "optimize") {
+  function recordStage(turnId: number, stage: string) {
+    setTurns((current) => current.map((turn) => turn.id === turnId
+      ? { ...turn, stage, traceRuns: advancePipelineRun(turn.traceRuns, stage) } : turn));
+  }
+
+  async function sendPrompt(mode: "optimize" | "audit" = "optimize", previousTurn?: ChatTurn) {
     if (isSending) return;
-    const txtPrompt = promptValue.trim();
+    const txtPrompt = (previousTurn?.result ?? promptValue).trim();
+    const promptTarget = previousTurn?.target ?? target;
     if (!txtPrompt) {
       setSendError("Enter a prompt first.");
       setSendMessage("");
       return;
     }
-    if (isTooLong) {
+    if (txtPrompt.length > MAX_PROMPT_LENGTH) {
       setSendError(`Prompts can be up to ${MAX_PROMPT_LENGTH.toLocaleString()} characters.`);
       setSendMessage("");
       return;
@@ -193,21 +203,22 @@ function Chatbox() {
     setIsSending(true);
     setSendError("");
     setSendMessage("");
-    const turnId = Date.now();
+    const turnId = Math.max(Date.now(), (turns.at(-1)?.id ?? 0) + 1);
     setTurns((previousTurns) => [
       ...previousTurns,
-      { id: turnId, mode, audit: null, prompt: txtPrompt, submittedPrompt: txtPrompt, target, result: null, status: "processing", wasOptimized: null,
+      { id: turnId, mode, audit: null, prompt: txtPrompt, submittedPrompt: txtPrompt, target: promptTarget, result: null, status: "processing", wasOptimized: null,
         optimizationMessage: null, details: null, stage: null,
         optimizingFurther: false, furtherDetails: null, furtherMessage: null,
-        promptSource: null, applyMessage: null, clarificationAnswers: [], clarificationSkipped: [], clarificationApplied: false, clarificationResult: null,
-        clarificationDrafts: {}, clarificationError: null, clarificationRounds: 0, answers: [], questions: [], context: [] },
+        promptSource: null, applyMessage: null, answers: [], questions: [], context: previousTurn?.context ?? [],
+        traceRuns: [startPipelineRun(mode === "audit" ? "Audit" : previousTurn ? "Reoptimization" : "Optimization")] },
     ]);
 
     try {
       if (mode === "audit") {
+        recordStage(turnId, "audit-request");
         const audit = await runAudit(api, { prompt: txtPrompt, target });
         setTurns((current) => current.map((turn) => turn.id === turnId
-          ? { ...turn, status: "complete", audit } : turn));
+          ? { ...turn, status: "complete", audit, traceRuns: finishPipelineRun(turn.traceRuns, "complete") } : turn));
         try {
           if (!userId) throw new Error("No signed-in user");
           await saveAuditHistory(userId, { prompt: txtPrompt, target }, audit);
@@ -218,26 +229,26 @@ function Chatbox() {
         }
         return;
       }
-      const promptSource = await prepareAutoApply(target);
+      const promptSource = await prepareAutoApply(promptTarget);
       // files are uploaded once, here, and the same uploads are sent with every later run of this prompt
-      let context: ContextCreate[] = [];
-      if (files.length) {
-        setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, stage: "uploading" } : turn));
+      let context: ContextCreate[] = previousTurn?.context ?? [];
+      if (!previousTurn && files.length) {
+        recordStage(turnId, "uploading");
         const outcome = await uploadContextFiles(api, files);
         if ("rejected" in outcome) {
           // nothing was uploaded: the prompt and files stay in the input so the person can fix them and resend
           setFileErrors(Object.fromEntries(outcome.rejected.map(({ index, error }) => [index, error])));
           setSendError("Some files couldn't be attached. Remove them and send again.");
-          setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, status: "error" } : turn));
+          setTurns((current) => current.map((turn) => turn.id === turnId
+            ? { ...turn, status: "error", traceRuns: finishPipelineRun(turn.traceRuns, "failed") } : turn));
           return;
         }
         context = outcome.context;
         setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, context } : turn));
       }
-      const result = await runOrchestrator({ prompt: txtPrompt, target, context, optimizeFurther: true },
-        (stage) => setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, stage } : turn)));
-      const questions = result.needsClarification ? clarifyingQuestions(result) : [];
-      const clarificationResult = !result.needsClarification && simplificationQuestions(result, txtPrompt).length ? result : null;
+      const result = await runOrchestrator({ prompt: txtPrompt, target: promptTarget, context, optimizeFurther: true },
+        (stage) => recordStage(turnId, stage));
+      const questions = clarifyingQuestions(result);
       window.dispatchEvent(new Event("prompt-history-updated"));
 
       setTurns((previousTurns) => previousTurns.map((turn) =>
@@ -248,117 +259,30 @@ function Chatbox() {
               status: "complete",
               wasOptimized: result.wasOptimized,
               details: result,
-              clarificationResult, questions,
+              questions,
               promptSource,
               optimizationMessage: optimizationMessage(result),
+              traceRuns: finishPipelineRun(turn.traceRuns, result.error ? "failed" : questions.length ? "needs-input" : "complete"),
             }
           : turn,
       ));
-      setPromptValue((current) => current.trim() === txtPrompt ? "" : current);
-      setFiles([]);
-      setFileErrors({});
-      setFileNotices([]);
-      setSendMessage(clarificationResult || questions.length ? "Answer or skip the clarification questions." : "Result ready.");
-      if (!clarificationResult && !questions.length) {
-        const applied = await autoApplyResult(promptSource, result, target);
+      if (!previousTurn) {
+        setPromptValue((current) => current.trim() === txtPrompt ? "" : current);
+        setFiles([]);
+        setFileErrors({});
+        setFileNotices([]);
+      }
+      setSendMessage(questions.length ? "Answer or skip the clarification questions." : "Result ready.");
+      if (!questions.length) {
+        const applied = await autoApplyResult(promptSource, result, promptTarget);
         setTurns((current) => current.map((turn) => turn.id === turnId
           ? { ...turn, promptSource: applied.source, applyMessage: applied.message } : turn));
       }
     } catch (error) {
       setSendError(error instanceof Error ? error.message : "Could not reach the backend");
       setTurns((previousTurns) => previousTurns.map((turn) =>
-        turn.id === turnId ? { ...turn, status: "error" } : turn,
+        turn.id === turnId ? { ...turn, status: "error", traceRuns: finishPipelineRun(turn.traceRuns, "failed") } : turn,
       ));
-    } finally {
-      setIsSending(false);
-    }
-  }
-
-  function editSubmittedPrompt(turn: ChatTurn) {
-    setPromptValue(turn.submittedPrompt);
-    setTarget(turn.target);
-    setSendError("");
-    setSendMessage("Your submitted prompt is in the editor. Add the missing details and send it again.");
-    promptInput.current?.focus();
-  }
-
-  async function submitClarification(turnId: number, updates: ClarifyingAnswer[], skipped: string[]) {
-    const turn = turns.find((item) => item.id === turnId);
-    if (isSending || !turn?.clarificationResult) return;
-    const skippedQuestions = [...new Set([...turn.clarificationSkipped, ...skipped])];
-    // Skipping everything keeps the accepted result and costs no additional run.
-    if (!updates.length) {
-      setIsSending(true);
-      try {
-        const applied = turn.details ? await autoApplyResult(turn.promptSource, turn.details, turn.target)
-          : { source: turn.promptSource, message: null };
-        setTurns((current) => current.map((item) => item.id === turnId ? {
-          ...item, clarificationResult: null, clarificationSkipped: skippedQuestions, clarificationDrafts: {},
-          clarificationRounds: MAX_CLARIFICATION_ROUNDS, promptSource: applied.source, applyMessage: applied.message,
-          clarificationError: null, furtherMessage: "Questions skipped. Your current result was kept.",
-        } : item));
-        setSendMessage("Your current result was kept.");
-      } finally {
-        setIsSending(false);
-      }
-      return;
-    }
-    if (turn.clarificationRounds >= MAX_CLARIFICATION_ROUNDS) return;
-    let answers: ClarifyingAnswer[];
-    let request: ReturnType<typeof clarificationRequest>;
-    try {
-      answers = mergeClarifications(turn.clarificationAnswers, updates, skippedQuestions);
-      request = { ...clarificationRequest(turn.prompt, turn.target, answers),
-        answers: mergeAnswers(turn.answers, answers), context: turn.context };
-    } catch (error) {
-      setTurns((current) => current.map((item) => item.id === turnId
-        ? { ...item, clarificationError: error instanceof Error ? error.message : "Check your answers." } : item));
-      return;
-    }
-
-    setIsSending(true);
-    setSendError("");
-    setSendMessage("");
-    setTurns((current) => current.map((item) => item.id === turnId
-      ? { ...item, optimizingFurther: true, stage: null, clarificationError: null, furtherMessage: null } : item));
-    try {
-      const result = await runOrchestrator(request,
-        (stage) => setTurns((current) => current.map((item) => item.id === turnId ? { ...item, stage } : item)));
-      window.dispatchEvent(new Event("prompt-history-updated"));
-      if (result.error) throw new Error(optimizationMessage(result));
-      if (result.needsClarification) {
-        setTurns((current) => current.map((item) => item.id === turnId ? {
-          ...item, optimizingFurther: false, clarificationResult: null, furtherDetails: result,
-          clarificationAnswers: answers, clarificationSkipped: skippedQuestions,
-          questions: clarifyingQuestions(result, item.answers), furtherMessage: optimizationMessage(result),
-        } : item));
-        return;
-      }
-      const accepted = !keepsPreviousResult(result, turn.result)
-        && acceptsClarificationResult(turn.result ?? turn.prompt, result, answers);
-      const answersApplied = result.answersApplied === true;
-      const applied = accepted ? await autoApplyResult(turn.promptSource, result, turn.target)
-        : { source: turn.promptSource, message: null };
-      setTurns((current) => current.map((item) => item.id === turnId ? {
-        ...item,
-        ...(accepted ? {
-          result: result.finalPrompt, submittedPrompt: turn.prompt, details: result, wasOptimized: result.wasOptimized,
-          optimizationMessage: optimizationMessage(result), clarificationApplied: answersApplied,
-          promptSource: applied.source, applyMessage: applied.message,
-        } : {}),
-        status: "complete", optimizingFurther: false,
-        furtherDetails: accepted ? null : result,
-        furtherMessage: accepted ? null : "No shorter rewrite was accepted. Your current result was kept.",
-        clarificationAnswers: answers, clarificationSkipped: skippedQuestions,
-        clarificationResult: null, clarificationDrafts: {}, clarificationError: null,
-        clarificationRounds: item.clarificationRounds + 1,
-      } : item));
-      setSendMessage(accepted ? "Rewrite ready." : "Your current shorter result was kept.");
-    } catch (error) {
-      setTurns((current) => current.map((item) => item.id === turnId ? {
-        ...item, optimizingFurther: false,
-        clarificationError: error instanceof Error ? error.message : "Could not reach the backend. Please try again.",
-      } : item));
     } finally {
       setIsSending(false);
     }
@@ -377,38 +301,45 @@ function Chatbox() {
     setSendError("");
     setSendMessage("");
     setTurns((current) => current.map((item) => item.id === turnId
-      ? { ...item, optimizingFurther: true, stage: null, furtherMessage: null } : item));
+      ? { ...item, optimizingFurther: true, stage: null, furtherMessage: null,
+        traceRuns: [...item.traceRuns, startPipelineRun("Clarification rerun")] } : item));
     try {
       const result = await runOrchestrator(
         { prompt: turn.prompt, target: turn.target, answers, context: turn.context,
           ...(apiKey ? { optimizeFurther: true, apiKey } : {}) },
-        (stage) => setTurns((current) => current.map((item) => item.id === turnId ? { ...item, stage } : item)));
+        (stage) => recordStage(turnId, stage));
       window.dispatchEvent(new Event("prompt-history-updated"));
       const rewritten = Boolean(apiKey && result.wasOptimized && !result.error);
       setTurns((current) => current.map((item) => item.id !== turnId ? item
         : { ...item, result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized,
           optimizationMessage: optimizationMessage(result), optimizingFurther: false, answers,
-          questions: result.needsClarification ? clarifyingQuestions(result, answers) : [],
-          submittedPrompt: result.originalPrompt ?? item.prompt, clarificationResult: null, furtherDetails: null,
+          questions: clarifyingQuestions(result, answers),
+          submittedPrompt: result.originalPrompt ?? item.prompt, furtherDetails: null,
+          traceRuns: finishPipelineRun(item.traceRuns, result.error ? "failed" : clarifyingQuestions(result, answers).length ? "needs-input" : "complete"),
           furtherMessage: result.needsClarification ? optimizationMessage(result)
             : rewritten ? "Your answers were worked into the prompt." : "Your answers were added to the prompt." }));
-      const applied = result.needsClarification ? { source: turn.promptSource, message: null }
+      const applied = clarifyingQuestions(result, answers).length ? { source: turn.promptSource, message: null }
         : await autoApplyResult(turn.promptSource, result, turn.target);
       setTurns((current) => current.map((item) => item.id === turnId
         ? { ...item, promptSource: applied.source, applyMessage: applied.message } : item));
     } catch (error) {
       setSendError(error instanceof Error ? error.message : "Could not reach the backend.");
       setTurns((current) => current.map((item) => item.id === turnId
-        ? { ...item, optimizingFurther: false, furtherMessage: "Your answers couldn't be added. Your previous result was kept." }
+        ? { ...item, optimizingFurther: false, furtherMessage: "Your answers couldn't be added. Your previous result was kept.",
+          traceRuns: finishPipelineRun(item.traceRuns, "failed") }
         : item));
     } finally {
       setIsSending(false);
     }
   }
 
+  const selectedTraceRuns = selectedDetails
+    ? turns.find((turn) => turn.id === selectedDetails.id)?.traceRuns ?? selectedDetails.traceRuns : [];
+
   if (selectedDetails?.mode === "audit" && selectedDetails.audit) {
     return <div className="Board1 optimization-details">
       <DetailsHeader title="Audit details" onBack={() => setSelectedDetails(null)} />
+      <PipelineTrace runs={selectedTraceRuns} />
       <section className="details-section details-section-original">
         <h3>Your prompt</h3>
         <p className="details-prompt">{selectedDetails.prompt}</p>
@@ -416,7 +347,7 @@ function Chatbox() {
       </section>
       <section className="details-section details-section-auditor">
         <h3>Auditor</h3>
-        <AuditFindings result={selectedDetails.audit} target={selectedDetails.target} />
+        <AuditFindings result={selectedDetails.audit} />
       </section>
     </div>;
   }
@@ -430,12 +361,19 @@ function Chatbox() {
       .sort((a, b) => b.qualityScore - a.qualityScore)[0];
     const hasAuditData = Boolean(details.auditResult?.severity || details.auditResult?.issues?.length
       || typeof details.auditResult?.token_count === "number" || selectedDetails.submittedPrompt !== details.finalPrompt);
+    const originalTokens = optimizerAttempt?.originalTokens ?? details.auditResult?.token_count;
+    const savedTokens = optimizerAttempt?.tokensSaved ?? details.tokensSaved;
+    const optimizedTokens = optimizerAttempt?.optimizedTokens ?? (originalTokens != null && savedTokens != null
+      ? Math.max(0, originalTokens - savedTokens) : undefined);
+    const savedPercent = optimizerAttempt?.percentSaved ?? details.percentSaved;
+    const optimizerChanges = optimizerAttempt?.changes ?? details.changes ?? [];
     const hasOptimizerData = Boolean(optimizerAttempt || details.changes?.length || details.promptTypes?.length
       || details.questions?.length || typeof details.tokensSaved === "number");
 
     return (
       <div className="Board1 optimization-details">
         <DetailsHeader title="Prompt details" onBack={() => setSelectedDetails(null)} />
+        <PipelineTrace runs={selectedTraceRuns} />
         <section className="details-section details-section-original">
           <h3>Your prompt</h3>
           <p className="details-prompt">{selectedDetails.prompt}</p>
@@ -446,15 +384,6 @@ function Chatbox() {
           <h3>Clarification answers</h3>
           <dl className="clarification-answer-summary">
             {selectedDetails.answers.map((answer) => <div key={answer.question}>
-              <dt>{answer.question}</dt><dd>{answer.answer}</dd>
-            </div>)}
-          </dl>
-        </section>}
-
-        {selectedDetails.clarificationAnswers.length > 0 && <section className="details-section details-section-original">
-          <h3>Details you provided</h3>
-          <dl className="clarification-answer-summary">
-            {selectedDetails.clarificationAnswers.map((answer) => <div key={answer.question}>
               <dt>{answer.question}</dt><dd>{answer.answer}</dd>
             </div>)}
           </dl>
@@ -471,26 +400,34 @@ function Chatbox() {
         </section>}
 
         {hasOptimizerData && <section className="details-section details-section-optimizer">
-          <h3>Optimizer</h3>
-          {optimizerAttempt ? (
-            <div className="details-attempt">
-              <strong>Selected result</strong>
-              <p>{optimizerAttempt.tokensSaved} tokens saved ({Math.round(optimizerAttempt.percentSaved)}%)</p>
-              <p>{optimizerAttempt.originalTokens} → {optimizerAttempt.optimizedTokens} tokens</p>
-              {Boolean(optimizerAttempt.changes?.length) && <><strong>Changes</strong><ul>{optimizerAttempt.changes?.map((change, changeIndex) => <li key={changeIndex}>{change}</li>)}</ul></>}
-              {optimizerAttempt.preservedConstraints?.length ? <><strong>Requirements preserved</strong><ul>{optimizerAttempt.preservedConstraints.map((item, itemIndex) => <li key={itemIndex}>{item}</li>)}</ul></> : null}
-            </div>
-          ) : <>
-            {typeof details.tokensSaved === "number" && <p>
-              {details.tokensSaved} tokens saved{typeof details.percentSaved === "number" ? ` (${details.percentSaved.toFixed(1)}%)` : ""}
-            </p>}
-            {Boolean(details.changes?.length) && <ul>{details.changes?.map((change, index) => <li key={index}>{change}</li>)}</ul>}
-          </>}
-          {details.needsClarification && <>
+          <div className="optimizer-section-heading">
+            <h3>Optimizer</h3>
+            {optimizerAttempt && <span className="optimizer-selection">Selected result</span>}
+          </div>
+          {typeof savedTokens === "number" && <div className="optimizer-savings">
+            <div><span>Tokens saved</span><strong>{savedTokens.toLocaleString()}</strong></div>
+            {typeof savedPercent === "number" && <span className="optimizer-reduction">{savedPercent.toFixed(1)}% reduction</span>}
+          </div>}
+          {(typeof originalTokens === "number" || typeof optimizedTokens === "number") && <div className="optimizer-token-comparison" role="group" aria-label="Token comparison">
+            {typeof originalTokens === "number" && <dl><dt>Original</dt><dd>{originalTokens.toLocaleString()} <small>tokens</small></dd></dl>}
+            {typeof originalTokens === "number" && typeof optimizedTokens === "number" && <span aria-hidden="true">→</span>}
+            {typeof optimizedTokens === "number" && <dl><dt>Optimized</dt><dd>{optimizedTokens.toLocaleString()} <small>tokens</small></dd></dl>}
+          </div>}
+          {optimizerChanges.length > 0 && <div className="optimizer-notes">
+            <h4>Changes made</h4>
+            <ul>{optimizerChanges.map((change, index) => <li key={index}>{change}</li>)}</ul>
+          </div>}
+          {Boolean(optimizerAttempt?.preservedConstraints?.length) && <div className="optimizer-notes">
+            <h4>Requirements preserved</h4>
+            <ul>{optimizerAttempt?.preservedConstraints?.map((item, index) => <li key={index}>{item}</li>)}</ul>
+          </div>}
+          {details.needsClarification && Boolean(details.questions?.length) && <div className="optimizer-notes">
+            <h4>Clarification needed</h4>
             <ul>{details.questions?.map((question, index) => <li key={index}>{question}</li>)}</ul>
-          </>}
-          {details.promptTypes?.length ? <p>Prompt type: {details.promptTypes.join(", ")}</p> : null}
-          <PromptCost target={selectedDetails.target} originalTokens={details.auditResult?.token_count} tokensSaved={details.tokensSaved} />
+          </div>}
+          {Boolean(details.promptTypes?.length) && <div className="optimizer-types" aria-label="Prompt types">
+            <span>Prompt type</span>{details.promptTypes?.map((type, index) => <span className="optimizer-type" key={index}>{type}</span>)}
+          </div>}
         </section>}
 
         {(validationAttempt || details.error) && <section className="details-section details-section-validator">
@@ -515,22 +452,28 @@ function Chatbox() {
   }
 
   return (
-    <div>
-      <div className="Board1">
-        {hasApiKey === false && <p className="api-key-missing">Enter Anthropic API key for AI rewrite</p>}
-        <h2 className="composer-heading">What do you want to get done?</h2>
-
+    <main className={`Board1 optimize-workspace${turns.length > 0 ? " has-conversation" : ""}`}>
+      <header className="optimize-header">
+        <h2 className="composer-heading">Optimize your prompt</h2>
+        <p>Make your prompt shorter while keeping its meaning.</p>
+      </header>
+      {turns.length > 0 && <section className="prompt-results-section" aria-labelledby="prompt-results-heading" ref={conversationPanel}
+        onScroll={(event) => {
+          const panel = event.currentTarget;
+          followLatest.current = panel.scrollHeight - panel.clientHeight - panel.scrollTop < 60;
+        }}>
+        <h3 id="prompt-results-heading">Results <span>{turns.length}</span></h3>
         <div className="chat-history">
           {turns.map((turn) => (
-            <div className="chat-turn" key={turn.id}>
+            <div className={`chat-turn${turn.mode === "audit" ? " chat-turn-audit" : ""}`} key={turn.id}>
               <div className="chat-message user-message">
                 <span className="message-label">You</span>
                 <p>{turn.prompt}</p>
                 <AttachedNames context={turn.context} />
-                {turn.clarificationAnswers.length > 0 && <details className="clarification-submitted">
+                {turn.answers.length > 0 && <details className="clarification-submitted">
                   <summary>Details you provided</summary>
                   <dl className="clarification-answer-summary">
-                    {turn.clarificationAnswers.map((answer) => <div key={answer.question}>
+                    {turn.answers.map((answer) => <div key={answer.question}>
                       <dt>{answer.question}</dt><dd>{answer.answer}</dd>
                     </div>)}
                   </dl>
@@ -540,29 +483,24 @@ function Chatbox() {
                 <span className="message-label">{turn.mode === "audit" ? "Audit" : "Result"}</span>
                 {turn.status === "processing" && (turn.mode === "audit"
                   ? <p className="progress" role="status"><span className="spinner" aria-hidden="true" />Auditing your prompt…</p>
-                  : <StageProgress stage={turn.stage} />)}
+                  : <StageProgress stage={turn.stage} runs={turn.traceRuns} />)}
                 {turn.status === "error" && <p>{turn.mode === "audit"
                   ? "Could not audit this prompt. You can try again."
                   : "Could not generate a result. You can try again."}</p>}
                 {turn.status === "complete" && turn.mode === "audit" && turn.audit && <>
-                  <AuditFindings result={turn.audit} target={turn.target} />
+                  <AuditFindings result={turn.audit} />
                   <button type="button" className="view-details-button" onClick={() => setSelectedDetails(turn)}>
                     View audit details
                   </button>
                 </>}
                 {turn.status === "complete" && turn.mode === "optimize" && (
                   <>
-                    <p>{turn.result}</p>
-                    <PromptCost target={turn.target} originalTokens={turn.details?.auditResult?.token_count} tokensSaved={turn.details?.tokensSaved} />
+                    <p className="result-prompt">{turn.result}</p>
                     <AuditSummary audit={turn.details?.auditResult} />
                     <small>
-                      {turn.clarificationResult ? "Answer the questions below, or skip them to keep your result." : turn.clarificationApplied
-                        ? "Optimized with your selected answers"
-                        : turn.wasOptimized
-                        ? "Optimized prompt ready."
-                        : turn.optimizationMessage}
+                      {turn.wasOptimized ? "Optimized prompt ready." : turn.optimizationMessage}
                     </small>
-                    {turn.optimizingFurther && <StageProgress stage={turn.stage} />}
+                    {turn.optimizingFurther && <StageProgress stage={turn.stage} runs={turn.traceRuns} />}
                     {turn.questions.length > 0 && !turn.optimizingFurther && <>
                       <ClarifyingQuestions key={turn.questions.join("\n")} questions={turn.questions} disabled={isSending}
                         aiRewrite={Boolean(hasApiKey)} onSubmit={(answers) => void answerQuestions(turn.id, answers)} />
@@ -572,44 +510,35 @@ function Chatbox() {
                         Skip clarification questions
                       </button>
                     </>}
-                    {turn.clarificationResult && <>
-                      <ClarificationForm
-                        key={`${turn.id}-${turn.clarificationRounds}`}
-                        questions={simplificationQuestions(turn.clarificationResult, turn.prompt, turn.clarificationAnswers, turn.clarificationSkipped)}
-                        promptTypes={turn.clarificationResult.promptTypes ?? []}
-                        drafts={turn.clarificationDrafts}
-                        onDraftChange={(question, value) => setTurns((current) => current.map((item) => item.id === turn.id
-                          ? { ...item, clarificationDrafts: { ...item.clarificationDrafts, [question]: value }, clarificationError: null } : item))}
-                        disabled={isSending}
-                        onSubmit={(answers, skipped) => void submitClarification(turn.id, answers, skipped)}
-                      />
-                      {turn.clarificationError && <p className="clarification-error" role="alert">{turn.clarificationError}</p>}
-                      {turn.clarificationError && <button type="button" className="view-details-button" disabled={isSending} onClick={() => editSubmittedPrompt(turn)}>
-                        Edit submitted prompt
-                      </button>}
-                      <button type="button" className="view-details-button" disabled={isSending}
-                        onClick={() => void submitClarification(turn.id, [], simplificationQuestions(turn.clarificationResult!, turn.prompt, turn.clarificationAnswers, turn.clarificationSkipped))}>
-                        Skip all questions
-                      </button>
-                    </>}
                     {turn.furtherMessage && <p role="status">{turn.furtherMessage}</p>}
                     {turn.applyMessage && <p className="auto-apply-message" role="status">{turn.applyMessage}</p>}
-                    {turn.details && (
-                      <button type="button" className="view-details-button" onClick={() => setSelectedDetails(turn)}>
-                        View details
+                    <div className="chat-result-actions">
+                      <button type="button" className="turn-reoptimize-button" disabled={isSending || !turn.result?.trim()}
+                        title="Run this result through optimization again" onClick={() => void sendPrompt("optimize", turn)}>
+                        Reoptimize
                       </button>
-                    )}
-                    {turn.furtherDetails && <button type="button" className="view-details-button"
-                      onClick={() => setSelectedDetails({ ...turn, details: turn.furtherDetails })}>
-                      View follow-up details
-                    </button>}
+                      {turn.details && (
+                        <button type="button" className="view-details-button" onClick={() => setSelectedDetails(turn)}>
+                          View details
+                        </button>
+                      )}
+                      {turn.furtherDetails && <button type="button" className="view-details-button"
+                        onClick={() => setSelectedDetails({ ...turn, details: turn.furtherDetails })}>
+                        View follow-up details
+                      </button>}
+                    </div>
                   </>
                 )}
               </div>
+              <div className="chat-turn-trace"><PipelineTrace runs={turn.traceRuns} /></div>
             </div>
           ))}
         </div>
-
+        {sendMessage && <p className="prompt-feedback" role="status">{sendMessage}</p>}
+      </section>}
+      <section className="prompt-editor-section" aria-labelledby="prompt-editor-heading">
+        <h3 id="prompt-editor-heading">{turns.length > 0 ? "Next prompt" : "Your prompt"}</h3>
+        {hasApiKey === false && <p className="api-key-missing">Enter Anthropic API key in Settings for AI rewrite.</p>}
         <div className="composer">
           <AttachmentChips files={files} errors={fileErrors} disabled={isSending} onRemove={removeFile} />
           <div className="composer-input">
@@ -618,6 +547,7 @@ function Chatbox() {
               className="composer-textarea"
               value={promptValue}
               aria-label="Enter a prompt"
+              title="Enter to send · Shift+Enter for new line"
               onChange={(event) => setPromptValue(event.target.value)}
               onKeyDown={sendOnEnter}
             />
@@ -626,7 +556,7 @@ function Chatbox() {
                 className={`prompt-example${showPromptExample ? "" : " is-fading"}`}
                 aria-hidden="true"
               >
-                {promptExamples[promptExampleIndex]}
+                {turns.length > 0 ? "Write your next prompt…" : promptExamples[promptExampleIndex]}
               </div>
             )}
           </div>
@@ -640,43 +570,39 @@ function Chatbox() {
               </svg>
               Pull from chat
             </button>}
-            {/* the full hint doesn't fit on one line beside "Pull from chat", so Shift+Enter moves to the hover text */}
-            <span className="composer-hint" title="Shift+Enter for new line">
-              {charactersLeft <= SHOW_COUNTER_WITHIN && (
-                <span className={isTooLong ? "char-counter over-limit" : "char-counter"}
-                  aria-label={`${charactersLeft} characters left`}>
-                  {charactersLeft.toLocaleString()} left ·{" "}
-                </span>
-              )}
-              {chatTarget ? "Enter to send" : "Enter to send · Shift+Enter for new line"}
-            </span>
+            <button type="button" className="audit-only-button" title="Check this prompt without rewriting it" disabled={isSending || isTooLong || !promptValue.trim()}
+              onClick={() => void sendPrompt("audit")}>
+              {isSending && turns.some((turn) => turn.mode === "audit" && turn.status === "processing")
+                ? "Auditing…" : "Audit only"}
+            </button>
             <button
               type="button"
               className="composer-send"
               onClick={() => void sendPrompt("optimize")}
-              disabled={isSending || isTooLong}
+              disabled={isSending || isTooLong || !promptValue.trim()}
               aria-label="Optimize prompt"
-              title={isSending ? "Sending..." : "Send prompt"}
+              title={isSending ? "Sending..." : "Optimize prompt"}
             >
+              <span>Optimize</span>
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M5 12h14M12 5l7 7-7 7" />
               </svg>
             </button>
           </div>
-        </div>
-        <div className="prompt-audit-actions">
-          <button type="button" className="audit-only-button" disabled={isSending || isTooLong || !promptValue.trim()}
-            onClick={() => void sendPrompt("audit")}>
-            {isSending && turns.some((turn) => turn.mode === "audit" && turn.status === "processing")
-              ? "Auditing…" : "Audit only"}
-          </button>
-          <span>Check this prompt without rewriting it.</span>
+          {(turns.length === 0 || charactersLeft <= SHOW_COUNTER_WITHIN) && <span className="composer-hint" title="Shift+Enter for new line">
+            {charactersLeft <= SHOW_COUNTER_WITHIN && (
+              <span className={isTooLong ? "char-counter over-limit" : "char-counter"}
+                aria-label={`${charactersLeft} characters left`}>
+                {charactersLeft.toLocaleString()} left ·{" "}
+              </span>
+            )}
+            {turns.length === 0 && (chatTarget ? "Enter to send" : "Enter to send · Shift+Enter for new line")}
+          </span>}
         </div>
         {fileNotices.map((notice) => <p key={notice} className="attachment-notice" role="alert">{notice}</p>)}
-        {sendMessage && <p role="status">{sendMessage}</p>}
-        {sendError && <p role="alert">{sendError}</p>}
-      </div>
-    </div>
+        {sendError && <p className="prompt-feedback" role="alert">{sendError}</p>}
+      </section>
+    </main>
   );
 }
 

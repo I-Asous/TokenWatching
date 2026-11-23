@@ -9,21 +9,6 @@ const { outputFiles } = buildSync({
 const { runOrchestration, keepsPreviousResult, clarifyingQuestions, mergeAnswers, MAX_ANSWERS } = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`
 );
-const { outputFiles: clarificationFiles } = buildSync({
-  entryPoints: [new URL("../src/clarification.ts", import.meta.url).pathname],
-  bundle: true, platform: "node", format: "esm", write: false,
-});
-const { clarificationQuestions, mergeClarifications, clarificationRequest } = await import(
-  `data:text/javascript;base64,${Buffer.from(clarificationFiles[0].text).toString("base64")}`
-);
-const { outputFiles: choiceFiles } = buildSync({
-  entryPoints: [new URL("../src/clarificationChoices.ts", import.meta.url).pathname],
-  bundle: true, platform: "node", format: "esm", write: false,
-});
-const { clarificationAnswer } = await import(
-  `data:text/javascript;base64,${Buffer.from(choiceFiles[0].text).toString("base64")}`
-);
-
 // Implements the shared backend's authenticated first message and stage/result events.
 class Socket {
   static instances = [];
@@ -154,7 +139,7 @@ test("Claude targets are preserved for cleanup and optional rewrites", async () 
   }
 });
 
-test("multiple-choice answers travel as separate fields and never change the saved prompt payload", async () => {
+test("typed clarification answers travel separately from the original prompt", async () => {
   for (const target of ["chatgpt", "claude"]) {
     const original = "Summarize or translate the notes.";
     const taskQuestion = "Do you want all of these, or only one: summarize or translate?";
@@ -163,11 +148,9 @@ test("multiple-choice answers travel as separate fields and never change the sav
     first.socket.message({ stage: "done", result: { ...result, finalPrompt: original, wasOptimized: false,
       vagueness: { level: "vague", questions: [taskQuestion] },
     } });
-    const questions = clarificationQuestions(await first.promise);
-    const answers = mergeClarifications([], questions.map((question) => ({ question,
-      answer: clarificationAnswer(question, { choiceId: "task-0", detail: "" }),
-    })));
-    const next = start(clarificationRequest(original, target, answers));
+    const questions = clarifyingQuestions(await first.promise);
+    const answers = mergeAnswers([], questions.map((question) => ({ question, answer: "Summarize the notes." })));
+    const next = start({ prompt: original, target, optimizeFurther: true, answers });
     next.socket.open();
     next.socket.message({ stage: "done", result: { ...result, finalPrompt: "Summarize the notes." } });
     await next.promise;
@@ -180,18 +163,18 @@ test("multiple-choice answers travel as separate fields and never change the sav
   }
 });
 
-test("a selected interpretation reaches the pipeline without unselected alternatives or new word limits", async () => {
+test("a typed interpretation reaches the pipeline without changing the original prompt", async () => {
   const original = "Please test this code.";
   const question = "Should I write tests, or run it and report what happens?";
-  const answer = clarificationAnswer(question, { choiceId: "write-tests", detail: "" });
+  const answer = "Write tests for this code.";
   const answers = [{ question, answer }];
-  const next = start(clarificationRequest(original, "chatgpt", answers));
+  const next = start({ prompt: original, target: "chatgpt", optimizeFurther: true, answers });
   next.socket.open();
   next.socket.message({ stage: "done", result: { ...result, finalPrompt: "Write tests for this code." } });
   await next.promise;
   assert.equal(next.socket.request.prompt, original);
   assert.deepEqual(next.socket.request.answers, answers);
-  // Only the chosen interpretation enters the context, not all the menu options.
+  // The typed answer travels separately; the question is not appended to the original prompt.
   assert.doesNotMatch(next.socket.request.prompt, /run it and report|under 150|word count|word limit|choiceId/);
 });
 

@@ -3,14 +3,14 @@ import type { ContextCreate } from "./contextTypes";
 // An answer to a clarifying question, sent back with the same prompt so the pipeline can work it in
 export type ClarifyingAnswer = { question: string; answer: string };
 
+export const MAX_PROMPT_LENGTH = 20_000;
+
 export type OrchestrationRequest = {
   prompt: string;
   target: string;
   // every answer so far, sent with the original prompt (the backend adds them to it)
   answers?: ClarifyingAnswer[];
   optimizeFurther?: boolean;
-  // USD per 1,000 input tokens set in Settings for this target, so the cost the backend saves matches PromptCost
-  inputTokenRate?: number | null;
   // the user's own Anthropic key, only sent with optimizeFurther
   apiKey?: string;
   // files already uploaded for this prompt (context.ts), sent with every run of it: each run is saved on its own

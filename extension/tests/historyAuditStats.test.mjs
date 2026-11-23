@@ -14,7 +14,7 @@ const end = Date.parse("2026-11-14T00:00:00Z");
 const prompt = (id, issues, overrides = {}) => ({ org_prompt_id: id, org_prompt_txt: "Example", target: "chatgpt",
   org_prompt_input_time: date, optimized_prompt_creation_time: "2030-01-01T00:00:00Z", audit_issues: issues, ...overrides });
 const audit = (id, issues, overrides = {}) => ({ id, ownerId: owner, createdAt: date, prompt: "Example", target: "chatgpt",
-  result: { promptTypes: [], auditResult: { issues, severity: "Low", token_count: 10, estimatedCost: 0 } }, ...overrides });
+  result: { promptTypes: [], auditResult: { issues, severity: "Low", token_count: 10 } }, ...overrides });
 const categories = (stats) => stats.counts.map(({ id, count }) => [id, count]);
 
 test("uses all saved History rows, including records from before the chart existed", () => {
