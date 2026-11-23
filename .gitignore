@@ -35,3 +35,4 @@ evals/dspy_cache/
 
 # Local caches (dspy, traces, validator), may hold prompts in plain text
 .cache/
+.cache/
