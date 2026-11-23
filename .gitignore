@@ -32,3 +32,6 @@ evals/results/*.jsonl.partial
 
 # DSPy's response cache (scripts/dspy_validator.py), holds prompts in plain text
 evals/dspy_cache/
+
+# Local caches (dspy, traces, validator), may hold prompts in plain text
+.cache/
