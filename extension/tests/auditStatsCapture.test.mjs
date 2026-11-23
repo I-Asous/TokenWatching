@@ -88,16 +88,16 @@ test("leaving a screen or account still aborts its in-flight optimization", asyn
   assert.equal(app.captures.length, 0);
 });
 
-test("every AI pass uses the current saved key and preserves separate cleanup answers", async () => {
+test("every AI pass uses the current saved key and preserves the separate chat", async () => {
   const app = hook();
-  const answers = [{ question: "What can we remove?", answer: "Remove filler; preserve requirements." }];
-  const body = { prompt: "Please help me plan my project.", target: "chatgpt", optimizeFurther: true, answers };
+  const conversation = [{ role: "user", content: "Remove filler; preserve requirements." }];
+  const body = { prompt: "Please help me plan my project.", target: "chatgpt", optimizeFurther: true, conversation };
   await app.run(body, () => {});
   app.setKey("replacement-example-key");
   await app.run({ ...body, target: "claude" }, () => {});
   assert.equal(app.runs[0][2].apiKey, "example-key");
   assert.equal(app.runs[1][2].apiKey, "replacement-example-key");
-  assert.deepEqual(app.runs[1][2].answers, answers);
+  assert.deepEqual(app.runs[1][2].conversation, conversation);
   assert.equal(app.runs[1][2].prompt, body.prompt);
   assert.equal(body.apiKey, undefined, "Sending does not mutate the caller's request");
 });
