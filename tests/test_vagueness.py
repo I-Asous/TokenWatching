@@ -3,7 +3,7 @@ Offline unit tests for vagueness detection (agents/analysis/vagueness.py). No AP
 Skipped if the spaCy model en_core_web_sm isn't installed.
 """
 import pytest
-from agents.audit.auditor import loadNlp
+from agents.text.nlp import loadNlp
 from agents.analysis.vagueness import (SLOT_POINTS, REFERENCE_POINTS, WORD_POINTS, MAX_QUESTIONS,
                               findVagueness, findOptionalMarkers, findDroppedOptions, hasAttachedInput)
 

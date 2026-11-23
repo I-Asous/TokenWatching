@@ -2,13 +2,16 @@ import re
 import logging
 from dataclasses import dataclass, field
 from functools import lru_cache
-import spacy
 import textstat
 import tiktoken
 from agents.llm.tokens import countTokens, localTokenCount, DEFAULT_TARGET
 from agents.llm.calls import promptTokenPrice
 from agents.analysis.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
+from agents.analysis.style import findStyle, describeRequirement
+from agents.analysis.vagueness import findOptionalMarkers, findMaterialStart
 from agents.observability.tracing import traceable
+from agents.text.nlp import loadNlp
+from agents.text.patterns import CODE_BLOCK_RE, QUOTE_RE
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +111,6 @@ WORDY_PHRASES = {
 WORDY_PHRASE_RE = re.compile(r"\b(?:" + "|".join(r"\s+".join(map(re.escape, phrase.split()))
                                                   for phrase in sorted(WORDY_PHRASES, key=len, reverse=True)) + r")\b",
                              re.IGNORECASE)
-CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
 #Local tokenizer for the estimate, even for Claude targets: it's only an estimate and shouldn't cost API calls
 ESTIMATE_ENCODING = "o200k_base"
 #Flag a prompt when this many tokens look removable, or this share of it (with at least MIN_REMOVABLE_FOR_SHARE).
@@ -128,8 +130,7 @@ MIN_WORDS_FOR_READABILITY = 20
 MAX_WORDS_PER_SENTENCE = 25 #plain English writing guides aim for ~15-20 !!! <-- gather data on it
 MIN_READING_EASE = 30 #Flesch reading ease below 30 = "very difficult", long words split into more tokens
 
-#spaCy settings. en_core_web_sm is the small English model (python -m spacy download en_core_web_sm)
-SPACY_MODEL = "en_core_web_sm"
+#spaCy settings (the model itself is loaded by text/nlp.py)
 MIN_WORDS_FOR_ADVERBS = 15
 MAX_ADVERB_RATIO = 0.12 #more than ~1 in 8 words being an adverb ("very", "really", "actually") reads as padding
 #Lowered from 0.8 to 0.7 (11/4/2026): "Write a function that reverses a string in Go." and "The function
@@ -138,11 +139,6 @@ MAX_ADVERB_RATIO = 0.12 #more than ~1 in 8 words being an adverb ("very", "reall
 #falls between 0.7 and 0.8, so this doesn't newly flag anything else there
 REPEAT_SIMILARITY = 0.7
 MIN_CONTENT_WORDS = 3 #sentences shorter than this ("Thanks!") are too short to compare
-
-#Words asking for brevity and for thoroughness. style.py reads them as one length requirement ("It shouldn't be
-#long." asks for the same as "Keep it short."), which findRepeatedRequirements uses to catch a length asked twice
-BREVITY_WORDS = frozenset({"short", "brief", "briefly", "quick", "quickly", "concise", "concisely"})
-THOROUGH_WORDS = frozenset({"long", "detailed", "lengthy", "thorough", "comprehensive"})
 
 #Severity is how much of the prompt the cuttable findings could save (AuditResult.removableTokens, determineSeverity).
 #High at this many tokens, or at this share of the prompt (with at least MIN_REMOVABLE_TOKENS). Guesses: tune on real prompts
@@ -229,6 +225,8 @@ def cuttableIssues(issues: list[str]) -> list[str]:
 * 1. The prompt is split once, on first use (edits.splitSentences, imported here since edits.py imports this module).
 * 2. at(offset) is the number of the sentence that holds that offset into the prompt; find(snippet) the number of the
 *    first sentence holding that text, compared with straight apostrophes. Either is None when nothing holds it.
+* 3. The one import left inside a function in this module: the numbering belongs to the Optimizer's edits
+*    (rewrite/edits.py), which build on maskProtected here.
 """
 class SentenceIndex:
     def __init__(self, text: str):
@@ -280,12 +278,10 @@ def estimateCost(token_count: int, rate_per_1k: float | None = None) -> float:
 *    cutting their "maybe" turns an option into a requirement.
 * 3. Politeness the prompt asks to be written ("Add please in the beginning", MENTIONED_POLITENESS_RES) is blanked,
 *    since it's what the person wants in the output, not wording aimed at the model.
-* 4. The import is done here, not at the top: vagueness.py imports this module (for loadNlp).
-* 5. Cached by text: the filler, wordy-phrase and local-rewrite checks each mask the same few texts.
+* 4. Cached by text: the filler, wordy-phrase and local-rewrite checks each mask the same few texts.
 """
 @lru_cache(maxsize=1024)
 def maskProtected(text: str) -> str:
-    from agents.analysis.vagueness import findOptionalMarkers, QUOTE_RE  # pylint: disable=import-outside-toplevel
     def blank(match: re.Match) -> str:
         return re.sub(r"\S", " ", match.group(0))
     masked = QUOTE_RE.sub(blank, CODE_BLOCK_RE.sub(blank, text))
@@ -360,10 +356,8 @@ def fillerFinding(text: str, index: SentenceIndex | None = None) -> AuditFinding
 * 1. Code blocks, quoted text and optional sentences are skipped (maskProtected), and so is everything from
 *    pasted material on (vagueness.findMaterialStart), since that's the person's material, not their wording.
 * 2. Returns the matches in order; their offsets are offsets into text.
-* 3. The import is done here, not at the top: vagueness.py imports this module (for loadNlp).
 """
 def findWordyPhraseMatches(text: str) -> list[re.Match]:
-    from agents.analysis.vagueness import findMaterialStart  # pylint: disable=import-outside-toplevel
     text = text.replace("’", "'")
     masked = maskProtected(text)
     return list(WORDY_PHRASE_RE.finditer(masked, 0, findMaterialStart(text, masked)))
@@ -384,8 +378,7 @@ def shortFormOf(phrase: str) -> str:
 *    53 of 57 "duplicates" prompts never reached the Optimizer; this check flags 49 of them and no prompt expected
 *    to stay unchanged.
 * 3. Code, quoted and pasted text are left out (findStyle reads vagueness.proseOf), and so is a non-English prompt.
-* 4. The import is done here, not at the top: style.py imports this module (for loadNlp and the length words).
-* 5. Returns one issue naming every repeated requirement, or None.
+* 4. Returns one issue naming every repeated requirement, or None.
 """
 def findRepeatedRequirements(text: str) -> str | None:
     finding = repeatedRequirementsFinding(text)
@@ -393,7 +386,6 @@ def findRepeatedRequirements(text: str) -> str | None:
 
 #findRepeatedRequirements as a finding: a span per requirement, with the numbers of the sentences that ask for it
 def repeatedRequirementsFinding(text: str, index: SentenceIndex | None = None) -> AuditFinding | None:
-    from agents.analysis.style import findStyle, describeRequirement  # pylint: disable=import-outside-toplevel
     repeated = [requirement for requirement in findStyle(text) if requirement.sentences > 1]
     if not repeated:
         return None
@@ -526,22 +518,6 @@ def readabilityFindings(text: str) -> list[AuditFinding]:
         issues.append(styleFinding(FINDING_DENSE_WORDING, f"{DENSE_WORDING_ISSUE} (Flesch reading ease {reading_ease:.0f}). Plainer, shorter words usually take fewer tokens"))
 
     return issues
-
-"""
-* @brief Loads the spaCy English model once and reuses it.
-* @post
-* 1. The model is loaded without the named-entity recognizer, which no check uses.
-* 2. If the model isn't installed, a warning is logged (once) and None is returned,
-*    so the spaCy checks are skipped instead of breaking the audit.
-"""
-@lru_cache(maxsize=1)
-def loadNlp():
-    try:
-        return spacy.load(SPACY_MODEL, exclude=["ner"])
-    except OSError:
-        logger.warning("spaCy model %s is not installed, skipping spaCy checks. Install it with: python -m spacy download %s",
-                       SPACY_MODEL, SPACY_MODEL)
-        return None
 
 """
 * @brief Uses spaCy's part-of-speech tags and lemmas to find padding and repetition.

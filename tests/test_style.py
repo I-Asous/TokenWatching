@@ -3,7 +3,7 @@ Offline unit tests for style requirements (agents/analysis/style.py). No API cal
 Skipped if the spaCy model en_core_web_sm isn't installed.
 """
 import pytest
-from agents.audit.auditor import loadNlp
+from agents.text.nlp import loadNlp
 from agents.analysis.style import findStyle, describeStyle, findDroppedStyle
 
 pytestmark = pytest.mark.skipif(loadNlp() is None, reason="spaCy model en_core_web_sm is not installed")

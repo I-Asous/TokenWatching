@@ -6,7 +6,7 @@ import pytest
 from scripts import eval_baseline, eval_gate
 from agents.pipeline import orchestrator
 from agents.audit.auditor import AuditResult
-from agents.pipeline.orchestrator import OrchestrationResult
+from agents.pipeline.results import OrchestrationResult
 from agents.validate.validator import ValidationResult
 
 PROMPT = "Please write a haiku about autumn."

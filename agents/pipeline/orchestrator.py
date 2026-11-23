@@ -1,7 +1,7 @@
 import json
 import os
 import logging
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
  
 from anthropic import APIError
 
@@ -15,10 +15,11 @@ from agents.rewrite.local import localRewrite, isFillerOnlyEdit
 from agents.analysis.intent import detectIntent, describeIntent
 from agents.analysis.vagueness import findVagueness, findOptionalMarkers, VaguenessReport
 from agents.analysis.style import describeStyle
-from agents.analysis.prompt_types import detectPromptTypes, combineProfiles, DEFAULT_TYPE
+from agents.analysis.prompt_types import detectPromptTypes, combineProfiles
 from agents.llm.tokens import countTokens, localSaving, localTokenCount, DEFAULT_TARGET
 
 from agents.pipeline.hooks import OrchestrationHooks
+from agents.pipeline.results import OrchestrationResult
 from agents.llm import redaction
 from agents.observability.tracing import traceable, withoutInputs, addMetadata
 
@@ -68,38 +69,6 @@ SKIP_TOO_SHORT = "tooShort" #under MIN_TOKENS_FOR_OPTIMIZER
 SKIP_NOTHING_CUTTABLE = "nothingCuttable" #no cuttable issue, and under MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
 SKIP_LOCAL_FINISHED = "localFinished" #the free local rewrite left nothing for the Optimizer (localIsFinished)
 GATE_SKIPS = (SKIP_TOO_SHORT, SKIP_NOTHING_CUTTABLE, SKIP_LOCAL_FINISHED)
-
-@dataclass
-class OrchestrationResult:
-    originalPrompt: str
-    finalPrompt: str
-    wasOptimized: bool
-    auditResult: AuditResult
-    attempts: list[ValidationResult] = field(default_factory=list)
-    tokensSaved: int = 0
-    percentSaved: float = 0.0
-    changes: list[str] = field(default_factory=list)
-    #How vague the original is, with clarifying questions for the extension to ask. The Optimizer never
-    #fills these gaps itself, since any guess changes the request
-    vagueness: VaguenessReport = field(default_factory=VaguenessReport)
-    #Every type the prompt was detected as, strictest first (prompt_types.py). Their combined profile
-    #decided which audit checks ran, and the type rules the Optimizer and the Validator work from
-    promptTypes: list[str] = field(default_factory=lambda: [DEFAULT_TYPE])
-    #Set when an Optimizer or Validator API call failed and no LLM rewrite was used because of it
-    #(the original or the local rewrite was returned), so a fallback from an outage can be told apart
-    #from "no rewrite passed"
-    error: str | None = None
-    #Set when the Optimizer chose to ask instead of rewriting (ask_user): the questions to show the person.
-    #Their answers come back in the next runPipeline call, with the same prompt
-    needsClarification: bool = False
-    questions: list[str] = field(default_factory=list)
-    #Set on a run made without the LLM (runPipeline's llm=False) when the full pipeline would call the Optimizer
-    #for this prompt, so the extension can offer "Optimize further". False whenever there's nothing more to do
-    canOptimizeFurther: bool = False
-    #Why the Optimizer wasn't called (one of the SKIP_ constants), or None when it was called, when the person's
-    #answers sent the prompt to it, or when llm=False stopped the run first (canOptimizeFurther says whether it would
-    #have been). scripts/eval_gate.py uses it to measure what the gate's skips (GATE_SKIPS) leave behind
-    optimizerSkipped: str | None = None
 
 """
 * @brief Lists what a rewrite of this prompt must keep, for the Optimizer's message.

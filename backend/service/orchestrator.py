@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from supabase import Client
 
 from agents.pipeline.hooks import OrchestrationHooks
-from agents.pipeline.orchestrator import OrchestrationResult, runPipeline
+from agents.pipeline.orchestrator import runPipeline
+from agents.pipeline.results import OrchestrationResult
 from agents.rewrite.optimizer import Answer
 from agents.validate.validator import ValidationResult
 from repository.client import get_supabase

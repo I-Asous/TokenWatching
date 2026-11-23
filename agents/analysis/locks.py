@@ -2,7 +2,8 @@ import re
 import textwrap
 from dataclasses import dataclass
 from agents.llm import redaction
-from agents.audit.auditor import loadNlp
+from agents.text.nlp import loadNlp
+from agents.text.patterns import CODE_BLOCK_RE, QUOTE_RE, URL_RE
 
 #Words that turn a sentence into a rule the rewrite has to keep ("Always use parameterized queries")
 CONSTRAINT_WORDS = ["must", "never", "always", "shall", "required", "ensure", "make sure",
@@ -22,11 +23,8 @@ CONSTRAINT_RE = wordsRegex(CONSTRAINT_WORDS)
 NEGATION_RE = wordsRegex(NEGATION_WORDS)
 REASON_RE = wordsRegex(REASON_WORDS)
 
-CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+#Captures the code without its backticks, since that's what's locked (prompt_types' version only detects it)
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
-URL_RE = re.compile(r"https?://[^\s)>\]]+")
-#Quoted text, in double or curly quotes, or in single quotes that aren't apostrophes ("the users' table")
-QUOTE_RE = re.compile(r"[\"“][^\"”]+?[\"”]|(?<!\w)'[^'\n]+?'(?!\w)")
 #Words that point at material the person pasted in ("this sentence", "these notes", "the following", "below").
 #Narrower than vagueness.PASTED_AFTER_COLON_RE (any 8+ words after a colon), which would also freeze instruction
 #lists like "Rules: always be polite...": only material the request names is locked

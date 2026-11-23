@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 from scripts import eval_baseline
 from agents.audit.auditor import AuditResult
-from agents.pipeline.orchestrator import OrchestrationResult, fillerOnlyValidation
+from agents.pipeline.orchestrator import fillerOnlyValidation
+from agents.pipeline.results import OrchestrationResult
 from agents.validate.validator import ValidationResult
 
 

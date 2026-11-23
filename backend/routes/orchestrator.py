@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 
-from agents.pipeline.orchestrator import OrchestrationResult
+from agents.pipeline.results import OrchestrationResult
 from agents.rewrite.optimizer import Answer
 from auth import ALLOWED_ORIGINS, current_user, verify_token
 from schema.orchestration import OrchestrationRequest

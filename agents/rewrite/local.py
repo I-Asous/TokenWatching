@@ -1,7 +1,8 @@
 import re
 from dataclasses import dataclass
-from agents.audit.auditor import (MAX_SPANS_SHOWN, CODE_BLOCK_RE, HOPE_PATTERN, maskProtected, findWordyPhraseMatches,
-                            shortFormOf, runRuleCheck)
+from agents.audit.auditor import (MAX_SPANS_SHOWN, HOPE_PATTERN, maskProtected, findWordyPhraseMatches,
+                                  shortFormOf, runRuleCheck)
+from agents.text.patterns import CODE_BLOCK_RE
 from agents.rewrite.edits import cutsQuestionOpening
 from agents.rewrite.optimizer import OptimizationResult, findRewriteProblems
 from agents.llm.tokens import countTokens, DEFAULT_TARGET

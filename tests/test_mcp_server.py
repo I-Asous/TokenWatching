@@ -11,7 +11,7 @@ from mcp import Client
 from agents.llm import tokens
 from agents.audit.auditor import AuditResult
 from agents.llm.calls import LLMCall
-from agents.pipeline.orchestrator import OrchestrationResult
+from agents.pipeline.results import OrchestrationResult
 from mcp_server import server
 
 PADDED = "Hi there! Could you please kindly write me a short poem about cats? Thank you so much!"

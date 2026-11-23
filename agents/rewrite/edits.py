@@ -11,8 +11,9 @@ from dataclasses import dataclass, field
 from typing import Literal
 from pydantic import BaseModel
 from spacy.lang.en.stop_words import STOP_WORDS
-from agents.audit.auditor import CODE_BLOCK_RE, maskProtected
+from agents.audit.auditor import maskProtected
 from agents.analysis.locks import shorten, stripSuffix
+from agents.text.patterns import CODE_BLOCK_RE
 from agents.text.sentences import WORD_RE, QUESTION_STARTS, sentenceRanges, repairSentence
 
 #A sentence piece ending in one of these didn't end a sentence ("St. Mary's Hospital", "e.g. a list"), so the next

@@ -1,16 +1,8 @@
-from typing import TYPE_CHECKING
-
 from agents.audit.auditor import AuditResult
 from agents.rewrite.optimizer import OptimizationResult
 from agents.validate.validator import ValidationResult
 from agents.llm.calls import LLMCall
-
-# this is because we import hooks in orchestrator, but also import orchestration result here...
-# and since one is unfinished, it crashes everything
-# so this makes it so that the app doesn't crash at runtime but that type checking still works in vs code...
-# TODO: and im just keeping it for now so in the future we can make all the results jsut be in one folder instead of individual folders.
-if TYPE_CHECKING:
-    from agents.pipeline.orchestrator import OrchestrationResult
+from agents.pipeline.results import OrchestrationResult
 
 class OrchestrationHooks:
     # USE WHEN UPDATING WHERE AN ORCHESTRATION IS CURRENTLY AT (auditing, optimizing, etc)
@@ -26,8 +18,7 @@ class OrchestrationHooks:
     def saveLLMCall(self, call: LLMCall): pass
 
     # USE WHEN THE ORCHESTRATOR IS DONE AND REACHED A CONCLUSION
-    # this is in quotes bc of type checking t_t
-    def finishJob(self, result: "OrchestrationResult"): pass
+    def finishJob(self, result: OrchestrationResult): pass
 
 # keeps every API request the agents make, so a run's token use and cost can be reported
 # (scripts/run_pipeline.py, the MCP server's clarify_prompt)

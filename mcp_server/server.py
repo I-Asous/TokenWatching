@@ -33,7 +33,8 @@ from pydantic import BaseModel, Field  # noqa: E402
 from agents.audit.auditor import AuditResult, auditPrompt, estimateCost  # noqa: E402
 from agents.pipeline.hooks import CallCollector  # noqa: E402
 from agents.rewrite.optimizer import Answer  # noqa: E402
-from agents.pipeline.orchestrator import OrchestrationResult, runPipeline  # noqa: E402
+from agents.pipeline.orchestrator import runPipeline  # noqa: E402
+from agents.pipeline.results import OrchestrationResult  # noqa: E402
 from agents.analysis.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
 from agents.llm.tokens import DEFAULT_TARGET, countTokensWithSource  # noqa: E402
 from agents.observability import otel as otel_tracing  # noqa: E402

@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass
+from agents.text.patterns import CODE_BLOCK_RE, URL_RE
 
 #Auditor rule checks a type can switch off (names the Auditor will look up in skipChecks)
 CHECK_TOKEN_RATIO = "token_ratio" #fires on code, URLs and identifiers, which naturally use more tokens per word
@@ -16,10 +17,7 @@ def wordsRegex(words: list[str]) -> re.Pattern:
     #Matches any of the words as whole words, ignoring case
     return re.compile(r"\b(?:" + "|".join(map(re.escape, words)) + r")\b", re.IGNORECASE)
 
-#Same patterns as locks.py
-CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
 INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
-URL_RE = re.compile(r"https?://[^\s)>\]]+")
 STEP_RE = re.compile(r"^\s*(?:\d+[.)]|step\s+\d+[:.)]?)\s+\S", re.IGNORECASE | re.MULTILINE)
 CODE_SYNTAX_RE = re.compile(
     r"\bdef \w+\(|\bfunction\s*\w*\s*\(|\bclass \w+\s*[:({]|\bimport \w+|\bconst \w+\s*=|=>|"

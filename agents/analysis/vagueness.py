@@ -1,11 +1,12 @@
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
-from agents.audit.auditor import loadNlp
 from agents.analysis.intent import detectIntent, QUESTION, UNCLEAR, WRAPPER_VERBS
-from agents.analysis.locks import (CODE_BLOCK_RE, INLINE_CODE_RE, URL_RE, NUMBER_RE, QUOTE_RE, contentWords, splitSentences,
-                          shorten, findPastedMaterial)
+from agents.analysis.locks import (INLINE_CODE_RE, NUMBER_RE, contentWords, splitSentences, shorten,
+                                   findPastedMaterial)
 from agents.analysis.prompt_types import FILE_RE
+from agents.text.nlp import loadNlp
+from agents.text.patterns import CODE_BLOCK_RE, QUOTE_RE, URL_RE
 
 SLOT_POINTS = 2 #a missing slot is the strongest signal: the model has to guess something the answer depends on
 REFERENCE_POINTS = 2 #"fix this" with nothing attached: the model can't even see what to work on
