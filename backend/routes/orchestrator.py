@@ -9,7 +9,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 
 from agents.pipeline.results import OrchestrationResult
-from agents.rewrite.optimizer import Answer
+from agents.rewrite.optimizer import ChatMessage
 from auth import ALLOWED_ORIGINS, current_user, verify_token
 from schema.orchestration import OrchestrationRequest
 from service.orchestrator import RunOrchestrator
@@ -23,9 +23,10 @@ ws_router = APIRouter()
 # how long a new connection gets to send its token and prompt
 FIRST_MESSAGE_TIMEOUT = 10
 
-# the person's answers to clarifying questions, in the form the pipeline takes
-def to_answers(body: OrchestrationRequest) -> list[Answer]:
-    return [Answer(question=item.question, answer=item.answer) for item in body.answers]
+# the chat about the prompt, in the form the pipeline takes
+def to_conversation(body: OrchestrationRequest) -> list[ChatMessage]:
+    return [ChatMessage(role=item.role, content=item.content, questions=list(item.questions), prompt=item.prompt)
+            for item in body.conversation]
 
 # Anthropic key
 def api_key(body: OrchestrationRequest) -> str | None:
@@ -38,7 +39,7 @@ def api_key(body: OrchestrationRequest) -> str | None:
 def orchestrator(body: OrchestrationRequest, user_id: Annotated[str, Depends(current_user)]):
     try:
         return RunOrchestrator(user_id=user_id, prompt=body.prompt, target=body.target, context=body.context,
-                               answers=to_answers(body), llm=body.optimizeFurther, api_key=api_key(body),
+                               conversation=to_conversation(body), llm=body.optimizeFurther, api_key=api_key(body),
                                input_token_rate=body.inputTokenRate, prompt_id=body.prompt_id).execute()
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=f"orchestrator: {e}") from e
@@ -69,7 +70,7 @@ async def orchestrator_ws(websocket: WebSocket):
         from_thread.run(websocket.send_json, {"stage": stage})
 
     run = RunOrchestrator(user_id=user_id, prompt=body.prompt, target=body.target,
-                          context=body.context, answers=to_answers(body), llm=body.optimizeFurther,
+                          context=body.context, conversation=to_conversation(body), llm=body.optimizeFurther,
                           api_key=api_key(body), prompt_id=body.prompt_id, on_stage=send_stage,
                           input_token_rate=body.inputTokenRate)
     try:

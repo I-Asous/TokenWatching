@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 
 from agents.audit.auditor import AuditResult, auditPrompt, estimateCost  # noqa: E402
 from agents.pipeline.hooks import CallCollector  # noqa: E402
-from agents.rewrite.optimizer import Answer  # noqa: E402
+from agents.rewrite.optimizer import conversationFromAnswers  # noqa: E402
 from agents.pipeline.orchestrator import runPipeline  # noqa: E402
 from agents.pipeline.results import OrchestrationResult  # noqa: E402
 from agents.analysis.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
@@ -121,6 +121,7 @@ class Clarified(Cleanup):
 
     needsClarification: bool = Field(description="True when the user should answer questions first")
     questions: list[str]
+    reply: str = Field(default="", description="What the AI says to the user about this round, when answers were sent")
     error: str | None = Field(default=None, description="Set when an API call failed and the free result was kept")
     llmCalls: int
     costUsd: float | None = Field(description="What this run's Claude calls cost; None for a model with no price")
@@ -223,17 +224,19 @@ async def clarify_prompt(prompt: PromptText, ctx: Context, target: Target = DEFA
         raise ToolError("clarify_prompt needs ANTHROPIC_API_KEY: put it in the repo's .env, or in the env of this "
                         "server's MCP config. The free tools (audit_prompt, clean_prompt) work without it.")
     hooks = ProgressHooks(ctx)
-    pipelineAnswers = [Answer(question=item.question, answer=item.answer) for item in answers or []]
+    #The answers guide the rewrite; they're never pasted into the prompt
+    conversation = conversationFromAnswers([(item.question, item.answer) for item in answers or []])
 
     def run() -> OrchestrationResult:
         with traceContext(tags=TRACE_TAGS):
-            return runPipeline(prompt, target, hook=hooks, answers=pipelineAnswers, llm=True, freeResultShown=True)
+            return runPipeline(prompt, target, hook=hooks, conversation=conversation, llm=True, freeResultShown=True)
 
     result = await anyio.to_thread.run_sync(run)
     return Clarified(
         **toCleanup(result),
         needsClarification=result.needsClarification,
         questions=result.questions,
+        reply=result.reply,
         error=result.error,
         llmCalls=len(hooks.calls),
         costUsd=hooks.totalCost(),

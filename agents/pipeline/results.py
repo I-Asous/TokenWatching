@@ -30,13 +30,15 @@ class OrchestrationResult:
     #from "no rewrite passed"
     error: str | None = None
     #Set when the Optimizer chose to ask instead of rewriting (ask_user): the questions to show the person.
-    #Their answers come back in the next runPipeline call, with the same prompt
+    #Their replies come back in the next runPipeline call's conversation, with the same prompt
     needsClarification: bool = False
     questions: list[str] = field(default_factory=list)
+    #What the Optimizer says to the person in the chat about this prompt. Empty outside a conversation
+    reply: str = ""
     #Set on a run made without the LLM (runPipeline's llm=False) when the full pipeline would call the Optimizer
     #for this prompt, so the extension can offer "Optimize further". False whenever there's nothing more to do
     canOptimizeFurther: bool = False
     #Why the Optimizer wasn't called (one of orchestrator's SKIP_ constants), or None when it was called, when the
-    #person's answers sent the prompt to it, or when llm=False stopped the run first (canOptimizeFurther says whether
+    #person's conversation sent the prompt to it, or when llm=False stopped the run first (canOptimizeFurther says whether
     #it would have been). scripts/eval_gate.py uses it to measure what the gate's skips (GATE_SKIPS) leave behind
     optimizerSkipped: str | None = None

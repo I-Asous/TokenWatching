@@ -1,10 +1,6 @@
 # TODO: so many imports can we like not...
 
-<<<<<<< HEAD
-# from agents.orchestrator import runPipeline
-=======
 # from agents.pipeline.orchestrator import runPipeline 
->>>>>>> main
 # from schema.orchestrator import OrchestrationResult
 import logging
 import time
@@ -16,7 +12,7 @@ from supabase import Client
 from agents.pipeline.hooks import OrchestrationHooks
 from agents.pipeline.orchestrator import runPipeline
 from agents.pipeline.results import OrchestrationResult
-from agents.rewrite.optimizer import Answer
+from agents.rewrite.optimizer import ChatMessage
 from agents.validate.validator import ValidationResult
 from repository.client import get_supabase
 from repository.context import create_contexts
@@ -51,7 +47,8 @@ class RunOrchestrator(OrchestrationHooks):
     prompt: str
     target: str
     context: list[ContextCreate] = field(default_factory=list)
-    answers: list[Answer] = field(default_factory=list)
+    # the chat about this prompt so far; it guides the rewrite and is never pasted into the prompt
+    conversation: list[ChatMessage] = field(default_factory=list)
     # false runs only the free local cleanup; true runs the Optimizer and Validator too
     llm: bool = False
     # USD per 1,000 tokens the person set for this target, or None to use config/prices.yaml
@@ -104,13 +101,11 @@ class RunOrchestrator(OrchestrationHooks):
         keyToken = runApiKey.set(self.api_key)
         try:
             # llm is only asked for by "Make it clearer", after the person already got the free result
-            result = runPipeline(self.prompt, self.target, hook=self, answers=self.answers, llm=self.llm,
+            result = runPipeline(self.prompt, self.target, hook=self, conversation=self.conversation, llm=self.llm,
                                  inputTokenRate=self.input_token_rate, attachments=self.attachmentNames(),
                                  freeResultShown=self.llm)
             if not result.wasOptimized:
                 result.finalPrompt = self.prompt
-            for answer in self.answers:
-                result.finalPrompt = result.finalPrompt.replace(f"{answer.question.strip()} {answer.answer.strip()}", answer.answer.strip())
             return result
         except Exception as e:
             # a failed save here would hide the error that ended the run, so it's only logged

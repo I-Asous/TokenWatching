@@ -183,8 +183,8 @@ def test_prompt_length_limit(client, monkeypatch, length, accepted):
     assert len(runs) == (1 if accepted else 0)
 
 
-def test_orchestrator_forwards_answers(client, monkeypatch):
-    # answers to clarifying questions reach the run, so the Optimizer can work them into the rewrite
+def test_orchestrator_forwards_conversation(client, monkeypatch):
+    # the chat about the prompt reaches the run, so the Optimizer can be guided by it
     import routes.orchestrator  # pylint: disable=import-outside-toplevel
     calls = []
     class FakeRun:
@@ -193,11 +193,13 @@ def test_orchestrator_forwards_answers(client, monkeypatch):
         def execute(self):
             return None
     monkeypatch.setattr(routes.orchestrator, "RunOrchestrator", FakeRun)
-    answers = [{"question": "Who is it for?", "answer": "My team"}]
-    client.post("/orchestrator", json={"prompt": "hi", "target": "chatgpt", "answers": answers},
+    conversation = [{"role": "assistant", "content": "Quick question.", "questions": ["Who is it for?"]},
+                    {"role": "user", "content": "My team"}]
+    client.post("/orchestrator", json={"prompt": "hi", "target": "chatgpt", "conversation": conversation},
                 headers=bearer(make_token(azp=EXTENSION_ORIGIN)))
     [call] = calls
-    assert [(answer.question, answer.answer) for answer in call["answers"]] == [("Who is it for?", "My team")]
+    assert [(message.role, message.content, message.questions) for message in call["conversation"]] == [
+        ("assistant", "Quick question.", ["Who is it for?"]), ("user", "My team", [])]
 
 
 # --- known holes: these assert the secure behaviour and fail until auth.py is fixed ---

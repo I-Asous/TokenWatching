@@ -24,9 +24,9 @@ class FakeRun:  # pylint: disable=too-few-public-methods
     runs = []
     fail = False
 
-    def __init__(self, user_id, prompt, target, context, llm, on_stage, api_key=None, input_token_rate=None, answers=None, prompt_id=None):  # pylint: disable=too-many-arguments
+    def __init__(self, user_id, prompt, target, context, llm, on_stage, api_key=None, input_token_rate=None, conversation=None, prompt_id=None):  # pylint: disable=too-many-arguments
         self.user_id, self.llm, self.api_key, self.on_stage = user_id, llm, api_key, on_stage
-        self.input_token_rate, self.answers, self.prompt_id = input_token_rate, answers, prompt_id
+        self.input_token_rate, self.conversation, self.prompt_id = input_token_rate, conversation, prompt_id
         FakeRun.runs.append(self)
 
     def execute(self):
@@ -133,12 +133,14 @@ def test_input_token_rate_is_forwarded(client, fake_run, extra, rate):
     assert [run.input_token_rate for run in fake_run.runs] == [rate]
 
 
-# answers to clarifying questions reach the run, so the Optimizer can work them into the rewrite
-def test_answers_are_forwarded(client, fake_run):
-    answers = [{"question": "Who is it for?", "answer": "My team"}]
+# the chat about the prompt reaches the run, so the Optimizer can be guided by it
+def test_conversation_is_forwarded(client, fake_run):
+    conversation = [{"role": "assistant", "content": "Quick question.", "questions": ["Who is it for?"]},
+                    {"role": "user", "content": "My team"}]
     with client.websocket_connect(URL, headers=ORIGIN) as ws:
-        ws.send_json({"token": make_token(), **PROMPT, "answers": answers})
+        ws.send_json({"token": make_token(), **PROMPT, "conversation": conversation})
         while ws.receive_json()["stage"] != "done":
             pass
     [run] = fake_run.runs
-    assert [(answer.question, answer.answer) for answer in run.answers] == [("Who is it for?", "My team")]
+    assert [(message.role, message.content) for message in run.conversation] == [
+        ("assistant", "Quick question."), ("user", "My team")]

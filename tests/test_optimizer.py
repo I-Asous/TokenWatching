@@ -409,12 +409,16 @@ def test_submission_checked_against_answers():
     content, isError, submitted = optimizer.runTool(optimizer.SUBMIT_TOOL, editsTo(prompt, text), prompt, context)
     assert isError is False, content
 
-#The message lists the answers, the questions that may be asked and the local rewrite, before the prompt
+#The message shows the conversation, the questions that may be asked and the local rewrite, before the prompt,
+#which stays the person's own
 def test_buildUserMessage_with_offers():
     context = optimizer.ToolContext(localRewrite="Write a poem.", maxQuestions=2)
-    message = optimizer.buildUserMessage("Please write a poem.", [], answers=[optimizer.Answer("About what?", "rain")],
+    conversation = [optimizer.ChatMessage("assistant", "Quick one:", questions=["About what?"]),
+                    optimizer.ChatMessage("user", "rain")]
+    message = optimizer.buildUserMessage("Please write a poem.", [], conversation=conversation,
                                          questions=["How long?"], context=context, localSaved=3)
-    assert "- About what? -> rain" in message
+    assert "CONVERSATION" in message
+    assert "You: Quick one:\n  (asked: About what?)\nPerson: rain" in message
     assert "at most 2" in message and "- How long?" in message
     assert "<local_rewrite>\nWrite a poem.\n</local_rewrite>" in message and "saves 3 tokens" in message
     assert message.endswith(f"{HEADER}\n[1] Please write a poem.")
@@ -430,7 +434,9 @@ def test_tools_are_strict():
         assert tool["strict"] is True
         assert tool["input_schema"]["additionalProperties"] is False
     submit = next(t for t in optimizer.OPTIMIZER_TOOLS if t["name"] == optimizer.SUBMIT_TOOL)
-    assert submit["input_schema"]["required"] == ["edits"]
+    assert submit["input_schema"]["required"] == ["edits", "reply"]
+    #Every tool carries the reply to the person for the chat
+    assert all("reply" in tool["input_schema"]["required"] for tool in optimizer.OPTIMIZER_TOOLS)
     item = submit["input_schema"]["properties"]["edits"]["items"]
     assert item["additionalProperties"] is False
     assert set(item["required"]) == set(item["properties"]) == {"sentence", "op", "find", "replaceWith"}
@@ -801,3 +807,40 @@ def test_optimizePrompt_sends_findings(monkeypatch):
     assert captured["findings"] == audit.findings
     message = optimizer.buildUserMessage(prompt, audit.issues, findings=audit.findings)
     assert "[1] 'Hi there!'" in message and "[3] 'Thanks so much!'" in message
+
+#Questions the person has replied to are the answered ones, never asked again; an unanswered one isn't
+def test_answeredQuestions_from_conversation():
+    conversation = [optimizer.ChatMessage("assistant", "", questions=["Who is it for?"]),
+                    optimizer.ChatMessage("user", "My team"),
+                    optimizer.ChatMessage("assistant", "", questions=["How long?"])]
+    assert optimizer.answeredQuestions(conversation) == ["Who is it for?"]
+
+#Answers from a form become question/answer turns, blank ones dropped
+def test_conversationFromAnswers():
+    conversation = optimizer.conversationFromAnswers([("How long?", "4 lines"), ("Who for?", "  ")])
+    assert [(message.role, message.content) for message in conversation] == [("assistant", "How long?"),
+                                                                               ("user", "4 lines")]
+
+#Each tool's reply is carried on what it returns
+def test_runTool_carries_reply():
+    context = optimizer.ToolContext(maxQuestions=2, localRewrite="Write a poem.")
+    _, _, asked = optimizer.runTool(optimizer.ASK_TOOL, {"questions": ["About what?"], "reason": "vague",
+                                                         "reply": "One thing first."}, "Write a poem.", context)
+    assert asked.reply == "One thing first."
+    _, _, local = optimizer.runTool(optimizer.LOCAL_TOOL, {"reason": "enough", "reply": "Trimmed it."},
+                                    "Please write a poem.", context)
+    assert local.reply == "Trimmed it."
+    _, _, kept = optimizer.runTool(optimizer.SUBMIT_TOOL, {"edits": [], "reply": "It's already direct."},
+                                   "Write a poem.", context)
+    assert kept.reply == "It's already direct." and kept.unchanged
+
+#A rewrite that works in a detail the person gave may be longer than the prompt, but not longer than the prompt
+#plus what they said
+def test_saving_measured_against_guided_prompt():
+    prompt = "Write a function that reverses a list."
+    guided = prompt + "\n\nPython"
+    context = optimizer.ToolContext(checkAgainst=guided, savingAgainst=guided, minTokensSaved=0)
+    rewrite = optimizer.Rewrite("Write a Python function that reverses a list.")
+    assert optimizer.findSubmissionProblems(rewrite, prompt, context) is None
+    padded = optimizer.Rewrite("Write a Python function that reverses a list, written very carefully and clearly please.")
+    assert "Refused" in optimizer.findSubmissionProblems(padded, prompt, context)
