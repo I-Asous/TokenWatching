@@ -1,6 +1,10 @@
 # TODO: so many imports can we like not...
 
+<<<<<<< HEAD
 # from agents.orchestrator import runPipeline
+=======
+# from agents.pipeline.orchestrator import runPipeline 
+>>>>>>> main
 # from schema.orchestrator import OrchestrationResult
 import logging
 import time
@@ -9,10 +13,11 @@ from dataclasses import dataclass, field
 
 from supabase import Client
 
-from agents.hooks.orchestrator import OrchestrationHooks
-from agents.orchestrator import OrchestrationResult, runPipeline
-from agents.optimizer import Answer
-from agents.validator import ValidationResult
+from agents.pipeline.hooks import OrchestrationHooks
+from agents.pipeline.orchestrator import runPipeline
+from agents.pipeline.results import OrchestrationResult
+from agents.rewrite.optimizer import Answer
+from agents.validate.validator import ValidationResult
 from repository.client import get_supabase
 from repository.context import create_contexts
 from repository.llm_call import create_llm_call
@@ -29,9 +34,9 @@ from schema.prompts import PromptInsert
 from service.audit import save_audit
 from service.structure_response import structure_response
 
-from agents.auditor import AuditResult
-from agents.llm_calls import LLMCall, runApiKey
-from agents.optimizer import OptimizationResult
+from agents.audit.auditor import AuditResult
+from agents.llm.calls import LLMCall, runApiKey
+from agents.rewrite.optimizer import OptimizationResult
 from schema.validation import ValidationInsert
 
 # longest attachment name passed on to the pipeline (it goes in the Optimizer's message)

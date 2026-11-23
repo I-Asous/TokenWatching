@@ -1,8 +1,8 @@
 """
-Offline unit tests for the Optimizer's edits (agents/edits.py)
+Offline unit tests for the Optimizer's edits (agents/rewrite/edits.py)
 """
 import pytest
-from agents.edits import Edit, applyEdits, deletionsAreCovered, numberSentences, splitSentences
+from agents.rewrite.edits import Edit, applyEdits, deletionsAreCovered, numberSentences, splitSentences
 
 
 def delete(sentence, find=""):

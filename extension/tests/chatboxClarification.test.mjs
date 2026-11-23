@@ -1,0 +1,375 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import * as React from "react";
+import { buildSync } from "esbuild";
+
+const { outputFiles } = buildSync({
+  entryPoints: [new URL("../src/pages/Chatbox.tsx", import.meta.url).pathname],
+  bundle: true, platform: "node", format: "cjs", write: false,
+  external: ["react", "@clerk/chrome-extension", "../api", "../audit", "../auditHistory", "../autoApply", "../context", "../settings", "../components/*"],
+});
+const require = createRequire(import.meta.url);
+const original = "Please, please help me plan my project. Could you please tell me the best way to do it? Please make the plan good and useful, please. I would really appreciate your help, so please do your best. Thank you so much, and please help me figure out what I should do.";
+const firstResult = { finalPrompt: "Please help me plan my project and decide what I should do.", wasOptimized: true,
+  promptTypes: ["prose"], needsClarification: false, questions: [],
+  vagueness: { level: "vague", questions: ["What is your project about?", "What outcome do you need?"] } };
+
+// Exercise Chatbox's real handlers and async state changes without browser effects
+// or authenticated requests. Child component props represent the mounted views.
+function chatbox(responses, prompt = original, contextOutcome = { context: [] }) {
+  const state = [];
+  const requests = [];
+  const applied = [];
+  const uploads = [];
+  const stageCallbacks = [];
+  let cursor = 0;
+  let tree;
+  const mockReact = { ...React, useEffect() {}, useRef: (current) => ({ current }),
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in state)) state[index] = initial;
+      return [state[index], (value) => { state[index] = typeof value === "function" ? value(state[index]) : value; }];
+    },
+  };
+  const imports = {
+    react: mockReact,
+    "@clerk/chrome-extension": { useAuth: () => ({ userId: "user-test" }) },
+    "../settings": { loadApiKey: async () => "example-key" },
+    "../api": { useApi: () => async () => ({}), useOrchestrator: () => async (request, onStage) => {
+      requests.push(request);
+      stageCallbacks.push(onStage);
+      assert.ok(responses.length, "A prepared response is available");
+      const response = responses.shift();
+      if (response instanceof Error) throw response;
+      return response;
+    } },
+    "../context": {
+      addAttachments: (current, picked) => ({ files: [...current, ...picked], notices: [] }),
+      contextName: (item) => item.metadata?.name ?? item.file_link,
+      uploadContextFiles: async (_api, files) => { uploads.push(files); return contextOutcome; },
+    },
+    "../audit": { runAudit: async () => { throw new Error("Unexpected audit request"); } },
+    "../auditHistory": { saveAuditHistory: async () => {} },
+    "../autoApply": { prepareAutoApply: async () => null, autoApplyResult: async (source, result) => {
+      applied.push(result);
+      return { source, message: null };
+    } },
+  };
+  const children = new Map();
+  const compiled = { exports: {} };
+  new Function("module", "exports", "require", outputFiles[0].text)(compiled, compiled.exports, (name) => {
+    if (imports[name]) return imports[name];
+    if (name.startsWith("../components/")) {
+      if (!children.has(name)) {
+        const View = () => null;
+        View.displayName = name.split("/").at(-1);
+        if (name.endsWith("/AttachmentPicker")) {
+          View.AttachButton = () => null;
+          View.AttachButton.displayName = "AttachButton";
+        }
+        children.set(name, View);
+      }
+      return children.get(name);
+    }
+    return require(name);
+  });
+  const Component = compiled.exports.default;
+  globalThis.window = { dispatchEvent() {} };
+  function update() { cursor = 0; tree = Component(); }
+  function nodes(node) {
+    if (!node || typeof node !== "object") return [];
+    if (Array.isArray(node)) return node.flatMap(nodes);
+    return [node, ...nodes(node.props?.children)];
+  }
+  function text(node) {
+    if (typeof node === "string" || typeof node === "number") return String(node);
+    if (Array.isArray(node)) return node.map(text).join("");
+    return node ? text(node.props?.children) : "";
+  }
+  async function settle() { await new Promise((resolve) => setImmediate(resolve)); update(); }
+  update();
+  return {
+    requests, applied, uploads,
+    traces: () => nodes(tree).filter((node) => node.type?.displayName === "PipelineTrace").map((node) => node.props.runs),
+    stage(value) { stageCallbacks.at(-1)(value); update(); },
+    flush: settle,
+    attach(picked) {
+      nodes(tree).find((node) => node.type?.displayName === "AttachButton").props.onPick(picked);
+      update();
+    },
+    files: () => nodes(tree).find((node) => node.type?.displayName === "AttachmentPicker")?.props.files,
+    nativeForm: () => nodes(tree).find((node) => node.type?.displayName === "ClarifyingQuestions"),
+    async answerNative(answers) {
+      nodes(tree).find((node) => node.type?.displayName === "ClarifyingQuestions").props.onSubmit(answers);
+      await settle();
+    },
+    buttons: () => nodes(tree).filter((node) => node.type === "button").map(text),
+    setDraft(value) {
+      nodes(tree).find((node) => node.type === "textarea").props.onChange({ target: { value } });
+      update();
+    },
+    async reoptimize() {
+      nodes(tree).find((node) => node.type === "button" && text(node) === "Reoptimize").props.onClick();
+      await settle();
+    },
+    results: () => nodes(tree).filter((node) => node.props?.className === "result-prompt").map(text),
+    detailsText: () => text(tree),
+    conversationLayout: () => ({
+      panels: nodes(tree).filter((node) => node.type === "section"
+        && ["prompt-results-section", "prompt-editor-section"].includes(node.props.className)).map((node) => node.props.className),
+      draft: nodes(tree).find((node) => node.type === "textarea")?.props.value,
+      turns: nodes(tree).filter((node) => node.props?.className === "chat-turn").length,
+    }),
+    validationScore: () => nodes(tree).find((node) => node.type?.displayName === "ValidationScore")?.props.score,
+    openDetails() {
+      nodes(tree).find((node) => node.type === "button" && text(node) === "View details").props.onClick();
+      update();
+    },
+    form: () => nodes(tree).find((node) => node.type?.displayName === "ClarificationForm"),
+    visibleResult: () => nodes(tree).some((node) => node.type === "p" && node.props.children === firstResult.finalPrompt),
+    async send() {
+      nodes(tree).find((node) => node.type === "textarea" && node.props.className === "composer-textarea").props.onChange({ target: { value: prompt } });
+      update();
+      nodes(tree).find((node) => node.type === "button" && node.props["aria-label"] === "Optimize prompt").props.onClick();
+      await settle();
+    },
+    async skipQuestions() {
+      nodes(tree).find((node) => node.type === "button" && text(node) === "Skip clarification questions").props.onClick();
+      await settle();
+    },
+  };
+}
+
+test("Chatbox shows the pipeline's exact vagueness questions instead of custom cleanup choices", async () => {
+  const app = chatbox([{ ...firstResult }]);
+  await app.send();
+  assert.equal(app.requests[0].optimizeFurther, true);
+  assert.deepEqual(app.nativeForm().props.questions, firstResult.vagueness.questions);
+  assert.equal(app.form(), undefined);
+  assert.equal(app.visibleResult(), true);
+  assert.equal(app.applied.length, 0, "Automatic paste waits while pipeline questions are shown");
+  assert.ok(!app.buttons().includes("Make it clearer"));
+});
+
+test("answers rerun the original prompt separately and allow the pipeline to incorporate missing facts", async () => {
+  const final = { ...firstResult, finalPrompt: "Plan the community garden project and assign planting tasks to volunteers.",
+    vagueness: { level: "clear", questions: [] } };
+  const app = chatbox([{ ...firstResult, prompt_id: 41 }, final]);
+  await app.send();
+  const answers = [{ question: firstResult.vagueness.questions[0], answer: "A community garden project." }];
+  await app.answerNative(answers);
+  assert.equal(app.requests.length, 2);
+  assert.equal(app.requests[1].prompt, original);
+  assert.equal(app.requests[1].optimizeFurther, true);
+  assert.equal(app.requests[1].prompt_id, 41, "Clarification reuses the saved prompt instead of creating a duplicate");
+  assert.deepEqual(app.requests[1].answers, answers);
+  assert.equal(app.nativeForm(), undefined);
+  assert.deepEqual(app.applied, [final]);
+  app.openDetails();
+  assert.match(app.detailsText(), /community garden project/);
+});
+
+test("clear pipeline results do not get client-generated questions despite a polite prompt with background", async () => {
+  const result = { ...firstResult, vagueness: { level: "clear", questions: [] } };
+  const app = chatbox([result], `${original} Background: I have been working on this project for months.`);
+  await app.send();
+  assert.equal(app.nativeForm(), undefined);
+  assert.equal(app.form(), undefined);
+  assert.deepEqual(app.applied, [result]);
+});
+
+test("users may skip pipeline questions without running optimization again", async () => {
+  const app = chatbox([firstResult]);
+  await app.send();
+  await app.skipQuestions();
+  assert.equal(app.nativeForm(), undefined);
+  assert.equal(app.visibleResult(), true);
+  assert.equal(app.requests.length, 1);
+});
+
+test("details show only metadata and the highest passed validation for the returned result", async () => {
+  const finalPrompt = firstResult.finalPrompt;
+  const otherPrompt = "A different rewrite that was not selected.";
+  const result = { ...firstResult, vagueness: { level: "clear", questions: [] },
+    optimizerAttempts: [
+      { optimizedPrompt: otherPrompt, originalTokens: 80, optimizedTokens: 10, tokensSaved: 70, percentSaved: 87.5,
+        changes: ["Unrelated candidate change"], preservedConstraints: ["Unrelated requirement"] },
+      { optimizedPrompt: finalPrompt, originalTokens: 80, optimizedTokens: 40, tokensSaved: 40, percentSaved: 50,
+        changes: ["Selected wording change"], preservedConstraints: ["Selected requirement"] },
+    ],
+    attempts: [
+      { optimizedPrompt: otherPrompt, passed: true, qualityScore: 10, reasoning: "Unrelated score" },
+      { optimizedPrompt: finalPrompt, passed: false, qualityScore: 10, reasoning: "Rejected score" },
+      { optimizedPrompt: finalPrompt, passed: true, qualityScore: 7, reasoning: "Lower selected score" },
+      { optimizedPrompt: finalPrompt, passed: true, qualityScore: 8, reasoning: "Selected validation", reactTrace: "Selected trace" },
+      { optimizedPrompt: finalPrompt, passed: true, qualityScore: Number.NaN, reasoning: "Invalid score" },
+    ],
+  };
+  const app = chatbox([result]);
+  await app.send();
+  app.openDetails();
+  assert.equal(app.validationScore(), 8);
+  assert.match(app.detailsText(), /Selected result/);
+  assert.match(app.detailsText(), /Selected wording change/);
+  assert.match(app.detailsText(), /Selected requirement/);
+  assert.match(app.detailsText(), /Selected validation/);
+  assert.match(app.detailsText(), /Selected trace/);
+  assert.doesNotMatch(app.detailsText(), /Unrelated|Rejected score|Lower selected score|Invalid score|Candidate \d/);
+  assert.ok(!app.detailsText().includes(otherPrompt));
+  assert.equal(result.finalPrompt, finalPrompt);
+  assert.equal(result.attempts.length, 5, "Display filtering does not mutate the pipeline response");
+});
+
+test("a validation for another prompt does not validate a kept result, and errors remain visible", async () => {
+  const result = { ...firstResult, wasOptimized: false, error: "Validation unavailable.",
+    vagueness: { level: "clear", questions: [] }, attempts: [
+      { optimizedPrompt: "Another candidate.", passed: true, qualityScore: 10, reasoning: "Different text passed" },
+    ],
+  };
+  const app = chatbox([result]);
+  await app.send();
+  app.openDetails();
+  assert.equal(app.validationScore(), undefined);
+  assert.doesNotMatch(app.detailsText(), /Different text passed/);
+  assert.match(app.detailsText(), /Validation unavailable/);
+  assert.match(app.detailsText(), /Original prompt kept/);
+});
+
+
+test("attachments are uploaded once and retained when answering pipeline questions", async () => {
+  const context = [{ type: "file", file_link: "user-test/spec.pdf", metadata: { name: "spec.pdf" } }];
+  const file = { name: "spec.pdf", size: 42, lastModified: 1 };
+  const app = chatbox([firstResult, { ...firstResult, finalPrompt: "Plan my project.", vagueness: { level: "clear", questions: [] } }], original, { context });
+  app.attach([file]);
+  await app.send();
+  assert.deepEqual(app.requests[0].context, context);
+  assert.deepEqual(app.files(), []);
+  const question = app.nativeForm().props.questions[0];
+  await app.answerNative([{ question, answer: "The community garden project." }]);
+  assert.deepEqual(app.requests[1].context, context);
+  assert.equal(app.uploads.length, 1);
+});
+
+test("rejected attachments keep the draft and files without starting orchestration", async () => {
+  const file = { name: "spec.pdf", size: 42, lastModified: 1 };
+  const app = chatbox([], original, { rejected: [{ index: 0, error: "Upload refused" }] });
+  app.attach([file]);
+  await app.send();
+  assert.equal(app.requests.length, 0);
+  assert.deepEqual(app.files(), [file]);
+  assert.match(app.detailsText(), /Some files couldn't be attached/);
+});
+
+test("explicit pipeline questions use native answers and may add the user's missing facts", async () => {
+  const question = "Which project?";
+  const result = { ...firstResult, finalPrompt: "Plan my project.", needsClarification: true, questions: [question] };
+  const final = { ...firstResult, needsClarification: false, finalPrompt: "Plan the community garden project.", vagueness: { level: "clear", questions: [] } };
+  const context = [{ type: "file", file_link: "user-test/spec.pdf", metadata: { name: "spec.pdf" } }];
+  const app = chatbox([result, final], original, { context });
+  app.attach([{ name: "spec.pdf", size: 42, lastModified: 1 }]);
+  await app.send();
+  assert.equal(app.form(), undefined, "Task-fact questions aren't replaced with cleanup questions");
+  assert.deepEqual(app.nativeForm().props.questions, [question]);
+  const answers = [{ question, answer: "The community garden project." }];
+  await app.answerNative(answers);
+  assert.deepEqual(app.requests[1].answers, answers);
+  assert.deepEqual(app.requests[1].context, context);
+  assert.equal(app.requests[1].prompt, original);
+  assert.ok(app.detailsText().includes(final.finalPrompt), "Native facts aren't discarded by the cleanup no-growth guard");
+  assert.equal(app.nativeForm(), undefined);
+  assert.deepEqual(app.applied, [final]);
+});
+
+test("successive prompts keep earlier turns above the cleared next-prompt composer", async () => {
+  const response = { ...firstResult, vagueness: { level: "clear", questions: [] } };
+  const app = chatbox([response, { ...response, finalPrompt: "Another concise prompt." }]);
+  assert.deepEqual(app.conversationLayout().panels, ["prompt-editor-section"]);
+  await app.send();
+  assert.deepEqual(app.conversationLayout(), {
+    panels: ["prompt-results-section", "prompt-editor-section"], draft: "", turns: 1,
+  });
+  await app.send();
+  assert.deepEqual(app.conversationLayout(), {
+    panels: ["prompt-results-section", "prompt-editor-section"], draft: "", turns: 2,
+  });
+  assert.equal(app.requests.length, 2);
+});
+
+test("Reoptimize submits the displayed result as a new turn and retains uploaded context and the next draft", async () => {
+  const first = { ...firstResult, vagueness: { level: "clear", questions: [] } };
+  const second = { ...first, finalPrompt: "Plan my project and next steps." };
+  const context = [{ type: "file", file_link: "user-test/spec.pdf", metadata: { name: "spec.pdf" } }];
+  const app = chatbox([first, second], original, { context });
+  app.attach([{ name: "spec.pdf", size: 42, lastModified: 1 }]);
+  await app.send();
+  app.setDraft("My next, unrelated prompt.");
+  const nextFile = { name: "next.pdf", size: 12, lastModified: 2 };
+  app.attach([nextFile]);
+  await app.reoptimize();
+  assert.deepEqual(app.requests[1], { prompt: first.finalPrompt, target: "chatgpt", context, optimizeFurther: true });
+  assert.deepEqual(app.results(), [first.finalPrompt, second.finalPrompt]);
+  assert.equal(app.conversationLayout().turns, 2);
+  assert.equal(app.conversationLayout().draft, "My next, unrelated prompt.");
+  assert.deepEqual(app.files(), [nextFile]);
+  assert.equal(app.uploads.length, 1, "Saved context is reused without uploading the next draft's files");
+});
+
+test("a failed Reoptimize run keeps the earlier result and the next draft", async () => {
+  const first = { ...firstResult, vagueness: { level: "clear", questions: [] } };
+  const app = chatbox([first, new Error("Network unavailable")]);
+  await app.send();
+  app.setDraft("A draft I am still writing.");
+  await app.reoptimize();
+  assert.equal(app.conversationLayout().turns, 2);
+  assert.equal(app.conversationLayout().draft, "A draft I am still writing.");
+  assert.deepEqual(app.results(), [first.finalPrompt]);
+  assert.match(app.detailsText(), /Network unavailable/);
+});
+
+test("live pipeline events appear in the trace before the response finishes and remain in prompt details", async () => {
+  let resolve;
+  const pending = new Promise((done) => { resolve = done; });
+  const result = { ...firstResult, vagueness: { level: "clear", questions: [] } };
+  const app = chatbox([pending]);
+  await app.send();
+  assert.equal(app.traces()[0][0].status, "running");
+  for (const stage of ["auditing", "optimizing", "validating", "optimizing", "validating"]) app.stage(stage);
+  assert.deepEqual(app.traces()[0][0].steps.map((step) => step.stage),
+    ["preparing", "auditing", "optimizing", "validating", "optimizing", "validating"]);
+  assert.equal(app.traces()[0][0].status, "running");
+  resolve(result);
+  await app.flush();
+  assert.equal(app.traces()[0][0].status, "complete");
+  app.openDetails();
+  assert.equal(app.traces()[0][0].status, "complete");
+});
+
+test("clarification and reoptimization runs keep separate traces, and failures retain the earlier completed run", async () => {
+  const result = { ...firstResult, vagueness: { level: "clear", questions: [] } };
+  const app = chatbox([firstResult, result, new Error("Connection lost")]);
+  await app.send();
+  assert.equal(app.traces()[0][0].status, "needs-input");
+  await app.answerNative([{ question: firstResult.vagueness.questions[0], answer: "A community garden." }]);
+  assert.deepEqual(app.traces()[0].map((run) => run.status), ["needs-input", "complete"]);
+  await app.reoptimize();
+  assert.deepEqual(app.traces()[0].map((run) => run.status), ["needs-input", "complete"]);
+  assert.equal(app.traces()[1][0].status, "failed");
+  assert.equal(app.traces()[1][0].label, "Reoptimization");
+});
+
+test("the trace continues updating when prompt details are open during a clarification rerun", async () => {
+  let resolve;
+  const pending = new Promise((done) => { resolve = done; });
+  const final = { ...firstResult, vagueness: { level: "clear", questions: [] } };
+  const app = chatbox([firstResult, pending]);
+  await app.send();
+  await app.answerNative([{ question: firstResult.vagueness.questions[0], answer: "A community garden." }]);
+  app.openDetails();
+  app.stage("auditing");
+  assert.equal(app.traces()[0].at(-1).steps.at(-1).stage, "auditing");
+  assert.equal(app.traces()[0].at(-1).status, "running");
+  resolve(final);
+  await app.flush();
+  assert.equal(app.traces()[0].at(-1).status, "complete");
+});

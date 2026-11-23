@@ -2,7 +2,7 @@
 Tests for saving an audit (backend/service/audit.py): the audit row first,
 then one row per issue linked to it.
 """
-from agents.auditor import AuditResult
+from agents.audit.auditor import AuditResult
 from service import audit as service
 
 # pylint: disable=redefined-outer-name,unused-argument  # pytest fixtures

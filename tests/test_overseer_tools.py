@@ -9,7 +9,7 @@ import anyio
 import pytest
 from mcp import Client
 
-from agents.lessons import Lesson, LessonExample
+from agents.validate.lessons import Lesson, LessonExample
 from mcp_server import overseer as overseerServer
 from scripts import overseer_tools as tools
 from scripts.oversee import VerdictCache, requestKey

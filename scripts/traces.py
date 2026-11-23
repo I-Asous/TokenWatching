@@ -1,5 +1,5 @@
 """
-Browses the local trace store (agents/local_tracing.py): every pipeline run recorded with LOCAL_TRACING=true.
+Browses the local trace store (agents/observability/local.py): every pipeline run recorded with LOCAL_TRACING=true.
 
 Usage:
 python3 scripts/traces.py list [--tag phase10] [--case filler-dragon] [--name runPipeline] [--errors] [--limit 30]
@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlparse
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from agents.local_tracing import dbPath  # noqa: E402
+from agents.observability.local import dbPath  # noqa: E402
 
 SHORT_ID = 8
 #System prompt characters show prints without --system: the Optimizer's is ~20,000 and the same on every turn

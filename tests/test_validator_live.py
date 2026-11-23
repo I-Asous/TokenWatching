@@ -4,7 +4,7 @@ skipped by default and only run with: pytest -m live
 """
 import os
 import pytest
-from agents import validator
+from agents.validate import validator
 
 pytestmark = [
     pytest.mark.live,

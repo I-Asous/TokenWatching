@@ -54,13 +54,23 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 load_dotenv(REPO / ".env")
 
-from agents import auditor, intent, optimizer, tokens, validator, vagueness  # noqa: E402
-from agents.llm_calls import tokenPrices, usageCounts, USAGE_KEYS  # noqa: E402
-from agents.hooks.orchestrator import OrchestrationHooks  # noqa: E402
-from agents.optimizer import findRewriteProblems  # noqa: E402
-from agents.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
-from agents.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
-from agents.tracing import currentTraceId, traceable, traceContext, withoutInputs  # noqa: E402
+from agents.audit import auditor  # noqa: E402
+
+from agents.analysis import intent
+
+from agents.rewrite import optimizer
+
+from agents.llm import tokens
+
+from agents.validate import validator
+
+from agents.analysis import vagueness
+from agents.llm.calls import tokenPrices, usageCounts, USAGE_KEYS  # noqa: E402
+from agents.pipeline.hooks import OrchestrationHooks  # noqa: E402
+from agents.rewrite.optimizer import findRewriteProblems  # noqa: E402
+from agents.pipeline.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
+from agents.llm.tokens import DEFAULT_TARGET, TARGETS  # noqa: E402
+from agents.observability.tracing import currentTraceId, traceable, traceContext, withoutInputs  # noqa: E402
 from scripts.judge import JUDGE_MODEL, JudgeReplyError, judgeRewrite, makeClient as makeJudgeClient  # noqa: E402
 #The labels' own bar, so a result is scored by the rule its case was labeled by (expectMet)
 from scripts.build_eval_set import measuredLabel  # noqa: E402
@@ -107,7 +117,7 @@ EXPECTED_OUTCOMES = {
 """
 def loadPricing(savedModel: str | None = None, path: Path = PRICES_FILE) -> tuple[dict[str, dict[str, float]], float]:
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
-    #The same per-token prices the backend records each LLM call's cost with (agents/llm_calls.py)
+    #The same per-token prices the backend records each LLM call's cost with (agents/llm/calls.py)
     prices = tokenPrices(config)
     savedModel = savedModel or config["saved_token_model"]
     if savedModel not in prices:
@@ -288,7 +298,7 @@ def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, la
     record = {"id": case["id"], "category": case["category"], "expect": case["expect"], "repeat": repeat}
 
     start = time.perf_counter()
-    #With tracing on (agents/tracing.py, LangSmith or local), each case's trace is tagged so one eval run can be filtered
+    #With tracing on (agents/observability/tracing.py, LangSmith or local), each case's trace is tagged so one eval run can be filtered
     traceTags = ["eval", label] if label else ["eval"]
     traceMetadata = {"evalLabel": label, "caseId": case["id"], "category": case["category"],
                      "expect": case["expect"], "repeat": repeat}
