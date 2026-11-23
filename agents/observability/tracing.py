@@ -1,5 +1,5 @@
 """
-Optional tracing (agents/readme.md, "Tracing"): a local SQLite trace store, OpenTelemetry, or LangSmith.
+Optional tracing (agents/docs/progress-log.md, "Tracing"): a local SQLite trace store, OpenTelemetry, or LangSmith.
 
 Every traced call site uses the helpers here, which send spans to one backend, picked on each call (activeBackend):
 - local (agents/observability/local.py) when LOCAL_TRACING=true. Spans go to a SQLite file on this machine (LOCAL_TRACES_DB,

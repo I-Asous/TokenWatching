@@ -1,7 +1,7 @@
 # Agent pipeline: commands
 
 Every command for running, testing, measuring and debugging the agent pipeline (Auditor → local rewrite →
-Optimizer → Validator). Run them from the repo root. Design notes and history are in `agents/readme.md`.
+Optimizer → Validator). Run them from the repo root. Package layout is in `agents/README.md`; design notes and history are in `agents/docs/progress-log.md`.
 
 **Calls Claude** means the command makes real API calls on `ANTHROPIC_API_KEY` (from `.env`, or your shell if it's
 exported there, which wins). Everything else is free and offline.

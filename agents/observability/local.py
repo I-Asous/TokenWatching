@@ -1,5 +1,5 @@
 """
-Local tracing: LangSmith-style traces kept in a SQLite file on this machine (agents/readme.md, "Tracing").
+Local tracing: LangSmith-style traces kept in a SQLite file on this machine (agents/docs/progress-log.md, "Tracing").
 
 agents/observability/tracing.py dispatches here when LOCAL_TRACING=true. Every traced call becomes a span nested under the one
 running when it started, so one runPipeline call is one tree: audit, local rewrite, Optimizer turns, tools,

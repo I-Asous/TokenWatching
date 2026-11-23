@@ -153,25 +153,18 @@ TokenWatching/
 │   └── dependabot.yml          # Weekly dependency update PRs (pip, npm, Actions)
 │
 ├── mcp_server/                 # MCP server (stdio): count_tokens, audit_prompt, clean_prompt, clarify_prompt
-├── agents/                     # Agent pipeline (Python)
-│   ├── orchestrator.py         # runPipeline(): types → Auditor → local rewrite → Optimizer (+ Validator) → result
-│   ├── auditor.py              # Agent 1: token count, rule checks (filler, wordy phrases, textstat, spaCy), severity
-│   ├── optimizer.py            # Agent 2: tool loop (submit_rewrite / use_local_rewrite / ask_user), savings
-│   ├── validator.py            # Agent 3: structured verdict (what was lost, score 1-10, reason)
-│   ├── edits.py                # Numbered sentences and the Optimizer's edits to them, applied locally
-│   ├── local_rewrite.py        # Free rewrite (politeness, filler, repeats, wordy phrases) and the filler-only check
-│   ├── locks.py                # Lock check: code, URLs, quoted or pasted text, numbers, rules, steps
-│   ├── intent.py               # What the prompt asks for (task and object), and whether a rewrite changed it
-│   ├── style.py                # Tone, wording, length, format and audience a rewrite must keep
-│   ├── vagueness.py            # Vagueness report, clarifying questions, optional requests
-│   ├── prompt_types.py         # Prompt types and their profiles (rules, pass score, skipped checks)
-│   ├── sentences.py            # Shared sentence splitting and repair
-│   ├── tokens.py               # Token counting per target (tiktoken / Claude count_tokens)
-│   ├── llm_calls.py            # Records each Claude call's tokens, cost (config/prices.yaml) and latency
-│   ├── hooks/orchestrator.py   # OrchestrationHooks: how the backend saves each stage
-│   ├── tracing.py              # Optional LangSmith tracing for dev and eval runs (no-op without the dev dependency)
-│   ├── testing_agent.py        # Scratch script for testing the Anthropic API connection
-│   └── readme.md               # Agents progress log (decisions, bugs, fixes)
+├── agents/                     # Agent pipeline (Python), one package per pipeline role (agents/README.md)
+│   ├── pipeline/               # orchestrator.py: runPipeline(); hooks.py: how the backend saves each stage; results.py
+│   ├── audit/                  # Agent 1, auditor.py: token count, rule checks (filler, wordy phrases, textstat, spaCy), severity
+│   ├── rewrite/                # Agent 2, optimizer.py (tool loop); local.py (free rewrite); edits.py (numbered-sentence edits)
+│   ├── validate/               # Agent 3, validator.py (structured verdict); lessons.py (the Overseer's lessons)
+│   ├── analysis/               # What a rewrite must keep: locks, intent, style, vagueness, prompt_types
+│   ├── text/                   # Shared primitives: sentence splitting, protected-span regexes, the spaCy model
+│   ├── llm/                    # calls.py (Claude call records, prices); tokens.py (counting); redaction.py (private data)
+│   ├── observability/          # Optional tracing: tracing.py dispatches to local.py (SQLite), otel.py, or LangSmith
+│   ├── paths.py                # Repo locations (config/, evals/)
+│   ├── COMMANDS.md             # Every command for running, testing and debugging the pipeline
+│   └── docs/progress-log.md    # Agents progress log (decisions, bugs, fixes)
 │
 ├── backend/                    # FastAPI API
 │   ├── main.py                 # App entry point (uvicorn main:app)

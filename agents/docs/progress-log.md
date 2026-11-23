@@ -1,10 +1,10 @@
 # Agents — Progress Log
 
-This README tracks what's been built in `agents/`, why specific decisions were made, and bugs encountered along the way (and how they were fixed). Keep this updated as agents are built — it doubles as documentation for the team and as notes for the final write-up.
+This log tracks what's been built in `agents/`, why specific decisions were made, and bugs encountered along the way (and how they were fixed). Keep this updated as agents are built — it doubles as documentation for the team and as notes for the final write-up. Entries from before 11/22/2026 may name files by their old flat names (`auditor.py`, `llm_calls.py`); `agents/README.md` maps them to the current packages.
 
 ---
 
-## Agent 1 — Auditor (`auditor.py`)
+## Agent 1 — Auditor (`audit/auditor.py`)
 
 ### Status: Issues come back as structured findings placed on the Optimizer's sentence numbers, and severity rates what could be cut (11/15/2026). Core logic working. Rule checks now include textstat readability and spaCy grammar checks (10/18/2026). `llmReview()` reworked: structured reply, error handling, caching, `claude-haiku-5-5` (10/14/2026)
 
@@ -108,7 +108,7 @@ Replaced the old pylint-only workflow (which was failing on every PR at a 5.61/1
 - **Validator (Agent 3):** `tests/test_validator.py` runs offline in CI with a fake client (same pattern as the optimizer tests). `tests/test_validator_live.py` calls the real API to check the validator still passes a filler-only rewrite and fails one that drops a constraint. These tests are marked `live`, are skipped by default (`pytest.ini` sets `-m "not live"`), and run in `.github/workflows/validator-live.yml` on manual dispatch or when `agents/validate/validator.py` changes on `main`. That workflow needs the `ANTHROPIC_API_KEY` repo secret. To run them locally: `pytest -m live`
 - **Releases:** bump `version` in `manifest.json`, then push a matching tag (`git tag v1.1 && git push origin v1.1`), and a GitHub Release with the extension zip is created automatically
 
-## Agent 2 — Optimizer (`optimizer.py`)
+## Agent 2 — Optimizer (`rewrite/optimizer.py`)
 
 ### Status: Two refusals for the same reason end the run, and a prompt sent only for the Optimizer's own look gets 2 turns (11/15/2026, not yet confirmed with an LLM eval run). Submits edits to numbered sentences instead of a full rewrite (11/10/2026, eval `phase7-edits`). Thinking off, and the minimum saving stated in the message up front (11/4/2026, not yet confirmed with an eval run). Moved to `claude-haiku-5-5` (11/4/2026). The Validator and the minimum saving now run inside the tool loop, so the model revises after a Validator rejection in the same conversation (11/3/2026). Tool-using agent since 10/30/2026. Earlier: structured outputs, worked examples, edge-case hardening (10/4/2026)
 
@@ -295,7 +295,7 @@ Offline, no API key needed. The fake client records the request and returns a ca
 | `test_system_prompt_is_cacheable`                        | The system prompt is long enough to be cached, with margin                                                          |
 | `test_examples_do_not_reuse_main_cases`                  | No example reuses a prompt from the `__main__` cases                                                              |
 
-## Agent 3 — Validator (`validator.py`)
+## Agent 3 — Validator (`validate/validator.py`)
 
 ### Status: Pass/fail decided by the severity of each lost item, no model-written score, no per-type pass score (11/15/2026, not yet confirmed with an LLM eval run: rerun calibration-large before shipping). Structured verdict on `claude-haiku-5-5` at effort `low` (11/4/2026). Core logic working and tested in CI, called by the orchestrator (10/1/2026)
 
@@ -377,7 +377,7 @@ print(result.qualityScore, result.passed, result.reasoning)
 
 Live tests (`tests/test_validator_live.py`, run with `pytest -m live`, need `ANTHROPIC_API_KEY`): `test_filler_removal_passes`, `test_dropped_constraint_fails`.
 
-## Token counting (`tokens.py`)
+## Token counting (`llm/tokens.py`)
 
 ### Status: Working and tested offline, used by Agents 1 and 2 (10/2/2026)
 
@@ -420,7 +420,7 @@ The fake client's `count_tokens` returns one token per word plus a fixed framing
 | `test_countTokens_claude_falls_back_on_api_error` | A failed `count_tokens` call gives the local estimate instead of crashing |
 | `test_countTokens_unknown_target`                 | An unknown target raises `ValueError`                                     |
 
-## Orchestrator (`orchestrator.py`)
+## Orchestrator (`pipeline/orchestrator.py`)
 
 ### Status: LLM pass is opt-in from the backend (11/4/2026). Pipeline working and tested offline. Target-aware, retries carry the rejected rewrite (10/4/2026)
 
@@ -548,7 +548,7 @@ Current result: `63 passed, 2 deselected` across all five offline test files (au
 
 ---
 
-## Private data redaction (`redaction.py`)
+## Private data redaction (`llm/redaction.py`)
 
 ### Status: Working and tested offline, and checked once against the real API (11/16/2026): the Optimizer kept every placeholder and neither call's request or reply held a raw value. Not yet run over the full eval set
 
@@ -614,7 +614,7 @@ Where it applies:
 
 ---
 
-## Tracing: local, OpenTelemetry or LangSmith (`tracing.py`, `local_tracing.py`, `otel_tracing.py`)
+## Tracing: local, OpenTelemetry or LangSmith (`observability/tracing.py`, `observability/local.py`, `observability/otel.py`)
 
 ### Status: OpenTelemetry backend with the GenAI semantic conventions added, safe for production with content capture off (11/16/2026). Local SQLite tracing and the `scripts/traces.py` viewer added (11/15/2026). LangSmith tracing wired up for dev and eval runs (11/10/2026). Neither is used in production
 
@@ -732,7 +732,7 @@ Eval runs: each case is one `evalCase` trace (in the opt-in flow, both passes ar
 
 ---
 
-## Intent detection (`intent.py`)
+## Intent detection (`analysis/intent.py`)
 
 ### Status: Working and tested offline, used by the orchestrator for must-preserve lists and the local task check (10/22/2026)
 
@@ -778,7 +778,7 @@ The orchestrator uses it in two places:
 
 ---
 
-## Style requirements (`style.py`)
+## Style requirements (`analysis/style.py`)
 
 ### Status: Working and tested offline. Used for the must-preserve list and as a local check on every rewrite (11/8/2026). Not yet confirmed with an LLM eval run
 
@@ -825,7 +825,7 @@ It's used in two places:
 
 ---
 
-## Vagueness detection (`vagueness.py`)
+## Vagueness detection (`analysis/vagueness.py`)
 
 ### Status: Working and tested offline. The report is on every `OrchestrationResult` and in the backend response; the extension asks its questions under a vague result and sends the answers back (11/18/2026)
 
@@ -875,7 +875,7 @@ Missing slots depend on the task (`intent.py`): fix needs the input and what goe
 
 ---
 
-## LLM call records (`llm_calls.py`)
+## LLM call records (`llm/calls.py`)
 
 ### Status: Wired into the backend (11/8/2026). Every Optimizer turn and Validator call is saved to the `llm_call` table. Checked with one live `scripts/run_pipeline.py` run
 

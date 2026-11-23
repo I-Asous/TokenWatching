@@ -1,5 +1,5 @@
 """
-OpenTelemetry tracing with the GenAI semantic conventions (agents/readme.md, "Tracing").
+OpenTelemetry tracing with the GenAI semantic conventions (agents/docs/progress-log.md, "Tracing").
 
 agents/observability/tracing.py dispatches here when OTEL_TRACING=true. Spans go to any OpenTelemetry backend over OTLP (Jaeger,
 Grafana Tempo, Datadog, Honeycomb, LangSmith's OTLP endpoint, Azure Monitor through a collector or its distro),
