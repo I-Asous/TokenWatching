@@ -5,11 +5,11 @@ import { runAudit, type AuditResponse } from "../audit";
 import AuditFindings from "../components/AuditFindings";
 import AuditSummary from "../components/AuditSummary";
 import { saveAuditHistory } from "../auditHistory";
-import { clarifyingQuestions, mergeAnswers, MAX_PROMPT_LENGTH, optimizationMessage, STAGE_MESSAGES, type ClarifyingAnswer, type OrchestrationResponse } from "../orchestrator";
+import { agentMessage, askedQuestions, canReply, keepsPreviousResult, userMessage, MAX_PROMPT_LENGTH, optimizationMessage, STAGE_MESSAGES, type ChatMessage, type OrchestrationResponse } from "../orchestrator";
 import { addAttachments, contextName, uploadContextFiles } from "../context";
 import type { ContextCreate } from "../contextTypes";
 import AttachmentChips, { AttachButton } from "../components/AttachmentPicker";
-import ClarifyingQuestions from "../components/ClarifyingQuestions";
+import ChatReply from "../components/ChatReply";
 import ValidationScore from "../components/ValidationScore";
 import RemovedPromptText from "../components/RemovedPromptText";
 import DetailsHeader from "../components/DetailsHeader";
@@ -37,7 +37,9 @@ type ChatTurn = {
   furtherMessage: string | null;
   promptSource: PromptSource | null;
   applyMessage: string | null;
-  answers: ClarifyingAnswer[];
+  // the chat about this prompt after its first result: the agent's replies and questions, and the person's replies
+  thread: ChatMessage[];
+  // the questions the agent is waiting on, if it asked this round
   questions: string[];
   context: ContextCreate[];
   traceRuns: PipelineRun[];
@@ -48,6 +50,23 @@ type ChatTurn = {
 function AttachedNames({ context }: { context: ContextCreate[] }) {
   if (!context.length) return null;
   return <p className="turn-attachments">Attached: {context.map(contextName).join(", ")}</p>;
+}
+
+// The chat under a result. The agent's first message is left out when it says nothing (a plain result)
+function ChatThread({ thread }: { thread: ChatMessage[] }) {
+  const shown = thread.filter((message) => message.content.trim() || message.questions?.length);
+  if (!shown.length) return null;
+  return <div className="chat-thread" aria-label="Conversation about this prompt">
+    {shown.map((message, index) => message.role === "user"
+      ? <div className="chat-bubble from-user" key={index}>
+          <span className="message-label">You</span><p>{message.content}</p>
+        </div>
+      : <div className="chat-bubble from-agent" key={index}>
+          <span className="message-label">Token Watching</span>
+          {message.content.trim() && <p>{message.content}</p>}
+          {Boolean(message.questions?.length) && <ul>{message.questions?.map((question) => <li key={question}>{question}</li>)}</ul>}
+        </div>)}
+  </div>;
 }
 
 const SHOW_COUNTER_WITHIN = 10000;
@@ -211,7 +230,7 @@ function Chatbox() {
       { id: turnId, mode, audit: null, prompt: txtPrompt, submittedPrompt: txtPrompt, target: promptTarget, result: null, status: "processing", wasOptimized: null,
         optimizationMessage: null, details: null, stage: null,
         optimizingFurther: false, furtherDetails: null, furtherMessage: null,
-        promptSource: null, applyMessage: null, answers: [], questions: [], context: previousTurn?.context ?? [],
+        promptSource: null, applyMessage: null, thread: [], questions: [], context: previousTurn?.context ?? [],
         traceRuns: [startPipelineRun(mode === "audit" ? "Audit" : previousTurn ? "Reoptimization" : "Optimization")], promptId: null },
 
     ]);
@@ -249,9 +268,12 @@ function Chatbox() {
         context = outcome.context;
         setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, context } : turn));
       }
+      // the free cleanup is shown as soon as the backend has it, while the AI rewrite still runs
       const result = await runOrchestrator({ prompt: txtPrompt, target: promptTarget, context, optimizeFurther: true },
-        (stage) => recordStage(turnId, stage));
-      const questions = clarifyingQuestions(result);
+        (stage) => recordStage(turnId, stage),
+        (draft) => setTurns((current) => current.map((turn) => turn.id === turnId && turn.status === "processing"
+          ? { ...turn, result: draft.finalPrompt } : turn)));
+      const questions = askedQuestions(result);
       window.dispatchEvent(new Event("prompt-history-updated"));
 
       setTurns((previousTurns) => previousTurns.map((turn) =>
@@ -264,6 +286,7 @@ function Chatbox() {
               details: result,
               promptId: result.prompt_id ?? null,
               questions,
+              thread: [agentMessage(result)],
               promptSource,
               optimizationMessage: optimizationMessage(result),
               traceRuns: finishPipelineRun(turn.traceRuns, result.error ? "failed" : questions.length ? "needs-input" : "complete"),
@@ -277,7 +300,7 @@ function Chatbox() {
         setFileErrors({});
         setFileNotices([]);
       }
-      setSendMessage(questions.length ? "Answer or skip the clarification questions." : "Result ready.");
+      setSendMessage(questions.length ? "Answer the questions below, or skip them." : "Result ready.");
       if (!questions.length) {
         const applied = await autoApplyResult(promptSource, result, promptTarget);
         setTurns((current) => current.map((turn) => turn.id === turnId
@@ -293,51 +316,59 @@ function Chatbox() {
     }
   }
 
-  // Runs the original prompt again with every answer so far. With an API key the AI rewrite works them in;
-  // without one the free pass adds them to the end of the prompt. Either result includes the answers, so it
-  // replaces the previous one even when the rewrite failed
-  async function answerQuestions(turnId: number, added: ClarifyingAnswer[]) {
-    if (isSending) return;
+  // Sends the person's reply with the original prompt and the whole thread so far. The agent replies, asks again or
+  // rewrites with the thread as guidance; nothing from the chat is pasted into the prompt. A new rewrite replaces the
+  // result only when one was accepted; when it asks again, or nothing better passed, the current result stays.
+  // Resolves false when the reply couldn't be sent, so the box gets the draft back
+  async function sendReply(turnId: number, text: string): Promise<boolean> {
+    if (isSending) return false;
     const turn = turns.find((item) => item.id === turnId);
-    if (!turn) return;
-    const answers = mergeAnswers(turn.answers, added);
-    const apiKey = await loadApiKey().catch(() => "");
+    if (!turn || !canReply(turn.thread)) return false;
+    const thread = [...turn.thread, userMessage(text)];
     setIsSending(true);
     setSendError("");
     setSendMessage("");
     setTurns((current) => current.map((item) => item.id === turnId
-      ? { ...item, optimizingFurther: true, stage: null, furtherMessage: null,
-        traceRuns: [...item.traceRuns, startPipelineRun("Clarification rerun")] } : item));
+      ? { ...item, thread, questions: [], optimizingFurther: true, stage: null, furtherMessage: null,
+        traceRuns: [...item.traceRuns, startPipelineRun("Chat reply")] } : item));
     try {
       const result = await runOrchestrator(
-        { prompt: turn.prompt, target: turn.target, answers, context: turn.context,
-          ...(turn.promptId ? { prompt_id: turn.promptId } : {}),
-          ...(apiKey ? { optimizeFurther: true, apiKey } : {}) },
+        { prompt: turn.prompt, target: turn.target, conversation: thread, context: turn.context,
+          ...(turn.promptId ? { prompt_id: turn.promptId } : {}), optimizeFurther: true },
         (stage) => recordStage(turnId, stage));
       window.dispatchEvent(new Event("prompt-history-updated"));
-      const rewritten = Boolean(apiKey && result.wasOptimized && !result.error);
+      const questions = askedQuestions(result);
+      const replaced = !keepsPreviousResult(result, turn.result);
       setTurns((current) => current.map((item) => item.id !== turnId ? item
-        : { ...item, result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized,
-          optimizationMessage: optimizationMessage(result), optimizingFurther: false, answers,
-          questions: clarifyingQuestions(result, answers),
-          submittedPrompt: result.originalPrompt ?? item.prompt, promptId: result.prompt_id ?? item.promptId, furtherDetails: null,
-          traceRuns: finishPipelineRun(item.traceRuns, result.error ? "failed" : clarifyingQuestions(result, answers).length ? "needs-input" : "complete"),
-          furtherMessage: result.needsClarification ? optimizationMessage(result)
-            : rewritten ? "Your answers were worked into the prompt." : "Your answers were added to the prompt." }));
-      const applied = clarifyingQuestions(result, answers).length ? { source: turn.promptSource, message: null }
-        : await autoApplyResult(turn.promptSource, result, turn.target);
-      setTurns((current) => current.map((item) => item.id === turnId
-        ? { ...item, promptSource: applied.source, applyMessage: applied.message } : item));
+        : { ...item, thread: [...thread, agentMessage(result)], questions, optimizingFurther: false,
+          promptId: result.prompt_id ?? item.promptId,
+          ...(replaced ? { result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized,
+            optimizationMessage: optimizationMessage(result), furtherDetails: null }
+            : { furtherDetails: result }),
+          furtherMessage: result.error ? optimizationMessage(result) : null,
+          traceRuns: finishPipelineRun(item.traceRuns, result.error ? "failed" : questions.length ? "needs-input" : "complete") }));
+      if (replaced && !questions.length) {
+        const applied = await autoApplyResult(turn.promptSource, result, turn.target);
+        setTurns((current) => current.map((item) => item.id === turnId
+          ? { ...item, promptSource: applied.source, applyMessage: applied.message } : item));
+      }
+      return true;
     } catch (error) {
       setSendError(error instanceof Error ? error.message : "Could not reach the backend.");
+      // the reply never reached the agent, so it leaves the thread and goes back in the box
       setTurns((current) => current.map((item) => item.id === turnId
-        ? { ...item, optimizingFurther: false, furtherMessage: "Your answers couldn't be added. Your previous result was kept.",
+        ? { ...item, thread: turn.thread, questions: turn.questions, optimizingFurther: false,
+          furtherMessage: "Your reply couldn't be sent. Your current result was kept.",
           traceRuns: finishPipelineRun(item.traceRuns, "failed") }
         : item));
+      return false;
     } finally {
       setIsSending(false);
     }
   }
+
+  // only the newest optimized prompt takes chat replies; an older one is finished
+  const latestOptimizeId = turns.filter((turn) => turn.mode === "optimize" && turn.status === "complete").at(-1)?.id;
 
   const selectedTraceRuns = selectedDetails
     ? turns.find((turn) => turn.id === selectedDetails.id)?.traceRuns ?? selectedDetails.traceRuns : [];
@@ -386,13 +417,9 @@ function Chatbox() {
           <AttachedNames context={selectedDetails.context} />
         </section>
 
-        {selectedDetails.answers.length > 0 && <section className="details-section details-section-original">
-          <h3>Clarification answers</h3>
-          <dl className="clarification-answer-summary">
-            {selectedDetails.answers.map((answer) => <div key={answer.question}>
-              <dt>{answer.question}</dt><dd>{answer.answer}</dd>
-            </div>)}
-          </dl>
+        {selectedDetails.thread.some((message) => message.role === "user") && <section className="details-section details-section-original">
+          <h3>Conversation</h3>
+          <ChatThread thread={selectedDetails.thread} />
         </section>}
 
         {hasAuditData && <section className="details-section details-section-auditor">
@@ -476,17 +503,13 @@ function Chatbox() {
                 <span className="message-label">You</span>
                 <p>{turn.prompt}</p>
                 <AttachedNames context={turn.context} />
-                {turn.answers.length > 0 && <details className="clarification-submitted">
-                  <summary>Details you provided</summary>
-                  <dl className="clarification-answer-summary">
-                    {turn.answers.map((answer) => <div key={answer.question}>
-                      <dt>{answer.question}</dt><dd>{answer.answer}</dd>
-                    </div>)}
-                  </dl>
-                </details>}
               </div>
               <div className="chat-message result-message">
                 <span className="message-label">{turn.mode === "audit" ? "Audit" : "Result"}</span>
+                {turn.status === "processing" && turn.mode === "optimize" && turn.result && <>
+                  <p className="result-prompt draft-prompt">{turn.result}</p>
+                  <small>Free cleanup ready. Checking whether an AI rewrite can do more…</small>
+                </>}
                 {turn.status === "processing" && (turn.mode === "audit"
                   ? <p className="progress" role="status"><span className="spinner" aria-hidden="true" />Auditing your prompt…</p>
                   : <StageProgress stage={turn.stage} runs={turn.traceRuns} />)}
@@ -506,16 +529,13 @@ function Chatbox() {
                     <small>
                       {turn.wasOptimized ? "Optimized prompt ready." : turn.optimizationMessage}
                     </small>
+                    <ChatThread thread={turn.thread} />
                     {turn.optimizingFurther && <StageProgress stage={turn.stage} runs={turn.traceRuns} />}
-                    {turn.questions.length > 0 && !turn.optimizingFurther && <>
-                      <ClarifyingQuestions key={turn.questions.join("\n")} questions={turn.questions} disabled={isSending}
-                        aiRewrite={Boolean(hasApiKey)} onSubmit={(answers) => void answerQuestions(turn.id, answers)} />
-                      <button type="button" className="view-details-button" disabled={isSending}
-                        onClick={() => setTurns((current) => current.map((item) => item.id === turn.id
-                          ? { ...item, questions: [], furtherMessage: "Questions skipped. Your current result was kept." } : item))}>
-                        Skip clarification questions
-                      </button>
-                    </>}
+                    {turn.id === latestOptimizeId && hasApiKey !== false && !turn.optimizingFurther && canReply(turn.thread) &&
+                      <ChatReply disabled={isSending} asking={turn.questions.length > 0}
+                        onSend={(text) => sendReply(turn.id, text)}
+                        onSkip={() => setTurns((current) => current.map((item) => item.id === turn.id
+                          ? { ...item, questions: [], furtherMessage: "Questions skipped. Your current result was kept." } : item))} />}
                     {turn.furtherMessage && <p role="status">{turn.furtherMessage}</p>}
                     {turn.applyMessage && <p className="auto-apply-message" role="status">{turn.applyMessage}</p>}
                     <div className="chat-result-actions">

@@ -1,15 +1,18 @@
 import type { ContextCreate } from "./contextTypes";
 
-// An answer to a clarifying question, sent back with the same prompt so the pipeline can work it in
-export type ClarifyingAnswer = { question: string; answer: string };
+// One message in the chat about a prompt (ChatMessage in backend/schema/orchestration.py). "user": the person's
+// reply, an answer or what to change. "assistant": the agent's reply from a result, with the questions it asked and
+// the rewrite it showed. The whole thread is sent with the original prompt each round; it only guides the rewrite
+// and is never pasted into the prompt
+export type ChatMessage = { role: "user" | "assistant"; content: string; questions?: string[]; prompt?: string };
 
 export const MAX_PROMPT_LENGTH = 20_000;
 
 export type OrchestrationRequest = {
   prompt: string;
   target: string;
-  // every answer so far, sent with the original prompt (the backend adds them to it)
-  answers?: ClarifyingAnswer[];
+  // the chat so far, sent with the original prompt
+  conversation?: ChatMessage[];
   optimizeFurther?: boolean;
   // the user's own Anthropic key, only sent with optimizeFurther
   apiKey?: string;
@@ -49,44 +52,52 @@ export type OrchestrationResponse = {
   }>;
   canOptimizeFurther?: boolean;
   needsClarification?: boolean;
-  // Only an explicit server confirmation means the supplied answers were used.
-  answersApplied?: boolean;
   questions?: string[];
+  // What the agent says in the chat this round; empty outside a conversation
+  reply?: string;
   // Free ambiguity findings; optional for older saved responses.
   vagueness?: { level?: string; score?: number; questions?: string[] };
   prompt_id?: number;
 
 };
 
-// Most questions answered for one prompt, the same as MAX_ANSWERED_QUESTIONS in agents/pipeline/orchestrator.py: past it the
-// person isn't asked again, so they can't be kept in a loop
-export const MAX_ANSWERS = 4;
-// Most answers one request may carry (OrchestrationRequest.answers in backend/schema/orchestration.py)
-const MAX_SENT_ANSWERS = 10;
+// Most messages one request may carry (MAX_CONVERSATION_MESSAGES in backend/schema/orchestration.py). The reply box
+// closes once a thread is this long, so a request never has to drop the start of the chat
+export const MAX_CONVERSATION_MESSAGES = 20;
+const MAX_MESSAGE_LENGTH = 2000;
 
-const sameQuestion = (question: string) => question.trim().toLowerCase();
-
-// The questions to ask under a result: the AI rewrite's when it chose to ask, else the free ones for a vague prompt,
-// minus any already answered
-export function clarifyingQuestions(result: OrchestrationResponse, answered: ClarifyingAnswer[] = []): string[] {
-  if (answered.length >= MAX_ANSWERS) return [];
-  const questions = result.needsClarification ? result.questions ?? []
-    : result.vagueness && result.vagueness.level !== "clear" ? result.vagueness.questions ?? [] : [];
-  const done = new Set(answered.map((item) => sameQuestion(item.question)));
-  return questions.filter((question) => question.trim() && !done.has(sameQuestion(question)));
+// The questions the agent asked this round, to answer in the chat
+export function askedQuestions(result: OrchestrationResponse): string[] {
+  return result.needsClarification ? (result.questions ?? []).filter((question) => question.trim()) : [];
 }
 
-// Every answer so far: blank ones dropped, a newer answer to the same question replacing the older one
-export function mergeAnswers(previous: ClarifyingAnswer[], added: ClarifyingAnswer[]): ClarifyingAnswer[] {
-  const merged = new Map<string, ClarifyingAnswer>();
-  for (const item of [...previous, ...added]) {
-    const question = item.question.trim();
-    const answer = item.answer.trim();
-    if (!question || !answer) continue;
-    merged.delete(sameQuestion(question));
-    merged.set(sameQuestion(question), { question, answer });
-  }
-  return [...merged.values()].slice(-MAX_SENT_ANSWERS);
+// The questions to list under a result where there's no chat (History): the agent's when it asked, else the free
+// ones for a vague prompt
+export function clarifyingQuestions(result: OrchestrationResponse): string[] {
+  const asked = askedQuestions(result);
+  if (asked.length || result.needsClarification) return asked;
+  return result.vagueness && result.vagueness.level !== "clear"
+    ? (result.vagueness.questions ?? []).filter((question) => question.trim()) : [];
+}
+
+// The agent's side of a round, for the thread: its reply, the questions it asked and the rewrite it showed
+export function agentMessage(result: OrchestrationResponse): ChatMessage {
+  return {
+    role: "assistant",
+    content: (result.reply ?? "").trim().slice(0, MAX_MESSAGE_LENGTH),
+    questions: askedQuestions(result),
+    prompt: result.wasOptimized && !result.error ? result.finalPrompt : "",
+  };
+}
+
+// The person's reply, trimmed to what the backend accepts
+export function userMessage(text: string): ChatMessage {
+  return { role: "user", content: text.trim().slice(0, MAX_MESSAGE_LENGTH) };
+}
+
+// Whether the person can still reply in this thread (one more message and the agent's answer must fit)
+export function canReply(thread: ChatMessage[]): boolean {
+  return thread.length + 2 <= MAX_CONVERSATION_MESSAGES;
 }
 
 export const STAGE_MESSAGES: Record<string, string> = {
@@ -99,7 +110,7 @@ export const STAGE_MESSAGES: Record<string, string> = {
 export function optimizationMessage(result: OrchestrationResponse): string {
   if (result.error?.includes("authentication_error")) return "Your Anthropic API key was rejected. Check it in Settings.";
   if (result.error) return `Optimization failed: ${result.error}`;
-  if (result.needsClarification) return "Answer the questions below to get a clearer prompt.";
+  if (result.needsClarification) return "Answer below to get a clearer prompt.";
   if (result.canOptimizeFurther) return "Free cleanup complete. An optional rewrite may make this clearer.";
   if (result.attempts?.some((attempt) => !attempt.passed)) return "No rewrite passed validation; original kept.";
   return "Original prompt kept; no further changes needed.";
@@ -111,12 +122,31 @@ export function keepsPreviousResult(result: OrchestrationResponse, previousPromp
   return Boolean(result.error) || !result.wasOptimized || result.finalPrompt === previousPrompt;
 }
 
+// Whether a "done" or "draft" message carries a result the extension can show
+function isResult(result: unknown): result is OrchestrationResponse {
+  const candidate = result as Partial<OrchestrationResponse> | null;
+  return Boolean(candidate) && typeof candidate!.finalPrompt === "string" && typeof candidate!.wasOptimized === "boolean"
+    && (candidate!.attempts === undefined || Array.isArray(candidate!.attempts));
+}
+
+// How long the socket stays open after the result, waiting for the backend to say the run's history is saved
+export const SAVED_WAIT_MS = 30_000;
+
+export type OrchestrationEvents = {
+  // the free result, sent while the AI rewrite is still running (backend "draft" message)
+  onDraft?: (draft: OrchestrationResponse) => void;
+  // the run's history is saved (backend "saved" message, after the result): reload History now to see this run.
+  // Without it the socket closes as soon as the result arrives
+  onSaved?: () => void;
+};
+
 export function runOrchestration(
   apiBaseUrl: string,
   token: string,
   body: OrchestrationRequest,
   onStage: (stage: string) => void,
   signal: AbortSignal,
+  events: OrchestrationEvents = {},
 ): Promise<OrchestrationResponse> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -127,16 +157,28 @@ export function runOrchestration(
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(url);
     let settled = false;
+    let savedTimer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => finish(new Error("Optimization timed out. Please try again.")), 180_000);
     const abort = () => finish(new Error("Optimization cancelled."));
+
+    function close() {
+      clearTimeout(savedTimer);
+      ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+      ws.close();
+    }
 
     function finish(error: Error | null, result?: OrchestrationResponse) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal.removeEventListener("abort", abort);
-      ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
-      ws.close();
+      if (error || !events.onSaved) {
+        close();
+      } else {
+        // the result is in; the socket stays open for the "saved" message, or closes quietly without it
+        ws.onerror = ws.onclose = () => close();
+        savedTimer = setTimeout(close, SAVED_WAIT_MS);
+      }
       if (error) reject(error);
       else resolve(result!);
     }
@@ -144,15 +186,29 @@ export function runOrchestration(
     signal.addEventListener("abort", abort, { once: true });
     ws.onopen = () => ws.send(JSON.stringify({ ...body, token }));
     ws.onmessage = (event) => {
+      if (settled) {
+        // after the result only "saved" matters; anything else is ignored
+        try {
+          if (JSON.parse(event.data)?.stage === "saved") {
+            close();
+            events.onSaved?.();
+          }
+        } catch {
+          close();
+        }
+        return;
+      }
       try {
         const message = JSON.parse(event.data);
         if (message?.stage === "done") {
           const result = message.result;
-          if (!result || typeof result.finalPrompt !== "string" || typeof result.wasOptimized !== "boolean"
-            || (result.attempts !== undefined && !Array.isArray(result.attempts))) {
+          if (!isResult(result)) {
             throw new Error("Invalid result");
           }
-          finish(null, result as OrchestrationResponse);
+          finish(null, result);
+        } else if (message?.stage === "draft") {
+          // a draft that can't be read is skipped: the final result still comes
+          if (isResult(message.result)) events.onDraft?.(message.result);
         } else if (message?.stage === "failed") {
           finish(new Error("Optimization failed. Please try again."));
         } else if (typeof message?.stage === "string") {

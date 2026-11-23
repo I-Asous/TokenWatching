@@ -357,3 +357,15 @@ def test_localRewrite_leaves_pasted_material_alone():
 ])
 def test_deleteFiller_removes_opening_wishes(prompt, expected):
     assert deleteFiller(prompt)[0] == expected
+
+#The local rewrite decides on the local count and counts with local estimates: a Claude prompt makes no API call
+#here (the orchestrator counts the one it shows)
+def test_localRewrite_makes_no_count_tokens_call(monkeypatch):
+    from agents.llm import tokens
+    def noApi(*args, **kwargs):
+        raise AssertionError("count_tokens was called")
+    monkeypatch.setattr(tokens, "countClaudeMessage", noApi)
+    prompt = "Please, could you kindly write a short story about a dragon? Thank you so much!"
+    result = localRewrite(prompt, "claude")
+    assert result.optimizedPrompt == "Write a short story about a dragon."
+    assert result.originalTokens == tokens.estimateTokens(prompt, "claude") and result.tokensSaved > 0

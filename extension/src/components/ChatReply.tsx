@@ -1,0 +1,43 @@
+import { useState, type FormEvent, type KeyboardEvent } from "react";
+
+type ChatReplyProps = {
+  disabled: boolean;
+  // true while the agent is waiting on its questions: the placeholder asks for answers and Skip is offered
+  asking: boolean;
+  // resolves false when the reply couldn't be sent, so the draft is put back
+  onSend: (text: string) => Promise<boolean>;
+  onSkip?: () => void;
+};
+
+// The box under the latest result for replying to the agent: answering its questions, or telling it what to change.
+// Enter sends and Shift+Enter starts a new line, like the main input
+export default function ChatReply({ disabled, asking, onSend, onSkip }: ChatReplyProps) {
+  const [draft, setDraft] = useState("");
+
+  async function send(event?: FormEvent) {
+    event?.preventDefault();
+    const text = draft.trim();
+    if (disabled || !text) return;
+    setDraft("");
+    if (!(await onSend(text))) setDraft(text);
+  }
+
+  function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    void send();
+  }
+
+  return <form className="chat-reply" onSubmit={(event) => void send(event)}>
+    <textarea value={draft} maxLength={2000} disabled={disabled} rows={2}
+      aria-label="Reply to Token Watching"
+      placeholder={asking ? "Answer, or tell it what you want" : "Tell it what to change"}
+      onChange={(event) => setDraft(event.target.value)} onKeyDown={sendOnEnter} />
+    <div className="chat-reply-actions">
+      {asking && onSkip && <button type="button" className="view-details-button" disabled={disabled} onClick={onSkip}>
+        Skip questions
+      </button>}
+      <button type="submit" className="optimize-further-button" disabled={disabled || !draft.trim()}>Send</button>
+    </div>
+  </form>;
+}

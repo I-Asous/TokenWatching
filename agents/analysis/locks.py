@@ -2,7 +2,7 @@ import re
 import textwrap
 from dataclasses import dataclass
 from agents.llm import redaction
-from agents.text.nlp import loadNlp
+from agents.text.nlp import loadNlp, parse
 from agents.text.patterns import CODE_BLOCK_RE, QUOTE_RE, URL_RE
 
 #Words that turn a sentence into a rule the rewrite has to keep ("Always use parameterized queries")
@@ -170,7 +170,7 @@ def findNumbers(text: str) -> dict[str, str]:
 def contentWords(text: str) -> set[str]:
     nlp = loadNlp()
     if nlp is not None:
-        return {token.lemma_.lower() for token in nlp(text) if token.is_alpha and not token.is_stop}
+        return {token.lemma_.lower() for token in parse(text) if token.is_alpha and not token.is_stop}
     return {stripSuffix(word) for word in WORD_RE.findall(text.lower()) if word not in FALLBACK_STOP_WORDS}
 
 def stripSuffix(word: str) -> str:

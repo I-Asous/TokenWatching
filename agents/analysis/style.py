@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from agents.analysis.intent import looksEnglish, WANT_VERBS
 from agents.analysis.vagueness import proseOf
-from agents.text.nlp import loadNlp
+from agents.text.nlp import loadNlp, parse
 from agents.text.patterns import CODE_BLOCK_RE
 
 #Words asking for brevity and for thoroughness. They're read as one length requirement ("It shouldn't be
@@ -238,7 +238,7 @@ def findStyle(prompt: str) -> list[StyleRequirement]:
     nlp = loadNlp()
     if nlp is None or not prompt.strip():
         return []
-    doc = nlp(proseOf(prompt))
+    doc = parse(proseOf(prompt))
     if not looksEnglish(doc):
         return []
 
@@ -284,9 +284,8 @@ def describeStyle(prompt: str) -> list[str]:
 #Every (group, negated) the text asks for anywhere. Read leniently: no sentence or position rules, and only code is
 #left out (proseOf would drop "Tone: polished, not casual." as a pasted list), so a terse rewrite still counts
 def styleIn(text: str) -> set[tuple[str, bool]]:
-    nlp = loadNlp()
     found = set()
-    for token in nlp(CODE_BLOCK_RE.sub("\n", text.replace("’", "'"))):
+    for token in parse(CODE_BLOCK_RE.sub("\n", text.replace("’", "'"))):
         match = groupOf(token)
         if match:
             found.add((match[1], not asksFor(token, isNegated(token))))

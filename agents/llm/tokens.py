@@ -33,6 +33,11 @@ def checkTarget(target: str):
     if target not in TARGETS:
         raise ValueError(f"Unknown target '{target}', expected one of {TARGETS}")
 
+#Whether countTokens counts this target without an API call (ChatGPT's tokenizer is public; Claude's isn't)
+def countsLocally(target: str) -> bool:
+    checkTarget(target)
+    return target == CHATGPT
+
 #o200k_base count, no API call. The pipeline's thresholds are all set on this count, whatever the target (auditor.AuditResult)
 @lru_cache(maxsize=1024)
 def localTokenCount(text: str) -> int:
@@ -81,6 +86,38 @@ def countTokensWithSource(text: str, target: str = DEFAULT_TARGET) -> tuple[int,
             logger.warning("Claude token count failed, using the local estimate: %s", error)
             return estimateTokens(text, target), False
     return estimateTokens(text, target), True
+
+"""
+* @brief Counts a prompt and its rewrite the same way, so what one saves is never an exact count minus an estimate.
+* @post
+* 1. Both are counted with countTokensWithSource. When both counts are exact, or both are estimates, they're returned.
+* 2. When only one is exact (the API failed between the two calls, or only one text had private values masked),
+*    both are estimated instead: an exact Claude count minus a 1.48x estimate can hide a real saving or invent one.
+* 3. Use it for counts the person sees. Decisions use localSaving.
+"""
+def countPair(original: str, rewritten: str, target: str = DEFAULT_TARGET) -> tuple[int, int]:
+    originalTokens, originalExact = countTokensWithSource(original, target)
+    rewrittenTokens, rewrittenExact = countTokensWithSource(rewritten, target)
+    if originalExact != rewrittenExact:
+        return estimateTokens(original, target), estimateTokens(rewritten, target)
+    return originalTokens, rewrittenTokens
+
+"""
+* @brief The counts shown for a rewrite: (originalTokens, optimizedTokens, tokensSaved, percentSaved).
+* @post
+* 1. With exact, the target's own counts (countPair), which can call the API for Claude. Without it, the local
+*    estimates (estimateTokens), with no API call: for drafts and intermediate results nobody is shown.
+* 2. tokensSaved is never negative, and percentSaved is 0 for an empty original.
+"""
+def savingCounts(original: str, rewritten: str, target: str = DEFAULT_TARGET,
+                 exact: bool = True) -> tuple[int, int, int, float]:
+    if exact:
+        originalTokens, rewrittenTokens = countPair(original, rewritten, target)
+    else:
+        originalTokens, rewrittenTokens = estimateTokens(original, target), estimateTokens(rewritten, target)
+    saved = max(originalTokens - rewrittenTokens, 0)
+    percent = round(saved / originalTokens * 100, 2) if originalTokens else 0.0
+    return originalTokens, rewrittenTokens, saved, percent
 
 """
 * @brief Estimates tokens locally, for when the exact count isn't available.

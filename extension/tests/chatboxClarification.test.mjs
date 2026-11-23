@@ -14,6 +14,9 @@ const original = "Please, please help me plan my project. Could you please tell 
 const firstResult = { finalPrompt: "Please help me plan my project and decide what I should do.", wasOptimized: true,
   promptTypes: ["prose"], needsClarification: false, questions: [],
   vagueness: { level: "vague", questions: ["What is your project about?", "What outcome do you need?"] } };
+// The agent chose to ask instead of rewriting
+const askedResult = { ...firstResult, finalPrompt: original, wasOptimized: false, needsClarification: true,
+  questions: ["What is your project about?"], reply: "" };
 
 // Exercise Chatbox's real handlers and async state changes without browser effects
 // or authenticated requests. Child component props represent the mounted views.
@@ -99,10 +102,14 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
       update();
     },
     files: () => nodes(tree).find((node) => node.type?.displayName === "AttachmentPicker")?.props.files,
-    nativeForm: () => nodes(tree).find((node) => node.type?.displayName === "ClarifyingQuestions"),
-    async answerNative(answers) {
-      nodes(tree).find((node) => node.type?.displayName === "ClarifyingQuestions").props.onSubmit(answers);
+    replyBox: () => nodes(tree).find((node) => node.type?.displayName === "ChatReply"),
+    replyBoxes: () => nodes(tree).filter((node) => node.type?.displayName === "ChatReply").length,
+    thread: () => nodes(tree).find((node) => node.type?.name === "ChatThread")?.props.thread,
+    // sends a reply without waiting for the agent, so a test can hold the response back
+    async reply(text) {
+      const sent = nodes(tree).find((node) => node.type?.displayName === "ChatReply").props.onSend(text);
       await settle();
+      return { sent };
     },
     buttons: () => nodes(tree).filter((node) => node.type === "button").map(text),
     setDraft(value) {
@@ -126,7 +133,6 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
       nodes(tree).find((node) => node.type === "button" && text(node) === "View details").props.onClick();
       update();
     },
-    form: () => nodes(tree).find((node) => node.type?.displayName === "ClarificationForm"),
     visibleResult: () => nodes(tree).some((node) => node.type === "p" && node.props.children === firstResult.finalPrompt),
     async send() {
       nodes(tree).find((node) => node.type === "textarea" && node.props.className === "composer-textarea").props.onChange({ target: { value: prompt } });
@@ -135,56 +141,94 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
       await settle();
     },
     async skipQuestions() {
-      nodes(tree).find((node) => node.type === "button" && text(node) === "Skip clarification questions").props.onClick();
+      nodes(tree).find((node) => node.type?.displayName === "ChatReply").props.onSkip();
       await settle();
     },
   };
 }
 
-test("Chatbox shows the pipeline's exact vagueness questions instead of custom cleanup choices", async () => {
-  const app = chatbox([{ ...firstResult }]);
+test("Chatbox asks only the agent's own questions, in the chat, and waits to paste while it asks", async () => {
+  const app = chatbox([askedResult]);
   await app.send();
   assert.equal(app.requests[0].optimizeFurther, true);
-  assert.deepEqual(app.nativeForm().props.questions, firstResult.vagueness.questions);
-  assert.equal(app.form(), undefined);
-  assert.equal(app.visibleResult(), true);
-  assert.equal(app.applied.length, 0, "Automatic paste waits while pipeline questions are shown");
+  assert.equal(app.replyBox().props.asking, true);
+  assert.deepEqual(app.thread(), [{ role: "assistant", content: "", questions: askedResult.questions, prompt: "" }]);
+  assert.equal(app.applied.length, 0, "Automatic paste waits while the agent is asking");
   assert.ok(!app.buttons().includes("Make it clearer"));
 });
 
-test("answers rerun the original prompt separately and allow the pipeline to incorporate missing facts", async () => {
-  const final = { ...firstResult, finalPrompt: "Plan the community garden project and assign planting tasks to volunteers.",
-    vagueness: { level: "clear", questions: [] } };
-  const app = chatbox([{ ...firstResult, prompt_id: 41 }, final]);
+test("the free vagueness questions aren't asked when the agent chose to rewrite", async () => {
+  const app = chatbox([{ ...firstResult }]);
   await app.send();
-  const answers = [{ question: firstResult.vagueness.questions[0], answer: "A community garden project." }];
-  await app.answerNative(answers);
+  assert.equal(app.replyBox().props.asking, false, "The box is still there to push back");
+  assert.equal(app.visibleResult(), true);
+  assert.deepEqual(app.applied, [firstResult]);
+});
+
+test("a reply reruns the original prompt with the chat as guidance, never pasted into the prompt", async () => {
+  const final = { ...firstResult, finalPrompt: "Plan the community garden project and assign planting tasks to volunteers.",
+    vagueness: { level: "clear", questions: [] }, reply: "Got it, a community garden." };
+  const app = chatbox([{ ...askedResult, prompt_id: 41 }, final]);
+  await app.send();
+  await app.reply("  A community garden project. ");
   assert.equal(app.requests.length, 2);
   assert.equal(app.requests[1].prompt, original);
   assert.equal(app.requests[1].optimizeFurther, true);
-  assert.equal(app.requests[1].prompt_id, 41, "Clarification reuses the saved prompt instead of creating a duplicate");
-  assert.deepEqual(app.requests[1].answers, answers);
-  assert.equal(app.nativeForm(), undefined);
+  assert.equal(app.requests[1].prompt_id, 41, "The chat reuses the saved prompt instead of creating a duplicate");
+  assert.deepEqual(app.requests[1].conversation, [
+    { role: "assistant", content: "", questions: askedResult.questions, prompt: "" },
+    { role: "user", content: "A community garden project." },
+  ]);
+  assert.deepEqual(app.results(), [final.finalPrompt]);
+  assert.equal(app.thread().at(-1).content, "Got it, a community garden.");
+  assert.equal(app.replyBox().props.asking, false);
   assert.deepEqual(app.applied, [final]);
   app.openDetails();
   assert.match(app.detailsText(), /community garden project/);
+});
+
+test("pushback after a result keeps the current result when nothing better passed", async () => {
+  const kept = { ...firstResult, finalPrompt: original, wasOptimized: false,
+    reply: "I couldn't work that in without changing what your prompt asks." };
+  const app = chatbox([{ ...firstResult, vagueness: { level: "clear", questions: [] } }, kept]);
+  await app.send();
+  await app.reply("Make it about my garden.");
+  assert.deepEqual(app.results(), [firstResult.finalPrompt]);
+  assert.equal(app.thread().at(-1).content, kept.reply);
+  assert.equal(app.applied.length, 1, "Nothing new is pasted");
+});
+
+test("a reply that fails leaves the thread as it was and gives the draft back", async () => {
+  const app = chatbox([askedResult, new Error("Network unavailable")]);
+  await app.send();
+  const { sent } = await app.reply("A community garden.");
+  assert.equal(await sent, false);
+  assert.equal(app.thread().length, 1);
+  assert.equal(app.replyBox().props.asking, true);
+  assert.match(app.detailsText(), /Network unavailable/);
+});
+
+test("only the newest prompt takes chat replies", async () => {
+  const clear = { ...firstResult, vagueness: { level: "clear", questions: [] } };
+  const app = chatbox([clear, { ...clear, finalPrompt: "Another concise prompt." }]);
+  await app.send();
+  await app.send();
+  assert.equal(app.replyBoxes(), 1);
 });
 
 test("clear pipeline results do not get client-generated questions despite a polite prompt with background", async () => {
   const result = { ...firstResult, vagueness: { level: "clear", questions: [] } };
   const app = chatbox([result], `${original} Background: I have been working on this project for months.`);
   await app.send();
-  assert.equal(app.nativeForm(), undefined);
-  assert.equal(app.form(), undefined);
+  assert.equal(app.replyBox().props.asking, false);
   assert.deepEqual(app.applied, [result]);
 });
 
-test("users may skip pipeline questions without running optimization again", async () => {
-  const app = chatbox([firstResult]);
+test("users may skip the agent's questions without running optimization again", async () => {
+  const app = chatbox([askedResult]);
   await app.send();
   await app.skipQuestions();
-  assert.equal(app.nativeForm(), undefined);
-  assert.equal(app.visibleResult(), true);
+  assert.equal(app.replyBox().props.asking, false);
   assert.equal(app.requests.length, 1);
 });
 
@@ -237,16 +281,15 @@ test("a validation for another prompt does not validate a kept result, and error
 });
 
 
-test("attachments are uploaded once and retained when answering pipeline questions", async () => {
+test("attachments are uploaded once and retained when replying in the chat", async () => {
   const context = [{ type: "file", file_link: "user-test/spec.pdf", metadata: { name: "spec.pdf" } }];
   const file = { name: "spec.pdf", size: 42, lastModified: 1 };
-  const app = chatbox([firstResult, { ...firstResult, finalPrompt: "Plan my project.", vagueness: { level: "clear", questions: [] } }], original, { context });
+  const app = chatbox([askedResult, { ...firstResult, finalPrompt: "Plan my project.", vagueness: { level: "clear", questions: [] } }], original, { context });
   app.attach([file]);
   await app.send();
   assert.deepEqual(app.requests[0].context, context);
   assert.deepEqual(app.files(), []);
-  const question = app.nativeForm().props.questions[0];
-  await app.answerNative([{ question, answer: "The community garden project." }]);
+  await app.reply("The community garden project.");
   assert.deepEqual(app.requests[1].context, context);
   assert.equal(app.uploads.length, 1);
 });
@@ -261,23 +304,21 @@ test("rejected attachments keep the draft and files without starting orchestrati
   assert.match(app.detailsText(), /Some files couldn't be attached/);
 });
 
-test("explicit pipeline questions use native answers and may add the user's missing facts", async () => {
+test("the agent's questions are answered in the chat and may add the user's missing facts", async () => {
   const question = "Which project?";
-  const result = { ...firstResult, finalPrompt: "Plan my project.", needsClarification: true, questions: [question] };
+  const result = { ...firstResult, finalPrompt: original, wasOptimized: false, needsClarification: true, questions: [question] };
   const final = { ...firstResult, needsClarification: false, finalPrompt: "Plan the community garden project.", vagueness: { level: "clear", questions: [] } };
   const context = [{ type: "file", file_link: "user-test/spec.pdf", metadata: { name: "spec.pdf" } }];
   const app = chatbox([result, final], original, { context });
   app.attach([{ name: "spec.pdf", size: 42, lastModified: 1 }]);
   await app.send();
-  assert.equal(app.form(), undefined, "Task-fact questions aren't replaced with cleanup questions");
-  assert.deepEqual(app.nativeForm().props.questions, [question]);
-  const answers = [{ question, answer: "The community garden project." }];
-  await app.answerNative(answers);
-  assert.deepEqual(app.requests[1].answers, answers);
+  assert.deepEqual(app.thread()[0].questions, [question]);
+  await app.reply("The community garden project.");
+  assert.deepEqual(app.requests[1].conversation.at(-1), { role: "user", content: "The community garden project." });
   assert.deepEqual(app.requests[1].context, context);
   assert.equal(app.requests[1].prompt, original);
-  assert.ok(app.detailsText().includes(final.finalPrompt), "Native facts aren't discarded by the cleanup no-growth guard");
-  assert.equal(app.nativeForm(), undefined);
+  assert.ok(app.detailsText().includes(final.finalPrompt));
+  assert.equal(app.replyBox().props.asking, false);
   assert.deepEqual(app.applied, [final]);
 });
 
@@ -345,26 +386,27 @@ test("live pipeline events appear in the trace before the response finishes and 
   assert.equal(app.traces()[0][0].status, "complete");
 });
 
-test("clarification and reoptimization runs keep separate traces, and failures retain the earlier completed run", async () => {
+test("chat and reoptimization runs keep separate traces, and failures retain the earlier completed run", async () => {
   const result = { ...firstResult, vagueness: { level: "clear", questions: [] } };
-  const app = chatbox([firstResult, result, new Error("Connection lost")]);
+  const app = chatbox([askedResult, result, new Error("Connection lost")]);
   await app.send();
   assert.equal(app.traces()[0][0].status, "needs-input");
-  await app.answerNative([{ question: firstResult.vagueness.questions[0], answer: "A community garden." }]);
+  await app.reply("A community garden.");
   assert.deepEqual(app.traces()[0].map((run) => run.status), ["needs-input", "complete"]);
+  assert.equal(app.traces()[0][1].label, "Chat reply");
   await app.reoptimize();
   assert.deepEqual(app.traces()[0].map((run) => run.status), ["needs-input", "complete"]);
   assert.equal(app.traces()[1][0].status, "failed");
   assert.equal(app.traces()[1][0].label, "Reoptimization");
 });
 
-test("the trace continues updating when prompt details are open during a clarification rerun", async () => {
+test("the trace continues updating when prompt details are open during a chat reply", async () => {
   let resolve;
   const pending = new Promise((done) => { resolve = done; });
   const final = { ...firstResult, vagueness: { level: "clear", questions: [] } };
-  const app = chatbox([firstResult, pending]);
+  const app = chatbox([askedResult, pending]);
   await app.send();
-  await app.answerNative([{ question: firstResult.vagueness.questions[0], answer: "A community garden." }]);
+  await app.reply("A community garden.");
   app.openDetails();
   app.stage("auditing");
   assert.equal(app.traces()[0].at(-1).steps.at(-1).stage, "auditing");

@@ -20,26 +20,35 @@ API_KEY = "sk-ant-test-key"
 
 
 class FakeRun:  # pylint: disable=too-few-public-methods
-    """Stands in for RunOrchestrator: walks two stages without calling claude or the db."""
+    """Stands in for RunOrchestrator: walks two stages (and a draft, when draft is set) without calling claude or
+    the db, and records when its history is flushed."""
     runs = []
     fail = False
+    draft = None
 
-    def __init__(self, user_id, prompt, target, context, llm, on_stage, api_key=None, input_token_rate=None, answers=None):  # pylint: disable=too-many-arguments
+    def __init__(self, user_id, prompt, target, context, llm, on_stage, api_key=None, input_token_rate=None,  # pylint: disable=too-many-arguments
+                 conversation=None, prompt_id=None, on_draft=None, defer_saves=False):
         self.user_id, self.llm, self.api_key, self.on_stage = user_id, llm, api_key, on_stage
-        self.input_token_rate, self.answers = input_token_rate, answers
+        self.input_token_rate, self.conversation, self.prompt_id = input_token_rate, conversation, prompt_id
+        self.on_draft, self.defer_saves, self.flushed = on_draft, defer_saves, 0
         FakeRun.runs.append(self)
 
     def execute(self):
         self.on_stage("auditing")
+        if FakeRun.draft is not None:
+            self.on_draft(FakeRun.draft)
         self.on_stage("optimizing")
         if FakeRun.fail:
             raise RuntimeError("Orchestration error: secret internal detail")
         return {"finalPrompt": "hi!"}
 
+    def flush(self):
+        self.flushed += 1
+
 
 @pytest.fixture
 def fake_run(monkeypatch):
-    FakeRun.runs, FakeRun.fail = [], False
+    FakeRun.runs, FakeRun.fail, FakeRun.draft = [], False, None
     monkeypatch.setattr(routes.orchestrator, "RunOrchestrator", FakeRun)
     return FakeRun
 
@@ -58,12 +67,27 @@ def test_streams_stages_then_result_then_closes(client, fake_run):
         ws.send_json({"token": make_token(), **PROMPT})
         assert ws.receive_json() == {"stage": "auditing"}
         assert ws.receive_json() == {"stage": "optimizing"}
-        assert ws.receive_json() == {"stage": "done", "result": {"finalPrompt": "hi!"}}
-        # the server closes the connection once the result is sent
+        assert ws.receive_json() == {"stage": "done", "result": {"finalPrompt": "hi!", "prompt_id": None}}
+        # the history is written after the result is sent, and the server says so before it closes
+        assert ws.receive_json() == {"stage": "saved"}
         with pytest.raises(WebSocketDisconnect):
             ws.receive_json()
-    # the user comes from the token
-    assert [run.user_id for run in fake_run.runs] == ["user_me"]
+    # the user comes from the token, and the run's history was kept for after the reply and then written once
+    [run] = fake_run.runs
+    assert run.user_id == "user_me"
+    assert run.defer_saves is True and run.flushed == 1
+
+
+# the free result is sent while the LLM pass is still running, before the final result
+def test_draft_is_sent_before_the_result(client, fake_run):
+    fake_run.draft = {"finalPrompt": "hi", "wasOptimized": True}
+    with client.websocket_connect(URL, headers=ORIGIN) as ws:
+        ws.send_json({"token": make_token(), **PROMPT})
+        messages = [ws.receive_json()]
+        while messages[-1]["stage"] != "saved":
+            messages.append(ws.receive_json())
+    assert [message["stage"] for message in messages] == ["auditing", "draft", "optimizing", "done", "saved"]
+    assert messages[1]["result"] == {"finalPrompt": "hi", "wasOptimized": True}
 
 
 @pytest.mark.parametrize("extra,llm,api_key", [
@@ -133,12 +157,14 @@ def test_input_token_rate_is_forwarded(client, fake_run, extra, rate):
     assert [run.input_token_rate for run in fake_run.runs] == [rate]
 
 
-# answers to clarifying questions reach the run, so the Optimizer can work them into the rewrite
-def test_answers_are_forwarded(client, fake_run):
-    answers = [{"question": "Who is it for?", "answer": "My team"}]
+# the chat about the prompt reaches the run, so the Optimizer can be guided by it
+def test_conversation_is_forwarded(client, fake_run):
+    conversation = [{"role": "assistant", "content": "Quick question.", "questions": ["Who is it for?"]},
+                    {"role": "user", "content": "My team"}]
     with client.websocket_connect(URL, headers=ORIGIN) as ws:
-        ws.send_json({"token": make_token(), **PROMPT, "answers": answers})
+        ws.send_json({"token": make_token(), **PROMPT, "conversation": conversation})
         while ws.receive_json()["stage"] != "done":
             pass
     [run] = fake_run.runs
-    assert [(answer.question, answer.answer) for answer in run.answers] == [("Who is it for?", "My team")]
+    assert [(message.role, message.content) for message in run.conversation] == [
+        ("assistant", "Quick question."), ("user", "My team")]

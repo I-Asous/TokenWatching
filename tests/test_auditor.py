@@ -364,3 +364,27 @@ def test_auditPrompt_returns_findings():
     result = auditor.auditPrompt(DRAGON)
     assert result.issues == [finding.message for finding in result.findings]
     assert result.removableTokens == sum(finding.tokens for finding in result.findings if finding.cuttable)
+
+#The same text is parsed once and the Doc reused by every check that reads it
+@needsSpacyModel
+def test_parse_is_shared_across_checks(monkeypatch):
+    from agents.text import nlp
+    nlp.parse.cache_clear()
+    text = "Write a short poem about the ocean. Keep the poem short. Write a short poem about the ocean."
+    assert nlp.parse(text) is nlp.parse(text)
+    before = nlp.parse.cache_info().misses
+    auditor.runSpacyCheck(text)
+    assert nlp.parse.cache_info().misses == before
+
+#A Claude count (an API call) runs while the rule checks do, and the audit still has it; a ChatGPT one is local
+@pytest.mark.parametrize("target", [tokens.CLAUDE, tokens.CHATGPT])
+def test_auditPrompt_counts_alongside_the_checks(monkeypatch, target):
+    import threading
+    threads = []
+    def count(text, countTarget):
+        threads.append(threading.current_thread() is threading.main_thread())
+        return 42
+    monkeypatch.setattr(auditor, "countTokens", count)
+    result = auditor.auditPrompt("Please could you kindly write me a poem? Thanks so much!", target)
+    assert result.token_count == 42 and result.issues
+    assert threads == [target == tokens.CHATGPT]

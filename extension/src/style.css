@@ -244,6 +244,8 @@ input:not(:placeholder-shown) + .lableLine {
 .optimize-workspace .result-message { margin-top: 14px; border-color: #c8dfcf; background: #f4faf6; color: #213f2c; }
 .optimize-workspace .chat-turn-audit .result-message { border-color: #ead8b8; background: #fffaf0; color: #5d4827; }
 .optimize-workspace .result-prompt { font-weight: 500; }
+/* the free cleanup shown while the AI rewrite still runs: readable, but visibly not the final result yet */
+.optimize-workspace .result-prompt.draft-prompt { opacity: 0.75; }
 .optimize-workspace .message-label { color: inherit; }
 .optimize-workspace .result-message > small { display: block; margin: 12px 0; color: #66756b; font-size: 11px; line-height: 1.6; }
 .optimize-workspace .view-details-button { margin-top: 14px; }
@@ -1711,30 +1713,36 @@ input:not(:placeholder-shown) + .lableLine {
 .result-actions .view-details-button:focus-visible { outline: 2px solid #5268bc; outline-offset: 2px; }
 .optimize-further-button:disabled:not(:hover) { cursor: not-allowed; }
 
-.clarifying-questions {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-  padding: 10px;
+.chat-thread { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.chat-bubble {
+  max-width: 92%;
+  padding: 8px 10px;
   border: 1px solid #cbd5ed;
-  border-radius: 8px;
+  border-radius: 10px;
   background: #f5f7fd;
   color: #24324f;
   font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-.clarifying-questions label { display: flex; flex-direction: column; gap: 4px; }
-.clarifying-questions input {
+.chat-bubble.from-user { align-self: flex-end; border-color: #d7ddd9; background: #f2f4f3; color: #46554c; }
+.chat-bubble .message-label { display: block; margin-bottom: 2px; font-size: 10px; font-weight: 600; color: #5a6788; }
+.chat-bubble p { margin: 0; }
+.chat-bubble ul { margin: 4px 0 0; padding-left: 18px; }
+.chat-reply { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.chat-reply textarea {
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 8px;
+  padding: 7px 9px;
   border: 1px solid #b7c2e0;
-  border-radius: 6px;
+  border-radius: 8px;
   font: inherit;
+  font-size: 12px;
+  resize: vertical;
 }
-.clarifying-questions input:focus-visible { outline: 2px solid #5268bc; outline-offset: 1px; }
-.clarifying-questions small { color: #5a6788; }
-.clarifying-questions .optimize-further-button { align-self: flex-start; margin-top: 2px; }
+.chat-reply textarea:focus-visible { outline: 2px solid #5268bc; outline-offset: 1px; }
+.chat-reply-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 .audit-only-button {
   flex-shrink: 0;
@@ -1775,12 +1783,6 @@ input:not(:placeholder-shown) + .lableLine {
 .audit-findings small { color: #667085; font-size: 11px; }
 .audit-only-caption { color: #58657a; }
 
-.clarification-submitted { margin-top: 10px; font-size: 12px; }
-.clarification-submitted summary { cursor: pointer; }
-.clarification-answer-summary { margin: 10px 0 0; font-size: 12px; }
-.clarification-answer-summary > div + div { margin-top: 10px; }
-.clarification-answer-summary dt { font-weight: 600; }
-.clarification-answer-summary dd { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 
 .progress { display: flex; align-items: center; gap: 10px; color: #354a76; }

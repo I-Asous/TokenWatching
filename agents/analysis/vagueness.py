@@ -5,7 +5,7 @@ from agents.analysis.intent import detectIntent, QUESTION, UNCLEAR, WRAPPER_VERB
 from agents.analysis.locks import (INLINE_CODE_RE, NUMBER_RE, contentWords, splitSentences, shorten,
                                    findPastedMaterial)
 from agents.analysis.prompt_types import FILE_RE
-from agents.text.nlp import loadNlp
+from agents.text.nlp import loadNlp, parse
 from agents.text.patterns import CODE_BLOCK_RE, QUOTE_RE, URL_RE
 
 SLOT_POINTS = 2 #a missing slot is the strongest signal: the model has to guess something the answer depends on
@@ -648,7 +648,7 @@ def optionalMarkers(prompt: str) -> tuple[str, ...]:
     sentences = [sentence for sentence in splitSentences(prose) if HEDGE_PHRASE_RE.search(sentence)]
     nlp = loadNlp()
     if nlp is not None:
-        for token in nlp(prose):
+        for token in parse(prose):
             head = token.head
             if (token.lower_ in HEDGE_WORDS and head.pos_ == "VERB" and head.lemma_.lower() not in WRAPPER_VERBS
                     and not any(child.lower_ == "you" and child.dep_ == "nsubj" for child in head.children)):
@@ -686,7 +686,7 @@ def findVagueness(prompt: str, hasAttachments: bool = False) -> VaguenessReport:
     if nlp is None or intent is None or not intent.isEnglish or not prompt.strip():
         return VaguenessReport()
 
-    doc = nlp(prose)
+    doc = parse(prose)
     attached = hasAttachments or hasAttachedInput(prompt)
     optionalParts = findOptionalMarkers(prompt)
     signals = (findMissingSlots(prompt, intent, attached) + findMissingTopic(doc, prose, attached)

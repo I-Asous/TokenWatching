@@ -40,7 +40,7 @@ modifiers:
   #writing to the 5-minute cache costs 1.25x the input price
   cache_write_multiplier: 1.25
 
-  #writing to the 1-hour cache costs 2x (the Optimizer's system prompt, optimizer.OPTIMIZER_CACHE_TTL)
+  #writing to the 1-hour cache costs 2x (the Optimizer and Validator prompts in a conversation, calls.promptCacheTtl)
   cache_write_1h_multiplier: 2.0
 
   #placeholder: some models add a premium beyond 200K input ned to verify per-model before enabling
