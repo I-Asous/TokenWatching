@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs the offline test suite before every commit, so a commit can't land with tests already failing (5c673ab went in
+# with 11). Takes ~10 s and makes no API calls (live tests are deselected by pytest.ini).
+# Enable once per clone:  git config core.hooksPath .githooks
+# Skip in an emergency:   git commit --no-verify
+cd "$(git rev-parse --show-toplevel)" || exit 1
+if [ -x .venv/bin/python ]; then PYTHON=.venv/bin/python; else PYTHON=python3; fi
+LOG="${TMPDIR:-/tmp}/tokenwatching-pre-commit.log"
+if ! "$PYTHON" -m pytest -q -x -p no:warnings >"$LOG" 2>&1; then
+    tail -25 "$LOG"
+    printf '\npre-commit: tests failed, commit stopped (full log: %s)\n' "$LOG"
+    exit 1
+fi

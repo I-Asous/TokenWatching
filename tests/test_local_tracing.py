@@ -186,7 +186,7 @@ def test_optimizer_turn_and_tool_are_traced(localTraces, monkeypatch):
 
 #An eval case is one trace, and its record gets the trace's id
 def test_eval_case_records_its_trace_id(localTraces, monkeypatch):
-    monkeypatch.setattr(eval_baseline, "runPipeline", lambda prompt, target, hook=None: outer(1))
+    monkeypatch.setattr(eval_baseline, "runPipeline", lambda prompt, target, hook=None, llm=True: outer(1))
     record = {}
     eval_baseline.runTracedCase("Write a poem.", "chatgpt", None, record, optInFlow=False)
     spans = byName(localTraces)
@@ -197,7 +197,7 @@ def test_eval_case_records_its_trace_id(localTraces, monkeypatch):
 def test_eval_case_without_tracing(monkeypatch):
     monkeypatch.delenv("LOCAL_TRACING", raising=False)
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
-    monkeypatch.setattr(eval_baseline, "runPipeline", lambda prompt, target, hook=None: "done")
+    monkeypatch.setattr(eval_baseline, "runPipeline", lambda prompt, target, hook=None, llm=True: "done")
     record = {}
     assert eval_baseline.runTracedCase("Write a poem.", "chatgpt", None, record, optInFlow=False) == "done"
     assert record == {}

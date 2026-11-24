@@ -232,3 +232,64 @@ def test_buildUserMessage_names_added_words():
     assert message.endswith('Words the rewrite wrote that the original doesn\'t have: "formal". Check whether any of '
                             "them adds a requirement; a shorter way to say the same thing doesn't.")
     assert validator.buildUserMessage("Write an email.", "Write it.").endswith("</rewrite>")
+
+#The output section names exactly the fields the verdict schema has, so the prompt can't ask for a field structured
+#output won't let the model write (the 11/23 rework asked for "passes" and a per-item "reason")
+def test_system_prompt_output_rules_match_the_verdict_schema():
+    import re
+    rules = validator.VALIDATOR_SYSTEM_PROMPT.split("OUTPUT RULES", 1)[1].split("\n13.", 1)[0]
+    named = set(re.findall(r"^\s*- (\w+):", rules, re.MULTILINE))
+    expected = set(validator.Verdict.model_fields) | set(validator.LostItem.model_fields)
+    assert named == expected
+    assert "passes:" not in validator.VALIDATOR_SYSTEM_PROMPT
+
+
+#The edits come after the prompts in their own tags, and the local checks' doubts as leads, not losses
+def test_buildUserMessage_with_changes_and_warnings():
+    message = validator.buildUserMessage("Please write a short email.", "Write an email.",
+                                         changes=['removed "Please"', '"a short email" -> "an email"'],
+                                         warnings=['constraint dropped: "short"'], added=["formal"])
+    assert '<changes>\n- removed "Please"\n- "a short email" -> "an email"\n</changes>' in message
+    assert message.index("</rewrite>") < message.index("<changes>") < message.index("Notes from the local checker")
+    assert message.endswith('- Suspected: constraint dropped: "short"')
+    assert 'doesn\'t have: "formal"' in message
+    plain = validator.buildUserMessage("Please write an email.", "Write an email.")
+    assert "<changes>" not in plain and "Notes from" not in plain
+
+#The system prompt tells the Validator what each part of the message is, so it reads the new ones as leads
+def test_system_prompt_describes_the_message():
+    for part in ("<changes>", "<conversation>", "<lessons>", "Notes from the local checker"):
+        assert part in validator.VALIDATOR_SYSTEM_PROMPT
+
+#A minor item naming a noun or verb the rewrite dropped fails it: the Validator saw the loss but graded it minor
+#(m0-baseline: hf-639101, "integration" cut from "integration and deployment")
+BANK_ORIGINAL = ("Describe how a bank can use AI for fraud detection, and highlight the key factors that contribute to "
+                 "the successful integration and deployment of AI-powered security measures.")
+BANK_REWRITE = "Describe how a bank can use AI for fraud detection, and highlight key factors for deploying AI security."
+
+def test_parseVerdict_escalates_a_minor_item_naming_a_dropped_word():
+    score, passed, reason, _ = validator.parseVerdict(
+        verdict("Mostly the same.", [('"integration" dropped, only "deploying" left', "minor")]),
+        BANK_ORIGINAL, BANK_REWRITE)
+    assert (score, passed) == (validator.SCORE_MEANINGFUL_LOSS, False)
+    assert 'Lost: "integration" dropped' in reason
+
+#Dropped intensifiers and politeness stay minor: an adverb or a hedge isn't a requirement
+def test_parseVerdict_keeps_intensifiers_and_politeness_minor():
+    original = "Hi! Could you please write a really friendly email to my landlord about the broken heater? Thanks!"
+    rewrite = "Write a friendly email to my landlord about the broken heater."
+    score, passed, _, _ = validator.parseVerdict(
+        verdict("Same request.", [("'really' friendly", "minor"), ("Removed the politeness 'please' and 'Thanks'", "minor")]),
+        original, rewrite)
+    assert (score, passed) == (validator.SCORE_MINOR_LOSSES, True)
+
+def test_parseVerdict_escalation_off(monkeypatch):
+    monkeypatch.setattr(validator, "ESCALATE_DROPPED_CONTENT", False)
+    _, passed, _, _ = validator.parseVerdict(verdict("Same.", [('"integration" dropped', "minor")]),
+                                             BANK_ORIGINAL, BANK_REWRITE)
+    assert passed is True
+
+#The call passes both prompts, so a verdict from the API is escalated too
+def test_validatePrompt_escalates_dropped_words(fakeClient):
+    fakeClient(verdict("Same.", [('"integration" dropped', "minor")]))
+    assert validator.validatePrompt(BANK_ORIGINAL, BANK_REWRITE).passed is False

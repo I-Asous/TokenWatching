@@ -12,7 +12,8 @@ from typing import Literal
 from pydantic import BaseModel
 from spacy.lang.en.stop_words import STOP_WORDS
 from agents.audit.auditor import maskProtected
-from agents.analysis.locks import shorten, stripSuffix
+from agents.analysis.locks import pastedSpans, shorten, stripSuffix
+from agents.llm.tokens import localTokenCount
 from agents.text.patterns import CODE_BLOCK_RE
 from agents.text.sentences import WORD_RE, QUESTION_STARTS, sentenceRanges, repairSentence
 
@@ -84,13 +85,18 @@ EDIT_SUBMISSION_SCHEMA = {
     "additionalProperties": False,
 }
 
-#One piece of the prompt. number is None for the whitespace between sentences, which is never edited
+#One piece of the prompt. number is None for the whitespace between sentences, which is never edited. A code block
+#or a span of pasted material (locks.pastedSpans) is one piece, which no edit may change
 @dataclass(frozen=True)
 class Sentence:
     start: int
     end: int
     number: int | None
     code: bool = False
+    pasted: bool = False
+
+#How a pasted piece is marked where the Optimizer reads the prompt (numberSentences)
+PASTED_MARK = "(pasted text, locked)"
 
 #A submission applied to its prompt
 @dataclass
@@ -107,7 +113,8 @@ class AppliedEdits:
 """
 * @brief Splits a prompt into the numbered sentences the Optimizer's edits refer to.
 * @post
-* 1. Each code block is one sentence, marked code, so its lines and dots never split it.
+* 1. Each code block is one sentence, marked code, so its lines and dots never split it. So is each span of pasted
+*    material (locks.pastedSpans), marked pasted; one that runs over a code block takes the block in.
 * 2. Prose is split where local_rewrite splits it (sentences.sentenceRanges), on a masked copy (auditor.maskProtected)
 *    so a "." inside quoted text or an optional sentence doesn't end a sentence early, and a piece after an
 *    abbreviation ("St.", "e.g.") or starting in lowercase on the same line is joined to the one before (proseRanges).
@@ -116,22 +123,42 @@ class AppliedEdits:
 """
 def splitSentences(prompt: str) -> list[Sentence]:
     masked = maskProtected(prompt)
-    pieces: list[tuple[int, int, bool]] = []
+    pieces: list[tuple[int, int, bool, bool]] = []
     position = 0
-    for block in CODE_BLOCK_RE.finditer(prompt):
-        pieces += [(start, end, False) for start, end in proseRanges(masked, position, block.start())]
-        pieces.append((block.start(), block.end(), True))
-        position = block.end()
-    pieces += [(start, end, False) for start, end in proseRanges(masked, position, len(masked))]
+    for start, end, pasted in lockedRanges(prompt):
+        pieces += [(first, last, False, False) for first, last in proseRanges(masked, position, start)]
+        pieces.append((start, end, not pasted, pasted))
+        position = end
+    pieces += [(start, end, False, False) for start, end in proseRanges(masked, position, len(masked))]
 
     sentences, number = [], 0
-    for start, end, code in pieces:
+    for start, end, code, pasted in pieces:
         if prompt[start:end].strip():
             number += 1
-            sentences.append(Sentence(start, end, number, code))
+            sentences.append(Sentence(start, end, number, code, pasted))
         else:
             sentences.append(Sentence(start, end, None))
     return sentences
+
+#The code blocks and pasted spans of a prompt as sorted (start, end, pasted) ranges. A pasted span that overlaps a
+#code block takes it in, so no two ranges overlap
+def lockedRanges(prompt: str) -> list[tuple[int, int, bool]]:
+    ranges = [[start, end, True] for start, end in pastedSpans(prompt)]
+    for block in CODE_BLOCK_RE.finditer(prompt):
+        overlapping = [item for item in ranges if item[0] < block.end() and block.start() < item[1]]
+        if overlapping:
+            for item in overlapping:
+                item[0], item[1] = min(item[0], block.start()), max(item[1], block.end())
+        else:
+            ranges.append([block.start(), block.end(), False])
+    merged: list[list] = []
+    for start, end, pasted in sorted(ranges):
+        if merged and start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+            merged[-1][2] = merged[-1][2] or pasted
+        else:
+            merged.append([start, end, pasted])
+    return [(start, end, pasted) for start, end, pasted in merged]
 
 #Sentence ranges in masked[start:end], as offsets into masked, with a piece that continues the sentence before it
 #(after an abbreviation, or starting in lowercase, on the same line) joined to that one
@@ -149,10 +176,25 @@ def proseRanges(masked: str, start: int, end: int) -> list[tuple[int, int]]:
         ranges.append((pieceStart, pieceEnd))
     return ranges
 
-#The prompt as the Optimizer reads it: one "[n] sentence" line per numbered sentence
-def numberSentences(prompt: str) -> str:
-    return "\n".join(f"[{sentence.number}] {prompt[sentence.start:sentence.end].strip()}"
-                     for sentence in splitSentences(prompt) if sentence.number)
+"""
+* @brief The prompt as numbered sentences: one "[n] sentence" line per numbered sentence.
+* @post
+* 1. Pasted material is marked "[n] (pasted text, locked) ..." (PASTED_MARK), so it's never edited.
+* 2. With counts (the Optimizer's message and worked examples), each sentence an edit may change also shows its tokens
+*    on the local count the minimum saving is measured with (tokens.localTokenCount): "[3 · 24 tok] ...". The model
+*    can't count tokens, so this is how it sees which sentences are worth cutting and whether the minimum is in
+*    reach. Code blocks and pasted material can't be edited, so they show none.
+"""
+def numberSentences(prompt: str, counts: bool = False) -> str:
+    lines = []
+    for sentence in splitSentences(prompt):
+        if not sentence.number:
+            continue
+        text = prompt[sentence.start:sentence.end].strip()
+        label = f"{sentence.number} · {localTokenCount(text)} tok" if counts and not (sentence.code or sentence.pasted) \
+            else str(sentence.number)
+        lines.append(f"[{label}] {PASTED_MARK + ' ' if sentence.pasted else ''}{text}")
+    return "\n".join(lines)
 
 #Where find starts in text: an exact match first, then ignoring capitals and curly quotes. -1 if it isn't there
 def locate(text: str, find: str) -> int:
@@ -168,8 +210,8 @@ def locate(text: str, find: str) -> int:
 * @post
 * 1. A delete with an empty find removes the whole sentence; any other edit removes or replaces the first
 *    place find appears in that sentence (locate), after the sentence's earlier edits.
-* 2. An edit on a sentence that doesn't exist or is a code block, a replace without find, or a find the sentence
-*    doesn't contain is a problem; with any problem nothing is applied and problems lists them all.
+* 2. An edit on a sentence that doesn't exist, is a code block or is pasted material, a replace without find, or a
+*    find the sentence doesn't contain is a problem; with any problem nothing is applied and problems lists them all.
 * 3. Each edited sentence is repaired (sentences.repairSentence); one left as a fragment is a problem too.
 * 4. When a sentence that started a line is removed, the line break after it goes with it and so do the spaces
 *    before the next sentence, so no empty line or indent is left. If any sentence was removed, extra blank lines
@@ -211,6 +253,9 @@ class EditState:
             return f"There's no sentence {number}: they're numbered 1 to {len(self.numbered)}."
         if self.numbered[number].code:
             return f"Sentence {number} is a code block, which is copied as is. Don't edit it."
+        if self.numbered[number].pasted:
+            return (f"Sentence {number} is pasted text the request works on, which is copied as is. Don't edit or "
+                    "delete it.")
         if number in self.removed:
             return None
         if not find:

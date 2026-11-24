@@ -90,7 +90,7 @@ def runCase(case: dict, target: str, recorder: CallRecorder) -> dict:
     if record["gate"] not in GATE_SKIPS:
         return record
 
-    hooks = RecordingHooks()
+    hooks = RecordingHooks(recorder)
     recorder.calls = []
     record["forced"] = True
     start = time.perf_counter()

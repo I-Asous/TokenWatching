@@ -38,3 +38,8 @@ evals/dspy_cache/
 
 # Trained models (scripts/train_nli_lora.py), several hundred MB each
 models/
+
+# Samples of wop/just-user-prompts (scripts/eval_hf_sample.py), their runs and reports: third-party prompts, and the
+# dataset card names no license
+evals/hf/
+evals/results/hf-*

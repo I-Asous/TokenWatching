@@ -94,7 +94,7 @@ def test_countTokens_counts_nonempty_text():
 #With no issues, the message is just the delimited prompt
 def test_buildUserMessage_without_issues():
     message = optimizer.buildUserMessage("Write a poem.", [])
-    assert message == f"{HEADER}\n[1] Write a poem."
+    assert message == f"{HEADER}\n{numberSentences('Write a poem.', counts=True)}"
     assert "Known issues" not in message
 
 #Issues from Agent 1 are listed as bullets before the prompt
@@ -102,7 +102,7 @@ def test_buildUserMessage_with_issues():
     message = optimizer.buildUserMessage("Write a poem.", ["Filler words", "Blank lines"])
     assert message.startswith("Known issues found in prompt:\n")
     assert "- Filler words\n- Blank lines" in message
-    assert message.endswith(f"{HEADER}\n[1] Write a poem.")
+    assert message.endswith(f"{HEADER}\n{numberSentences('Write a poem.', counts=True)}")
 
 #Rejected rewrites are shown with their reasons, between the issues and the prompt
 #Attached files are named (never shown), so "this" isn't read as missing material; none, no section
@@ -119,7 +119,7 @@ def test_buildUserMessage_with_rejected_attempts():
     assert "<rejected_rewrite number=\"1\">\nWrite a story.\n</rejected_rewrite>" in message
     assert "Rejected because: Dropped the dragon." in message
     assert message.index("- Filler words") < message.index("<rejected_rewrite")
-    assert message.endswith(f"{HEADER}\n[1] Please write a dragon story.")
+    assert message.endswith(f"{HEADER}\n[1 · 6 tok] Please write a dragon story.")
 
 #With no rejected attempts, no rejection section is added
 def test_buildUserMessage_without_rejected_attempts():
@@ -155,7 +155,7 @@ def test_callOptimizerLLM_sends_system_prompt(fakeClient):
     assert messages.lastRequest["model"] == optimizer.OPTIMIZER_MODEL
     userContent = messages.lastRequest["messages"][0]["content"]
     assert "- Filler words" in userContent
-    assert "[1] Please write a poem." in userContent
+    assert "[1 · 5 tok] Please write a poem." in userContent
 
 #Haiku 5.5 returns a 400 for disabled thinking above effort "high"
 def test_disabled_thinking_uses_an_accepted_effort():
@@ -282,6 +282,20 @@ def test_examples_are_consistent(prompt, submission, result):
         assert optimizer.countTokens(result) < optimizer.countTokens(prompt)
         assert optimizer.findRewriteProblems(prompt, result) == []
 
+#Each conversation example's edits produce its result, pass the local checks, and add no word that neither the prompt
+#nor what the person said has, so it teaches working their detail in without inventing one (the 11/23 version of this
+#example had no conversation and taught adding "React portfolio" from nowhere)
+@pytest.mark.parametrize("conversation, prompt, submission, reply, result", optimizer.OPTIMIZER_CONVERSATION_EXAMPLES)
+def test_conversation_examples_are_consistent(conversation, prompt, submission, reply, result):
+    applied = applyEdits(prompt, submission.edits)
+    assert applied.problems == [] and applied.text == result
+    assert optimizer.findRewriteProblems(prompt, result) == []
+    said = " ".join(optimizer.userMessages(conversation))
+    assert optimizer.addedWords(f"{prompt} {said}", submission.edits, result) == []
+    assert optimizer.addedWords(prompt, submission.edits, result) != []
+    assert reply and f'"reply": "{reply}"' in optimizer.OPTIMIZER_SYSTEM_PROMPT
+    assert optimizer.renderConversation(conversation) in optimizer.OPTIMIZER_SYSTEM_PROMPT
+
 #The examples teach both outcomes, so the model doesn't learn to always rewrite
 def test_examples_include_unchanged_cases():
     assert sum(not submission.edits for _, submission, _ in optimizer.OPTIMIZER_EXAMPLES) >= 2
@@ -297,7 +311,7 @@ def test_code_example_keeps_code_block():
 #Every example is rendered into the system prompt, its input numbered exactly as a real prompt is
 def test_system_prompt_contains_examples():
     for prompt, submission, result in optimizer.OPTIMIZER_EXAMPLES:
-        assert numberSentences(prompt) in optimizer.OPTIMIZER_SYSTEM_PROMPT
+        assert numberSentences(prompt, counts=True) in optimizer.OPTIMIZER_SYSTEM_PROMPT
         assert optimizer.renderSubmission(submission) in optimizer.OPTIMIZER_SYSTEM_PROMPT
         assert f"<result>\n{result}\n</result>" in optimizer.OPTIMIZER_SYSTEM_PROMPT
 
@@ -422,12 +436,12 @@ def test_buildUserMessage_with_offers():
     assert "You: Quick one:\n  (asked: About what?)\nPerson: rain" in message
     assert "at most 2" in message and "- How long?" in message
     assert "<local_rewrite>\nWrite a poem.\n</local_rewrite>" in message and "saves 3 tokens" in message
-    assert message.endswith(f"{HEADER}\n[1] Please write a poem.")
+    assert message.endswith(f"{HEADER}\n[1 · 5 tok] Please write a poem.")
 
 #Without offers, none of those sections are added
 def test_buildUserMessage_without_offers():
     message = optimizer.buildUserMessage("Write a poem.", [], questions=["How long?"])
-    assert message == f"{HEADER}\n[1] Write a poem."
+    assert message == f"{HEADER}\n{numberSentences('Write a poem.', counts=True)}"
 
 #Every tool is strict, and submit_rewrite takes only edits, each one closed and with every field required
 def test_tools_are_strict():
@@ -800,7 +814,7 @@ def test_optimizePrompt_sends_findings(monkeypatch):
     prompt = "Hi there! Could you please write a short poem about the sea? Thanks so much!"
     captured = {}
     def fakeCall(*args, **kwargs):
-        captured["findings"] = args[-1] if len(args) > 10 else kwargs.get("findings")
+        captured["findings"] = args[10] if len(args) > 10 else kwargs.get("findings")
         return None
     monkeypatch.setattr(optimizer, "callOptimizerLLM", fakeCall)
     audit = auditPrompt(prompt)

@@ -41,6 +41,7 @@ class FakeAgents:
         self.validatorOnCalls = []
         self.validatorLessons = []
         self.validatorOriginals = []
+        self.validatorContexts = []
         self.validatorConversations = []
         self.prompts = []
         self.offers = []
@@ -110,7 +111,9 @@ class FakeAgents:
             changes=["removed filler"] if rewrite != prompt else [],
         )
 
-    def validatePrompt(self, originalPrompt, optimizedPrompt, typeRules="", onCall=None, lessons=(), conversation=()):
+    def validatePrompt(self, originalPrompt, optimizedPrompt, typeRules="", onCall=None, lessons=(), conversation=(),
+                       **context):
+        self.validatorContexts.append(context)
         self.validatorOriginals.append(originalPrompt)
         self.validatorConversations.append(list(conversation))
         self.validatorLessons.append(lessons)
@@ -235,7 +238,7 @@ def test_runPipeline_all_attempts_fail_returns_original(fakeAgents):
 #A failed Validator call returns the original prompt and isn't fed back to the Optimizer as a rejection
 def test_runPipeline_validator_api_error_returns_original(fakeAgents, monkeypatch):
     fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)] * 2)
-    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None, lessons=(), conversation=()):
+    def fail(originalPrompt, optimizedPrompt, typeRules="", onCall=None, lessons=(), conversation=(), **kwargs):
         raise APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
     monkeypatch.setattr(orchestrator, "validatePrompt", fail)
     result = orchestrator.runPipeline(PROMPT)
@@ -407,6 +410,11 @@ def test_buildMustPreserve():
     assert "rule: Never change its name." in items
     assert "number: 2" in items
     assert not any("example.com" in item or "def add" in item for item in items)
+
+#A framing line is listed to copy word for word, so the Optimizer keeps it before its first attempt
+def test_buildMustPreserve_lists_framing_lines():
+    items = orchestrator.buildMustPreserve("Here's my attempt at rewriting the prompt:\n\nDesign a flood-alert tool.")
+    assert "framing text (copy it word for word, don't edit it): \"Here's my attempt at rewriting the prompt:\"" in items
 
 #Tone, length, format and audience come last, a repeated one as a single line the Optimizer can say once
 def test_buildMustPreserve_lists_style():
@@ -1006,6 +1014,21 @@ def test_submission_validator_reviews_drafts_with_warnings(fakeAgents, monkeypat
     assert validate(rewrite).passed is True
     assert fake.validatorCalls == [REWRITE]
 
+#The Validator is told the draft's edits and the local checks' doubts that sent it to review, minus the added-words
+#warning (added names those words already); a draft with none of them is sent as before
+def test_submission_validator_sends_edits_and_doubts(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"], verdicts=[(True, "Fine."), (True, "Fine.")])
+    monkeypatch.setattr(orchestrator, "isFillerOnlyEdit", realIsFillerOnlyEdit)
+    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", "", RecordingHooks(), [])
+    rewrite = orchestrator.Rewrite(REWRITE, changes=['"Could you" -> "Please"'], added=["formal"],
+                                   warnings=['constraint dropped: "keep it short"',
+                                             f"{orchestrator.ADDED_WARNING} formal"])
+    validate(rewrite)
+    assert fake.validatorContexts[-1] == {"added": ["formal"], "changes": ['"Could you" -> "Please"'],
+                                          "warnings": ['constraint dropped: "keep it short"']}
+    validate(orchestrator.Rewrite(REWRITE + " Now.", warnings=['task dropped or changed: "x"']))
+    assert fake.validatorContexts[-1] == {"warnings": ['task dropped or changed: "x"']}
+
 #A draft whose edits only deleted words it still says passes in the loop without a Validator call,
 #unless that skip is turned off
 @pytest.mark.parametrize("skip, validatorCalls", [(True, []), (False, ["Write a story."])])
@@ -1291,3 +1314,12 @@ def test_submission_validator_passes_added_words(fakeAgents, monkeypatch):
     validate(orchestrator.Rewrite("Write a formal short story about a dragon.", added=["formal"],
                                   warnings=["words added that the original doesn't have: formal"]))
     assert seen == [["formal"]]
+
+
+#The Optimizer gets the lessons picked for the prompt (rewrite/lessons.py) with its other offers
+def test_runPipeline_sends_optimizer_lessons(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"], rewrites=[(REWRITE, 12)], verdicts=[(True, "Nothing lost.")])
+    picked = [("lesson", True)]
+    monkeypatch.setattr(orchestrator, "selectOptimizerLessons", lambda prompt, promptTypes: picked)
+    orchestrator.runPipeline(PROMPT)
+    assert fake.offers[-1]["lessons"] is picked

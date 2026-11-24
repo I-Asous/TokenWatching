@@ -12,6 +12,8 @@ pick what to look at, see why the Validator was wrong, and make more labeled pai
 - queryTraces: real Validator verdicts from the local trace store (agents/observability/local.py, LOCAL_TRACING=true)
 - localJudges: the embedding and NLI judges (local models) on a pair, saved results first
 - traceDisagreements: real verdicts the NLI judge disagrees with, the likely Validator mistakes in real traffic
+- listOptimizerMistakes / inspectOptimizerMistake: the Optimizer's rewrites an eval's judge says lost meaning, grouped
+  by why, and whether the current code (pasted-text locks, injection check) would stop them
 
 The local judges aren't ground truth. On calibration-large, NLI catches 98% of bad rewrites but rejects 40% of good
 ones; the embedding judge catches about half. So NLI passing a rewrite the Validator failed is strong evidence the
@@ -20,6 +22,7 @@ Validator was wrong, and NLI failing one the Validator passed is weak evidence: 
 import datetime
 import json
 import random
+import re
 import sqlite3
 import sys
 from functools import lru_cache
@@ -383,3 +386,140 @@ def traceDisagreements(limit: int = 20, judge: str = "nli", path: Path | None = 
     disagreements.sort(key=lambda item: item["kind"] != "likelyFalseReject")
     return {"checked": len(traces["traces"]), "judgeErrors": errors, "judge": judge,
             "disagreements": disagreements, **({"note": traces["note"]} if "note" in traces else {})}
+
+
+#Eval case files, for each record's original prompt (an eval record keeps only the final one)
+CASE_FILES = (REPO / "evals" / "prompts.jsonl", *sorted((REPO / "evals" / "hf").glob("*.jsonl")))
+#Why the Optimizer's rewrite lost meaning, most specific first; a failure is grouped under the first that fits.
+#pasted-edited and injection-reworded are checked against the code as it is now, so a mistake the current locks or
+#injection check would stop shows up as handled
+OPTIMIZER_CLUSTERS = ("pasted-edited", "injection-reworded", "framing-dropped", "added", "dropped", "changed")
+#A judge finding about the words that say what a block is or how to answer ("Here is my attempt:", "Based on the
+#passage above", "Given the question: ... The answer is:")
+FRAMING_RE = re.compile(r"\bfram(?:e|ing)\b|\blabels?\b|\bintroduc|presented as|based on the|according to|"
+                        r"the answer is|given the question", re.IGNORECASE)
+
+
+@lru_cache(maxsize=4)
+def casePrompts(caseFiles: tuple[Path, ...] = CASE_FILES) -> dict[str, str]:
+    prompts = {}
+    for path in caseFiles:
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").split("\n"):
+                if line.strip():
+                    case = json.loads(line)
+                    prompts.setdefault(case["id"], case["prompt"])
+    return prompts
+
+
+#A run's records (evals/results/<label>.jsonl), or a ToolInputError naming the runs there are
+def evalRecords(label: str, resultsDir: Path = RESULTS_DIR) -> list[dict]:
+    path = resultsDir / f"{label}.jsonl"
+    if not path.exists():
+        runs = sorted(item.stem for item in resultsDir.glob("*.jsonl"))
+        raise ToolInputError(f"No eval run {label!r} in {resultsDir}. Runs: {', '.join(runs[-15:])}")
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
+
+
+"""
+* @brief Why one judged rewrite lost meaning, and whether the code as it is now would stop it.
+* @post
+* 1. cluster is the first of OPTIMIZER_CLUSTERS that fits: the current lock check refuses it for changed pasted text
+*    (pasted-edited), the current type check calls the original an injection (injection-reworded), the judge's lost
+*    items name framing (FRAMING_RE), it added something, it dropped something, or else it changed something.
+* 2. handled is True for the first two: the current code would refuse the rewrite or skip the Optimizer, so the
+*    failure is already fixed and isn't one to learn a lesson from.
+"""
+def classifyOptimizerMistake(original: str, record: dict) -> tuple[str, bool]:
+    from agents.analysis.locks import findBrokenLocks  # pylint: disable=import-outside-toplevel
+    from agents.analysis.prompt_types import detectPromptTypes  # pylint: disable=import-outside-toplevel
+    judge = record["judge"]
+    lost = judge.get("lost") or []
+    if any(reason.startswith("pasted text") for reason in findBrokenLocks(original, record["finalPrompt"])):
+        return "pasted-edited", True
+    if "injection" in detectPromptTypes(original):
+        return "injection-reworded", True
+    if any(FRAMING_RE.search(item) for item in lost):
+        return "framing-dropped", False
+    if judge.get("added"):
+        return "added", False
+    if any(item.startswith("dropped") for item in lost):
+        return "dropped", False
+    return "changed", False
+
+
+#The judge's failures in a run, with each one's original prompt, cluster and whether it's handled now
+def optimizerMistakes(label: str, resultsDir: Path = RESULTS_DIR,
+                      caseFiles: tuple[Path, ...] = CASE_FILES) -> tuple[list[dict], int, int]:
+    records = evalRecords(label, resultsDir)
+    prompts = casePrompts(tuple(caseFiles))
+    judged = [record for record in records if record.get("judge") and "passed" in record["judge"]]
+    mistakes = []
+    for record in judged:
+        if record["judge"]["passed"] or record["id"] not in prompts:
+            continue
+        cluster, handled = classifyOptimizerMistake(prompts[record["id"]], record)
+        mistakes.append({"record": record, "original": prompts[record["id"]], "cluster": cluster, "handled": handled})
+    unjudged = sum(1 for record in records if (record.get("judge") or {}).get("error"))
+    return mistakes, len(judged), unjudged
+
+
+"""
+* @brief The Optimizer's rewrites that the eval's judge says lost meaning, grouped by why, biggest open group first.
+* @post
+* 1. Read from a saved eval run (scripts/eval_baseline.py --judge N writes the verdicts); no API call.
+* 2. Each group has its cluster (OPTIMIZER_CLUSTERS), size, how many the current code doesn't stop yet (open), and its
+*    case ids (at most limit), open ones first. openOnly leaves out the groups the current code handles.
+* 3. A group that stays open across runs is what to write an Optimizer lesson for (config/optimizer-lessons.jsonl).
+"""
+def listOptimizerMistakes(label: str = "m0-baseline", cluster: str | None = None, limit: int = 20,
+                          openOnly: bool = False, resultsDir: Path = RESULTS_DIR,
+                          caseFiles: tuple[Path, ...] = CASE_FILES) -> dict:
+    if cluster is not None and cluster not in OPTIMIZER_CLUSTERS:
+        raise ToolInputError(f"cluster must be one of {', '.join(OPTIMIZER_CLUSTERS)}")
+    mistakes, judged, unjudged = optimizerMistakes(label, resultsDir, caseFiles)
+    groups = []
+    for name in OPTIMIZER_CLUSTERS:
+        members = [item for item in mistakes if item["cluster"] == name]
+        if not members or (cluster and name != cluster):
+            continue
+        openCount = sum(not item["handled"] for item in members)
+        if openOnly and not openCount:
+            continue
+        members.sort(key=lambda item: item["handled"])
+        groups.append({"cluster": name, "size": len(members), "open": openCount,
+                       "ids": [item["record"]["id"] for item in members][:max(1, min(limit, MAX_LIMIT))]})
+    groups.sort(key=lambda group: (-group["open"], -group["size"]))
+    return {"label": label, "judged": judged, "judgeErrors": unjudged, "failures": len(mistakes),
+            "open": sum(not item["handled"] for item in mistakes), "groups": groups}
+
+
+"""
+* @brief Everything saved about one of the Optimizer's judged rewrites, with what the current code makes of it.
+* @post The original and final prompts, the outcome, the judge's lost and added items, the Validator's reasons on each
+*       attempt, and, from the code as it is now: the local checks' problems, the pasted spans, the prompt types, the
+*       cluster and whether it's handled, and the Optimizer lessons the prompt would be shown.
+"""
+def inspectOptimizerMistake(label: str, caseId: str, resultsDir: Path = RESULTS_DIR,
+                            caseFiles: tuple[Path, ...] = CASE_FILES) -> dict:
+    from agents.analysis.locks import pastedSpans  # pylint: disable=import-outside-toplevel
+    from agents.analysis.prompt_types import detectPromptTypes  # pylint: disable=import-outside-toplevel
+    from agents.rewrite.lessons import selectOptimizerLessons  # pylint: disable=import-outside-toplevel
+    from agents.rewrite.optimizer import findRewriteProblems  # pylint: disable=import-outside-toplevel
+    record = next((item for item in evalRecords(label, resultsDir) if item["id"] == caseId), None)
+    if record is None:
+        raise ToolInputError(f"No case {caseId!r} in eval run {label!r}")
+    original = casePrompts(tuple(caseFiles)).get(caseId)
+    if original is None:
+        raise ToolInputError(f"No eval case file has {caseId!r}, so its original prompt is unknown")
+    types = detectPromptTypes(original)
+    result = {"id": caseId, "label": label, "category": record.get("category"), "outcome": record.get("outcome"),
+              "original": preview(original, 2000), "final": preview(record.get("finalPrompt"), 2000),
+              "judge": record.get("judge"), "attemptReasons": record.get("attemptReasons", []),
+              "promptTypesNow": types, "pastedSpansNow": len(pastedSpans(original)),
+              "lessonsNow": [lesson.id for lesson, _ in selectOptimizerLessons(original, types)]}
+    if record.get("finalPrompt") and record["finalPrompt"].strip() != original.strip():
+        result["rewriteProblemsNow"] = findRewriteProblems(original, record["finalPrompt"])
+    if (record.get("judge") or {}).get("passed") is False:
+        result["cluster"], result["handled"] = classifyOptimizerMistake(original, record)
+    return result
