@@ -224,3 +224,11 @@ def test_callValidatorLLM_cache_ttl_and_max_tokens(fakeClient):
     validator.callValidatorLLM("Please write a poem.", "Write a poem.")
     assert messages.lastRequest["system"][0]["cache_control"]["ttl"] == validator.promptCacheTtl(False) == "5m"
     assert messages.lastRequest["max_tokens"] == validator.VALIDATOR_MAX_TOKENS
+
+
+#Added words are named after the prompts as words to check; without any the message is as before
+def test_buildUserMessage_names_added_words():
+    message = validator.buildUserMessage("Write an email.", "Write a formal email.", added=["formal"])
+    assert message.endswith('Words the rewrite wrote that the original doesn\'t have: "formal". Check whether any of '
+                            "them adds a requirement; a shorter way to say the same thing doesn't.")
+    assert validator.buildUserMessage("Write an email.", "Write it.").endswith("</rewrite>")

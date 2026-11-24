@@ -107,10 +107,13 @@ The rewrite passes if no item in lost is meaningful, and fails otherwise."""
 * 3. The original and optimized prompts are both included, each in its own tags.
 * 3b. With a conversation (what the person said about the prompt in the chat, oldest first), it's included in its own
 *    tags before them, so details the person gave there count as part of the request.
+* 3c. With added (words the rewrite's replacements wrote that neither the original nor the conversation has,
+*    optimizer.addedWords), they're named after the prompts as words to check, not as losses already found: most are
+*    a shorter way to say the same thing ("Suggest"), but an added format, tone or detail is a meaningful addition.
 * 4. A single combined string is returned, ready to send to the model.
 """
 def buildUserMessage(originalPrompt: str, optimizedPrompt: str, typeRules: str = "", lessons=(),
-                     conversation: list[tuple[str, str]] = ()) -> str:
+                     conversation: list[tuple[str, str]] = (), added=()) -> str:
     typeSection = ""
     if typeRules:
         typeRulesList = "\n".join(f"- {rule}" for rule in typeRules.splitlines() if rule.strip())
@@ -124,12 +127,18 @@ def buildUserMessage(originalPrompt: str, optimizedPrompt: str, typeRules: str =
              for role, content in conversation if content.strip()]
     if lines:
         conversationSection = "<conversation>\n" + "\n".join(lines) + "\n</conversation>\n\n"
+    addedSection = ""
+    if added:
+        addedSection = ("\n\nWords the rewrite wrote that the original doesn't have: "
+                        + ", ".join(f'"{word}"' for word in added)
+                        + ". Check whether any of them adds a requirement; a shorter way to say the same thing doesn't.")
     return (
         f"{typeSection}"
         f"{renderLessons(lessons)}"
         f"{conversationSection}"
         f"<original>\n{originalPrompt}\n</original>\n\n"
         f"<rewrite>\n{optimizedPrompt}\n</rewrite>"
+        f"{addedSection}"
         )
     
 """
@@ -189,7 +198,7 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
                      onCall: OnCall | None = None, lessons=(),
                      systemPrompt: str = VALIDATOR_SYSTEM_PROMPT,
                      conversation: list[tuple[str, str]] = (),
-                     maxTokens: int = VALIDATOR_MAX_TOKENS) -> tuple[int, bool, str, str]:
+                     maxTokens: int = VALIDATOR_MAX_TOKENS, added=()) -> tuple[int, bool, str, str]:
     response = createMessage(
         client, "validator", onCall,
         model=VALIDATOR_MODEL,
@@ -203,7 +212,7 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
         }],
         messages=[{
             "role": "user",
-            "content": buildUserMessage(originalPrompt, optimizedPrompt, typeRules, lessons, conversation)
+            "content": buildUserMessage(originalPrompt, optimizedPrompt, typeRules, lessons, conversation, added)
         }]
     )
     reply = "".join(block.text for block in response.content if block.type == "text")
@@ -230,12 +239,13 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
 * 7. conversation ((role, content) pairs from the chat about the prompt) is shown to the Validator, so a detail the
 *    person gave there may appear in the rewrite without failing it.
 * 8. maxTokens is passed on to callValidatorLLM, for a retry after a reply was cut off.
+* 9. added (words the rewrite added, see buildUserMessage 3c) is passed on to the message.
 """
 @traceable(name="Validator", process_inputs=withoutInputs("onCall", "lessons"))
 def validatePrompt(originalPrompt: str, optimizedPrompt: str, typeRules: str = "",
                    onCall: OnCall | None = None, lessons=(),
                    conversation: list[tuple[str, str]] = (),
-                   maxTokens: int = VALIDATOR_MAX_TOKENS) -> ValidationResult:
+                   maxTokens: int = VALIDATOR_MAX_TOKENS, added=()) -> ValidationResult:
     if originalPrompt.strip() == optimizedPrompt.strip():
         return ValidationResult(
             originalPrompt=originalPrompt,
@@ -247,7 +257,8 @@ def validatePrompt(originalPrompt: str, optimizedPrompt: str, typeRules: str = "
         )
 
     score, passed, reason, reactTrace = callValidatorLLM(originalPrompt, optimizedPrompt, typeRules, onCall, lessons,
-                                                         conversation=conversation, maxTokens=maxTokens)
+                                                         conversation=conversation, maxTokens=maxTokens,
+                                                         added=added)
     return ValidationResult(
         originalPrompt=originalPrompt,
         optimizedPrompt=optimizedPrompt,

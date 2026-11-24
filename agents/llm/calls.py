@@ -1,6 +1,7 @@
 import time
 import logging
 from collections.abc import Callable
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
@@ -122,9 +123,86 @@ def promptTokenPrice(path: Path = PRICES_FILE) -> float | None:
 def elapsedMs(started: float) -> int:
     return round((time.monotonic() - started) * 1000)
 
+#Fewer seconds than this left before the run's deadline and no new request is started: an Optimizer turn takes
+#~2 s at p50 (phase11), so one started later would most likely time out after being billed
+MIN_SECONDS_FOR_A_CALL = 2.0
+
+#The run's budget was used up before a request could start. Raised instead of sending it, and handled like a failed
+#call: the orchestrator falls back to the free result (runPipeline), so the person never waits past the deadline
+class BudgetExhausted(Exception):
+    pass
+
+"""
+* @brief What one pipeline run may spend on API requests: wall-clock time, requests and dollars.
+* @post
+* 1. check() raises BudgetExhausted when the deadline is under MIN_SECONDS_FOR_A_CALL away, maxCalls requests were
+*    made, or maxCostUsd was spent. None for any limit turns it off.
+* 2. record() counts a request and what it cost (a failed one costs 0 but still counts).
+* 3. timeoutFor() is the client timeout a request may use: never past the deadline. When the SDK's retries could
+*    carry it past the deadline, they're turned off for that request.
+* 4. Set for a run with runBudget (runPipeline does); createMessage checks and records it on every request, so the
+*    Optimizer's loop, the Validator, its retry and any later step are all bounded in one place.
+"""
+@dataclass
+class RunBudget:
+    deadline: float | None = None #time.monotonic() value
+    maxCalls: int | None = None
+    maxCostUsd: float | None = None
+    calls: int = 0
+    costUsd: float = 0.0
+
+    @staticmethod
+    def start(seconds: float | None, maxCalls: int | None = None, maxCostUsd: float | None = None) -> "RunBudget":
+        return RunBudget(None if seconds is None else time.monotonic() + seconds, maxCalls, maxCostUsd)
+
+    def remaining(self) -> float | None:
+        return None if self.deadline is None else self.deadline - time.monotonic()
+
+    def check(self, agent: str):
+        left = self.remaining()
+        if left is not None and left < MIN_SECONDS_FOR_A_CALL:
+            raise BudgetExhausted(f"{agent} call not started: {max(left, 0):.1f} s left before the run's deadline")
+        if self.maxCalls is not None and self.calls >= self.maxCalls:
+            raise BudgetExhausted(f"{agent} call not started: the run already made {self.calls} API calls")
+        if self.maxCostUsd is not None and self.costUsd >= self.maxCostUsd:
+            raise BudgetExhausted(f"{agent} call not started: the run already spent ${self.costUsd:.5f}")
+
+    def record(self, cost: float | None):
+        self.calls += 1
+        self.costUsd += cost or 0.0
+
+    #(timeout, max_retries) for a request on a client with these settings, or None to leave them as they are
+    def timeoutFor(self, timeout, maxRetries: int) -> tuple[float, int] | None:
+        left = self.remaining()
+        if left is None:
+            return None
+        seconds = min(timeout, left) if isinstance(timeout, (int, float)) else left
+        return seconds, maxRetries if seconds * (maxRetries + 1) <= left else 0
+
+currentBudget: ContextVar[RunBudget | None] = ContextVar("currentBudget", default=None)
+
+#Sets budget for everything run inside the block (one pipeline run)
+@contextmanager
+def runBudget(budget: RunBudget | None):
+    token = currentBudget.set(budget)
+    try:
+        yield budget
+    finally:
+        currentBudget.reset(token)
+
+#The client to send one request with under the run's budget: its timeout cut to the deadline (RunBudget.timeoutFor)
+def budgetedClient(client, budget: RunBudget | None):
+    if budget is None:
+        return client
+    limits = budget.timeoutFor(getattr(client, "timeout", None), getattr(client, "max_retries", 0) or 0)
+    if limits is None or not hasattr(client, "with_options"):
+        return client
+    timeout, maxRetries = limits
+    return client.with_options(timeout=timeout, max_retries=maxRetries)
+
 #The record for a request that returned: its usage, priced, and whether the reply is usable
 def callFromResponse(agent: str, model: str, response, latencyMs: int) -> LLMCall:
-    counts = usageCounts(response.usage)
+    counts = usageCounts(getattr(response, "usage", None))
     written = counts["cache_creation_input_tokens"] + counts["cache_creation_1h_input_tokens"]
     price = loadPrices().get(model)
     succeeded = response.stop_reason not in UNUSABLE_STOP_REASONS
@@ -155,10 +233,16 @@ def callFromResponse(agent: str, model: str, response, latencyMs: int) -> LLMCal
 * 7. Inside a redaction session (runPipeline's, agents/llm/redaction.py), private values are masked in what's sent and
 *    restored in the reply's text and tool calls before it's returned. The trace records what was actually sent and
 *    received: the masked versions.
+* 8. Under a run budget (runBudget), a request the budget can't cover raises BudgetExhausted before anything is sent,
+*    the request's timeout never runs past the deadline, and every request is counted with its cost, failed ones too.
 """
 def createMessage(client, agent: str, onCall: OnCall | None, **request):
+    budget = currentBudget.get()
+    if budget is not None:
+        budget.check(agent)
     if apiKey := runApiKey.get():
         client = client.with_options(api_key=apiKey)
+    client = budgetedClient(client, budget)
     redactor = redaction.current()
     sent = redactor.maskRequest(request) if redactor else request
     started = time.monotonic()
@@ -168,12 +252,18 @@ def createMessage(client, agent: str, onCall: OnCall | None, **request):
             response = client.messages.create(**sent)
             span.outputs = response
     except APIError as error:
+        if budget is not None:
+            budget.record(0.0)
         if onCall:
             onCall(LLMCall(agent=agent, model=request["model"], latencyMs=elapsedMs(started),
                            succeeded=False, error=str(error)))
         raise
-    if onCall:
-        onCall(callFromResponse(agent, request["model"], response, elapsedMs(started)))
+    if budget is not None or onCall:
+        call = callFromResponse(agent, request["model"], response, elapsedMs(started))
+        if budget is not None:
+            budget.record(call.cost)
+        if onCall:
+            onCall(call)
     if redactor:
         redactor.unmaskResponse(response)
     return response

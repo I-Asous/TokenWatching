@@ -877,3 +877,73 @@ def test_rewriteResult_counts_drafts_locally(monkeypatch):
     recounted = optimizer.recount(replace(shown, tokensSaved=99), "claude")
     assert calls == [False, True, True]
     assert (draft.tokensSaved, shown.tokensSaved, recounted.tokensSaved) == (2, 2, 2)
+
+
+#Words a replacement wrote are added only when the prompt doesn't have them and they're nouns, adjectives or numbers:
+#none of the worked examples adds one ("Suggest", "Create" and "cozy-sounding" are all fine), "formal" does
+def test_addedWords_finds_new_nouns_and_adjectives_only():
+    for prompt, submission, result in optimizer.OPTIMIZER_EXAMPLES:
+        assert optimizer.addedWords(prompt, submission.edits, result) == [], result
+    prompt = "Could you please write an email to my landlord about the broken heater?"
+    edits = [optimizer.Edit(sentence=1, op="replace", find="Could you please write an email",
+                            replaceWith="Write a formal email")]
+    assert optimizer.addedWords(prompt, edits, "Write a formal email to my landlord about the broken heater.") == ["formal"]
+
+#With a Validator, an added word makes the rewrite a warning (so it's always reviewed) and is kept on it for the
+#Validator's message; without one it's only recorded
+def test_added_words_send_the_rewrite_to_the_validator():
+    prompt = "Could you please write an email to my landlord about the broken heater?"
+    edits = {"edits": [{"sentence": 1, "op": "replace", "find": "Could you please write an email",
+                        "replaceWith": "Write a formal email"}]}
+    validate = FakeValidate(True)
+    _, isError, submitted = optimizer.runTool(optimizer.SUBMIT_TOOL, edits, prompt,
+                                              optimizer.ToolContext(minTokensSaved=0, validate=validate))
+    assert isError is False and submitted.added == ["formal"]
+    assert any(warning.startswith(optimizer.ADDED_WARNING) for warning in submitted.warnings)
+    _, _, unchecked = optimizer.runTool(optimizer.SUBMIT_TOOL, edits, prompt, optimizer.ToolContext(minTokensSaved=0))
+    assert unchecked.added == ["formal"] and unchecked.warnings == []
+
+REPAIRABLE = ("Hi! I hope you're doing well. Could you please write a product description for our steel water bottle? "
+              "It should be under 150 words. Make it friendly. Use 3 bullet points. No emojis please. Thanks so much!")
+#Good cuts in sentences 1, 2, 3 and 8, and one in sentence 4 that drops the 150-word limit
+REPAIRABLE_EDITS = {"edits": [
+    {"sentence": 1, "op": "delete", "find": "", "replaceWith": ""},
+    {"sentence": 2, "op": "delete", "find": "", "replaceWith": ""},
+    {"sentence": 3, "op": "replace", "find": "Could you please write", "replaceWith": "Write"},
+    {"sentence": 4, "op": "replace", "find": "It should be under 150 words.", "replaceWith": "Keep it short."},
+    {"sentence": 8, "op": "delete", "find": "", "replaceWith": ""},
+]}
+REPAIRED = ("Write a product description for our steel water bottle. It should be under 150 words. Make it friendly. "
+            "Use 3 bullet points. No emojis please.")
+
+#A submission refused for a broken lock is accepted with only the edits that broke it dropped, reviewed like any
+#other, with no refusal sent back and no extra turn
+def test_runTool_repairs_a_refused_submission():
+    validate = FakeValidate(True)
+    context = optimizer.ToolContext(minTokensSaved=5, minPercentSaved=2.0, validate=validate)
+    content, isError, submitted = optimizer.runTool(optimizer.SUBMIT_TOOL, REPAIRABLE_EDITS, REPAIRABLE, context)
+    assert (content, isError) == ("Submitted.", False)
+    assert submitted.optimizedPrompt == REPAIRED
+    assert validate.rewrites == [REPAIRED]
+    assert context.refusals == {}
+
+#When the repaired version is reviewed and refused, the refusal sent back says it was tried, so the next turn
+#doesn't submit it again
+def test_runTool_says_when_a_repair_was_refused():
+    validate = FakeValidate(False)
+    context = optimizer.ToolContext(minTokensSaved=5, minPercentSaved=2.0, validate=validate)
+    content, isError, submitted = optimizer.runTool(optimizer.SUBMIT_TOOL, REPAIRABLE_EDITS, REPAIRABLE, context)
+    assert isError is True and submitted is None
+    assert content.startswith("Refused.") and '"150"' in content
+    assert "Dropping your edits to sentence(s) 4 fixed those" in content and "Dropped the dragon." in content
+    assert validate.rewrites == [REPAIRED]
+
+#A repair that would keep less than REPAIR_MIN_SHARE_OF_SAVING of what the model cut isn't made: the model's next
+#turn ("Write a bio in under 300 words.") saves far more than deleting "Thanks!" alone
+def test_runTool_leaves_a_poor_repair_to_the_model():
+    validate = FakeValidate(True)
+    prompt = "Could you please write a bio in under 300 words? Thanks!"
+    content, isError, _ = optimizer.runTool(optimizer.SUBMIT_TOOL, editsTo(prompt, "Write a bio."), prompt,
+                                            optimizer.ToolContext(minTokensSaved=0, validate=validate))
+    assert isError is True and content.startswith("Refused.") and "Dropping" not in content
+    assert validate.rewrites == []
