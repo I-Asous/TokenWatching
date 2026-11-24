@@ -506,6 +506,24 @@ def checkConstraint(constraint: str, rewriteSentences: list[str]) -> str | None:
         return f'constraint flipped (the "not" was lost): "{shorten(constraint)}"'
     return f'constraint dropped: "{shorten(constraint)}"'
 
+#Words every framing line has, which say nothing about the block ("Here's", "is", "the")
+FRAMING_FILLER_WORDS = frozenset({"here", "below", "following", "attach", "attached"})
+
+"""
+* @brief Whether a framing line (framingLines) survives in the rewrite.
+* @post
+* 1. Kept when one sentence of the rewrite has at least MATCH_SHARE of its content words, "here", "below" and the
+*    like left out (FRAMING_FILLER_WORDS): "Here's my docker-compose file:" -> "My docker-compose file:" keeps it.
+*    Verbatim was too strict: on q0-hf, 10 of the 13 rewrites it refused had only reworded a label, which the judge
+*    passed. What a deletion loses ("Here's the code I've tried so far:", hf-698099) is still refused.
+* 2. A line with no content words left is always kept.
+"""
+def framingKept(line: str, rewriteSentences: list[str]) -> bool:
+    words = contentWords(line) - FRAMING_FILLER_WORDS
+    if not words:
+        return True
+    return any(len(words & contentWords(sentence)) / len(words) >= MATCH_SHARE for sentence in rewriteSentences)
+
 """
 * @brief Checks that every numbered step survived, in the same order.
 * @post
@@ -569,9 +587,9 @@ def findBrokenLocks(prompt: str, rewrite: str) -> list[str]:
                            f'word): "{shorten(lock.text)}"')
         elif lock.kind == "quoted" and not containsVerbatim(rewrite, lock.text):
             reasons.append(f'quoted text changed or dropped (copy it word for word): "{shorten(lock.text)}"')
-        elif lock.kind == "framing" and not containsVerbatim(rewrite, lock.text):
-            reasons.append(f'framing line changed or dropped (it says what the text after it is, so copy it word for '
-                           f'word): "{shorten(lock.text)}"')
+        elif lock.kind == "framing" and not framingKept(lock.text, rewriteSentences):
+            reasons.append(f'framing line dropped (it says what the text after it is; keep what it says, the wording '
+                           f'may change): "{shorten(lock.text)}"')
         elif lock.kind == "constraint":
             reason = checkConstraint(lock.text, rewriteSentences)
             if reason:

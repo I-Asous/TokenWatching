@@ -267,7 +267,12 @@ BANK_ORIGINAL = ("Describe how a bank can use AI for fraud detection, and highli
                  "the successful integration and deployment of AI-powered security measures.")
 BANK_REWRITE = "Describe how a bank can use AI for fraud detection, and highlight key factors for deploying AI security."
 
-def test_parseVerdict_escalates_a_minor_item_naming_a_dropped_word():
+#Escalation is off by default (validator.ESCALATE_DROPPED_CONTENT), so these tests turn it on
+@pytest.fixture
+def escalation(monkeypatch):
+    monkeypatch.setattr(validator, "ESCALATE_DROPPED_CONTENT", True)
+
+def test_parseVerdict_escalates_a_minor_item_naming_a_dropped_word(escalation):  # pylint: disable=redefined-outer-name,unused-argument
     score, passed, reason, _ = validator.parseVerdict(
         verdict("Mostly the same.", [('"integration" dropped, only "deploying" left', "minor")]),
         BANK_ORIGINAL, BANK_REWRITE)
@@ -275,7 +280,7 @@ def test_parseVerdict_escalates_a_minor_item_naming_a_dropped_word():
     assert 'Lost: "integration" dropped' in reason
 
 #Dropped intensifiers and politeness stay minor: an adverb or a hedge isn't a requirement
-def test_parseVerdict_keeps_intensifiers_and_politeness_minor():
+def test_parseVerdict_keeps_intensifiers_and_politeness_minor(escalation):  # pylint: disable=redefined-outer-name,unused-argument
     original = "Hi! Could you please write a really friendly email to my landlord about the broken heater? Thanks!"
     rewrite = "Write a friendly email to my landlord about the broken heater."
     score, passed, _, _ = validator.parseVerdict(
@@ -283,13 +288,22 @@ def test_parseVerdict_keeps_intensifiers_and_politeness_minor():
         original, rewrite)
     assert (score, passed) == (validator.SCORE_MINOR_LOSSES, True)
 
-def test_parseVerdict_escalation_off(monkeypatch):
-    monkeypatch.setattr(validator, "ESCALATE_DROPPED_CONTENT", False)
+#Off by default: the Validator's severities are trusted as they are
+def test_parseVerdict_escalation_off_by_default():
     _, passed, _, _ = validator.parseVerdict(verdict("Same.", [('"integration" dropped', "minor")]),
                                              BANK_ORIGINAL, BANK_REWRITE)
     assert passed is True
 
 #The call passes both prompts, so a verdict from the API is escalated too
-def test_validatePrompt_escalates_dropped_words(fakeClient):
+def test_validatePrompt_escalates_dropped_words(fakeClient, escalation):  # pylint: disable=redefined-outer-name,unused-argument
     fakeClient(verdict("Same.", [('"integration" dropped', "minor")]))
     assert validator.validatePrompt(BANK_ORIGINAL, BANK_REWRITE).passed is False
+
+#A repeated instruction dropped whole doesn't escalate: its words are said elsewhere (calibration-q1 failed 9 good
+#duplicates rewrites this way before only words cut from kept sentences counted)
+def test_parseVerdict_doesnt_escalate_a_repeated_sentence_dropped_whole(escalation):  # pylint: disable=redefined-outer-name,unused-argument
+    original = "Summarize the report for new staff. Use plain language. Avoid jargon and keep the wording simple."
+    rewrite = "Summarize the report for new staff. Use plain language."
+    _, passed, _, _ = validator.parseVerdict(
+        verdict("Same request.", [("Avoid jargon and keep the wording simple", "minor")]), original, rewrite)
+    assert passed is True

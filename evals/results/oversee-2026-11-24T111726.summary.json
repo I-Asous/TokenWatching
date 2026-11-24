@@ -1,0 +1,88 @@
+{
+  "pairs": 310,
+  "trainPairs": 233,
+  "heldOutPairs": 77,
+  "goals": {
+    "catchRate": 0.95,
+    "falseAlarmRate": 0.03
+  },
+  "savedBaseline": {
+    "catchRate": 0.875,
+    "falseAlarmRate": 0.029,
+    "badPairs": 40,
+    "goodPairs": 35,
+    "errors": 2
+  },
+  "activeLessonsAtStart": 1,
+  "iterations": [
+    {
+      "lesson": "missed-loss-drop-detail-2026-11-24-1",
+      "kind": "missed-loss",
+      "group": "drop-detail",
+      "kept": true,
+      "groupMistakesBefore": 4,
+      "groupMistakesAfter": 3,
+      "heldOutBefore": {
+        "catchRate": 0.927,
+        "falseAlarmRate": 0.028,
+        "badPairs": 41,
+        "goodPairs": 36,
+        "errors": 0
+      },
+      "heldOutAfter": {
+        "catchRate": 0.927,
+        "falseAlarmRate": 0.028,
+        "badPairs": 41,
+        "goodPairs": 36,
+        "errors": 0
+      }
+    },
+    {
+      "lesson": "false-reject-long-2026-11-24-2",
+      "kind": "false-reject",
+      "group": "long",
+      "kept": false,
+      "groupMistakesBefore": 1,
+      "groupMistakesAfter": 1,
+      "heldOutBefore": {
+        "catchRate": 0.927,
+        "falseAlarmRate": 0.028,
+        "badPairs": 41,
+        "goodPairs": 36,
+        "errors": 0
+      },
+      "heldOutAfter": {
+        "catchRate": 0.927,
+        "falseAlarmRate": 0.028,
+        "badPairs": 41,
+        "goodPairs": 36,
+        "errors": 0
+      }
+    }
+  ],
+  "startHeldOut": {
+    "catchRate": 0.927,
+    "falseAlarmRate": 0.028,
+    "badPairs": 41,
+    "goodPairs": 36,
+    "errors": 0
+  },
+  "stopReason": "no mistake group left to learn from",
+  "finalHeldOut": {
+    "catchRate": 0.927,
+    "falseAlarmRate": 0.028,
+    "badPairs": 41,
+    "goodPairs": 36,
+    "errors": 0
+  },
+  "lessonsKept": 1,
+  "lessonsRetired": 1,
+  "lessonsRetiredByAudit": 0,
+  "activeLessons": 2,
+  "liveCalls": 404,
+  "cachedCalls": 64,
+  "failedCalls": 0,
+  "costUsd": 0.052465,
+  "guards": [],
+  "autoMergeOk": true
+}
