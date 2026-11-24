@@ -188,14 +188,20 @@ def test_extractLocks_finds_framing_lines():
 
 def test_dropped_framing_line_is_caught():
     reasons = findBrokenLocks(ATTEMPT_PROMPT, ATTEMPT_PROMPT.split("\n\n", 1)[1])
-    assert reasons == ['framing line changed or dropped (it says what the text after it is, so copy it word for word): '
-                       '"Here\'s my attempt at rewriting the prompt:"']
-    assert findBrokenLocks(ATTEMPT_PROMPT, ATTEMPT_PROMPT.replace("Here's my attempt at rewriting the prompt:",
-                                                                  "My rewritten prompt:"))
+    assert reasons == ['framing line dropped (it says what the text after it is; keep what it says, the wording may '
+                       'change): "Here\'s my attempt at rewriting the prompt:"']
+    #What it says the block is changed: "the code I've tried so far" isn't "my code"
+    prompt = "Why does this fail?\nHere's the code I've tried so far:\nimport os\nos.remove(path)"
+    assert findBrokenLocks(prompt, prompt.replace("Here's the code I've tried so far:", "My code:"))
 
 def test_kept_framing_line_passes():
     assert findBrokenLocks(ATTEMPT_PROMPT, ATTEMPT_PROMPT.replace("As storms grow stronger, cities need better "
                                                                   "drainage. ", "")) == []
+
+#A label reworded with what it says kept passes: verbatim refused 10 rewrites on q0-hf the judge passed
+def test_reworded_framing_line_passes():
+    prompt = "Why won't this start?\nHere's my docker-compose file:\nservices:\n  web:\n    image: nginx"
+    assert findBrokenLocks(prompt, prompt.replace("Here's my docker-compose file:", "My docker-compose file:")) == []
 
 #Framing that only introduces the person's own request is preamble, and a long request ending in a colon isn't framing
 @pytest.mark.parametrize("prompt", [

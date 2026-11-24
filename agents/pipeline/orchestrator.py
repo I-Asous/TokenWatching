@@ -34,7 +34,10 @@ logger = logging.getLogger(__name__)
 #already says to copy them exactly, and repeating a long code block would cost more than it saves
 PRESERVE_LOCK_KINDS = ("constraint", "number")
 #Listed shortened, as a pointer into the prompt: the Optimizer copies them from there, so repeating them in full isn't needed
-VERBATIM_LOCK_KINDS = ("pasted", "quoted", "framing")
+VERBATIM_LOCK_KINDS = ("pasted", "quoted")
+#A line saying what the block after it is ("Here's my attempt at rewriting the prompt:"): its wording may change, what
+#it says may not (locks.framingKept)
+FRAMING_LOCK_KIND = "framing"
 #A prompt shorter than this rarely has MIN_TOKENS_SAVED to cut, so it isn't worth an Optimizer call. Tune on real runs
 MIN_TOKENS_FOR_OPTIMIZER = 15
 #Under this many tokens, only an issue naming words a rewrite can cut (auditor.cuttableIssues: filler, wordy phrases,
@@ -116,6 +119,8 @@ def buildMustPreserve(prompt: str) -> list[str]:
             items.append(f"{'rule' if lock.kind == 'constraint' else lock.kind}: {lock.text}")
         elif lock.kind in VERBATIM_LOCK_KINDS:
             items.append(f'{lock.kind} text (copy it word for word, don\'t edit it): "{shorten(lock.text)}"')
+        elif lock.kind == FRAMING_LOCK_KIND:
+            items.append(f'framing (keep what it says the text after it is; the wording may change): "{lock.text}"')
     items += [f"optional (keep it optional): {sentence}" for sentence in findOptionalMarkers(prompt)]
     items += describeStyle(prompt)
     return items

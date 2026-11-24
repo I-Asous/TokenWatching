@@ -1,0 +1,133 @@
+{
+  "runs": 395,
+  "promptVersions": [
+    {
+      "commit": "320927b",
+      "dirty": true,
+      "optimizer": "31dec5bb97eb",
+      "validator": "cfa79d667ce1"
+    }
+  ],
+  "outcomes": {
+    "optimized": 101,
+    "fillerOnly": 21,
+    "unchanged": 261,
+    "ask": 11,
+    "error": 1,
+    "crash": 0
+  },
+  "expectMatchRate": null,
+  "expectMatchByCategory": {},
+  "expectMisses": [],
+  "optimizedRate": 0.309,
+  "totalOriginalTokens": 109041,
+  "totalTokensSaved": 2510,
+  "meanPercentSavedAll": 3.05,
+  "meanPercentSavedOptimized": 9.87,
+  "mustKeepViolations": [],
+  "rewriteProblemCases": [
+    "hf-101261",
+    "hf-203704",
+    "hf-220321",
+    "hf-23408",
+    "hf-349050",
+    "hf-373748",
+    "hf-543460",
+    "hf-552881",
+    "hf-555803",
+    "hf-566451",
+    "hf-5782",
+    "hf-684282",
+    "hf-698099",
+    "hf-721429",
+    "hf-799075"
+  ],
+  "validatorCalls": 116,
+  "attemptPassRate": 0.891,
+  "firstAttemptPassRate": 0.872,
+  "optimizerRuns": 191,
+  "buttonOffered": null,
+  "clickYield": null,
+  "optimizerTurnsMean": 1.54,
+  "optimizerTurnsMax": 4,
+  "optimizerTurnsDistribution": {
+    "1": 95,
+    "2": 90,
+    "3": 5,
+    "4": 1
+  },
+  "llmCallsMean": 1.04,
+  "llmCallsTotal": 410,
+  "latencyMsP50": 57,
+  "latencyMsP95": 5607,
+  "latencyMsP50WithLLM": 3340,
+  "latencyMsP95WithLLM": 6803,
+  "latencyMsMax": 11312,
+  "apiErrors": 0,
+  "crashes": [],
+  "tokensPerModel": {
+    "claude-haiku-5-5": {
+      "input_tokens": 515710,
+      "output_tokens": 106334,
+      "cache_read_input_tokens": 2214916,
+      "cache_creation_input_tokens": 253466,
+      "cache_creation_1h_input_tokens": 0
+    }
+  },
+  "pipelineCostUsd": 0.15857,
+  "pipelineCostPerRunUsd": 0.000401,
+  "pipelineCostPerLLMRunUsd": 0.00083,
+  "pipelineCostPerModelUsd": {
+    "claude-haiku-5-5": 0.15857
+  },
+  "unpricedModels": [],
+  "savedValueUsd": 0.00502,
+  "netSavingsUsd": -0.15355,
+  "breakEvenSends": 31.6,
+  "coldCacheSource": "perCall",
+  "coldCachePrefixTokens": null,
+  "pipelineCostColdUsd": 0.330966,
+  "pipelineCostColdPerLLMRunUsd": 0.001733,
+  "netSavingsColdUsd": -0.325946,
+  "breakEvenSendsCold": 65.9,
+  "answerCases": null,
+  "answerErrors": null,
+  "answerModel": null,
+  "answerInputSavedMean": null,
+  "answerOutputOriginalMean": null,
+  "answerOutputChangeMean": null,
+  "answerOutputChangeCI95": null,
+  "answerOutputNoiseMean": null,
+  "answerCostChangePerSendUsd": null,
+  "answerCostChangePerSendCI95": null,
+  "answerInputShareOfCost": null,
+  "judgeCases": 121,
+  "judgeErrors": 1,
+  "judgeModel": "claude-opus-5-5",
+  "judgeMeaningKeptRate": 0.893,
+  "judgeMeaningKeptCI95": [
+    0.825,
+    0.936
+  ],
+  "judgeMeaningKeptByOutcome": {
+    "fillerOnly": 1.0,
+    "optimized": 0.87
+  },
+  "judgeScoreMean": 0.97,
+  "judgeFailures": [
+    "hf-118006",
+    "hf-127526",
+    "hf-183997",
+    "hf-269584",
+    "hf-29743",
+    "hf-376138",
+    "hf-497180",
+    "hf-591867",
+    "hf-605888",
+    "hf-626860",
+    "hf-698099",
+    "hf-721865",
+    "hf-740270"
+  ],
+  "judgeCostUsd": 1.63652
+}

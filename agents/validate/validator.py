@@ -40,9 +40,13 @@ VALIDATOR_RETRY_MAX_TOKENS = 8192
 
 #A "minor" item that names a content word the rewrite dropped is a meaningful loss (escalateDropped). The Validator
 #often spots a real loss and grades it minor, so the rewrite passed anyway: "integration" cut from "integration and
-#deployment", an explanatory sentence cut from pasted material (m0-baseline: hf-639101, hf-740270). Set False to
-#trust the Validator's severities as before, if calibration shows too many good rewrites failed
-ESCALATE_DROPPED_CONTENT = True
+#deployment", an explanatory sentence cut from pasted material (m0-baseline: hf-639101, hf-740270).
+#Off (11/24/2026): on calibration pairs it looked cheap (catch 92.2% -> 94.5%, false alarms 2.0% -> 3.3%,
+#calibration-q2), but on real prompts it was mostly noise. Replayed on q0-hf's 101 accepted rewrites it flipped 29,
+#and the Opus judge had passed 24 of them ("natural language processing" -> "NLP", "European Union" -> "EU"). Live,
+#q1-hf's first-attempt pass rate fell from 87% to 47% and tokens saved by 40%. Turn on only with a narrower trigger
+#and a q-hf run to show it
+ESCALATE_DROPPED_CONTENT = False
 #Parts of speech a dropped word must have in the original to escalate: what the request is about or asks for.
 #Adjectives and adverbs aren't, so a dropped intensifier ("really friendly" -> "friendly") stays minor
 ESCALATE_PARTS_OF_SPEECH = frozenset({"NOUN", "PROPN", "VERB"})
@@ -53,9 +57,16 @@ NEVER_ESCALATE = frozenset({
     "bit", "lot", "thing", "stuff", "way", "want", "need", "like", "love", "know", "think", "try", "let", "get",
     "make", "go", "come", "look", "see", "say", "tell", "ask", "give", "use", "be", "have", "do", "can", "will",
     "would", "could", "should", "may", "might", "must", "question", "request", "prompt", "answer", "response",
+    "trouble", "advance", "lifesaver", "favor", "favour", "chance", "day", "time", "sound",
 })
 #Shortest word that can escalate an item
 MIN_ESCALATE_WORD_LENGTH = 3
+#Least share of a sentence's content words the rewrite must still have for the sentence to count as kept. Only words
+#cut from a kept sentence escalate ("integration and deployment" -> "deploying"): a sentence dropped whole is
+#usually a repeated instruction whose words the Validator rightly saw said elsewhere ("Avoid jargon and keep the
+#wording simple." next to "Use plain language."), and escalating those failed 9 good duplicates rewrites in
+#calibration-q1 (false alarms 2% -> 11%). Tune on calibration runs
+KEPT_SENTENCE_SHARE = 0.5
 
 #The Validator's reply was cut off, refused or not a valid verdict. Raised instead of failing the rewrite:
 #that would fail it silently and send the Optimizer a reason that says nothing about the rewrite
@@ -277,35 +288,52 @@ def parseVerdict(reply: str, original: str = "", rewrite: str = "") -> tuple[int
     reactTrace = " | ".join(traceParts) or "Nothing lost."
     return score, passed, reason, reactTrace
  
-#Lowercase lemmas of a text's words, and of those that are ESCALATE_PARTS_OF_SPEECH, read with the shared spaCy model
-def lemmas(text: str) -> tuple[set[str], set[str]]:
-    doc = parse(text)
-    every = {token.lemma_.lower() for token in doc if token.is_alpha} | {token.lower_ for token in doc if token.is_alpha}
-    content = {token.lemma_.lower() for token in doc if token.is_alpha and token.pos_ in ESCALATE_PARTS_OF_SPEECH}
-    return every, content
+#Every word of a text, lowercased, as written and as its lemma, read with the shared spaCy model
+def wordForms(text: str) -> set[str]:
+    return {form for token in parse(text) if token.is_alpha for form in (token.lemma_.lower(), token.lower_)}
 
 """
-* @brief Raises a minor item to meaningful when it names a word the rewrite dropped.
+* @brief The words a rewrite cut from sentences it kept: what escalateDropped may escalate an item for.
 * @post
-* 1. A dropped word is a noun, proper noun or verb in the original (ESCALATE_PARTS_OF_SPEECH) whose lemma isn't
-*    anywhere in the rewrite, at least MIN_ESCALATE_WORD_LENGTH letters, not a stop word and not in NEVER_ESCALATE.
+* 1. A sentence of the original is kept when the rewrite still has at least KEPT_SENTENCE_SHARE of its content words
+*    (lemmas, not stop words). A sentence dropped whole adds nothing.
+* 2. From each kept sentence, the lemmas of its nouns, proper nouns and verbs (ESCALATE_PARTS_OF_SPEECH) the rewrite
+*    doesn't have, at least MIN_ESCALATE_WORD_LENGTH letters and not in NEVER_ESCALATE.
+"""
+def droppedFromKeptSentences(original: str, rewrite: str) -> set[str]:
+    rewriteWords = wordForms(rewrite)
+    dropped = set()
+    for sentence in parse(original).sents:
+        content = [token for token in sentence if token.is_alpha and not token.is_stop]
+        if not content:
+            continue
+        kept = sum(token.lemma_.lower() in rewriteWords or token.lower_ in rewriteWords for token in content)
+        if kept / len(content) < KEPT_SENTENCE_SHARE:
+            continue
+        dropped |= {token.lemma_.lower() for token in content
+                    if token.pos_ in ESCALATE_PARTS_OF_SPEECH and len(token.lemma_) >= MIN_ESCALATE_WORD_LENGTH
+                    and token.lemma_.lower() not in NEVER_ESCALATE and token.lemma_.lower() not in rewriteWords
+                    and token.lower_ not in rewriteWords}
+    return dropped
+
+"""
+* @brief Raises a minor item to meaningful when it names a word the rewrite cut from a sentence it kept.
+* @post
+* 1. The dropped words are droppedFromKeptSentences': a word cut from a sentence the rewrite still says, where a
+*    compound was narrowed ("integration and deployment" -> "deploying"), not a repeated sentence dropped whole.
 * 2. A minor item escalates when one of its own words (as written or as a lemma) is a dropped word. Meaningful items
 *    are kept as they are, and so is every item without spaCy (the model isn't installed).
 * 3. Returns the items in order, as (requirement, severity) pairs.
 """
 def escalateDropped(lost: list[tuple[str, str]], original: str, rewrite: str) -> list[tuple[str, str]]:
-    nlp = loadNlp()
-    if nlp is None or not any(severity == "minor" for _, severity in lost):
+    if loadNlp() is None or not any(severity == "minor" for _, severity in lost):
         return lost
-    _, originalContent = lemmas(original)
-    rewriteWords, _ = lemmas(rewrite)
-    dropped = {word for word in originalContent - rewriteWords
-               if len(word) >= MIN_ESCALATE_WORD_LENGTH and word not in NEVER_ESCALATE and word not in nlp.Defaults.stop_words}
+    dropped = droppedFromKeptSentences(original, rewrite)
     if not dropped:
         return lost
     escalated = []
     for requirement, severity in lost:
-        if severity == "minor" and lemmas(requirement)[0] & dropped:
+        if severity == "minor" and wordForms(requirement) & dropped:
             severity = "meaningful"
         escalated.append((requirement, severity))
     return escalated
