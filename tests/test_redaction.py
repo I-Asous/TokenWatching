@@ -252,7 +252,7 @@ def test_runPipeline_never_sends_private_values(monkeypatch):
     def optimizerReply(request):
         message = request["messages"][0]["content"]
         line = next(line for line in message.splitlines() if "[EMAIL_1]" in line and line.startswith("["))
-        number = int(line[1:line.index("]")])
+        number = int(line[1:line.index("]")].split()[0])
         edit = {"sentence": number, "op": "replace",
                 "find": "I was wondering if you could please help me write a short, friendly email to [EMAIL_1]",
                 "replaceWith": "Write a short, friendly email to [EMAIL_1]"}

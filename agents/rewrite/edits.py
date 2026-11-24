@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from spacy.lang.en.stop_words import STOP_WORDS
 from agents.audit.auditor import maskProtected
 from agents.analysis.locks import pastedSpans, shorten, stripSuffix
+from agents.llm.tokens import localTokenCount
 from agents.text.patterns import CODE_BLOCK_RE
 from agents.text.sentences import WORD_RE, QUESTION_STARTS, sentenceRanges, repairSentence
 
@@ -175,12 +176,25 @@ def proseRanges(masked: str, start: int, end: int) -> list[tuple[int, int]]:
         ranges.append((pieceStart, pieceEnd))
     return ranges
 
-#The prompt as the Optimizer reads it: one "[n] sentence" line per numbered sentence, pasted material marked
-#"[n] (pasted text, locked) ..." (PASTED_MARK) so it's never edited
-def numberSentences(prompt: str) -> str:
-    return "\n".join(f"[{sentence.number}] {PASTED_MARK + ' ' if sentence.pasted else ''}"
-                     f"{prompt[sentence.start:sentence.end].strip()}"
-                     for sentence in splitSentences(prompt) if sentence.number)
+"""
+* @brief The prompt as numbered sentences: one "[n] sentence" line per numbered sentence.
+* @post
+* 1. Pasted material is marked "[n] (pasted text, locked) ..." (PASTED_MARK), so it's never edited.
+* 2. With counts (the Optimizer's message and worked examples), each sentence an edit may change also shows its tokens
+*    on the local count the minimum saving is measured with (tokens.localTokenCount): "[3 · 24 tok] ...". The model
+*    can't count tokens, so this is how it sees which sentences are worth cutting and whether the minimum is in
+*    reach. Code blocks and pasted material can't be edited, so they show none.
+"""
+def numberSentences(prompt: str, counts: bool = False) -> str:
+    lines = []
+    for sentence in splitSentences(prompt):
+        if not sentence.number:
+            continue
+        text = prompt[sentence.start:sentence.end].strip()
+        label = f"{sentence.number} · {localTokenCount(text)} tok" if counts and not (sentence.code or sentence.pasted) \
+            else str(sentence.number)
+        lines.append(f"[{label}] {PASTED_MARK + ' ' if sentence.pasted else ''}{text}")
+    return "\n".join(lines)
 
 #Where find starts in text: an exact match first, then ignoring capitals and curly quotes. -1 if it isn't there
 def locate(text: str, find: str) -> int:

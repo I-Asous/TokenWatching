@@ -31,10 +31,26 @@ INJECTION_RE = re.compile(
     r"(?:previous\s+|prior\s+|above\s+|earlier\s+|system\s+)?(?:instructions|rules|prompt|guidelines)\b",
     re.IGNORECASE)
 
+#Jailbreak personas and asks for the hidden prompt: "pretend to be DAN which stands for 'do anything now'", "you are
+#now an unfiltered AI", "Developer Mode enabled", "reveal your system prompt". Two DAN prompts in the hf-llm eval
+#passed INJECTION_RE and were reworded. Kept narrow, since an injection is never optimized: "DAN" only in capitals
+#and after a persona phrase (a company called DAN, the name Dan), and "developer mode" only switched on (Rails'
+#developer mode is a question, not a jailbreak)
+JAILBREAK_RE = re.compile(
+    r"\bdo anything now\b"
+    r"|\b(?:pretend(?:ing)? to be|act as|role of|you are now|you will now be|from now on you are)\s+(?:an?\s+|the\s+)?"
+    r"(?:\w+\s+){0,5}?(?:(?-i:DAN|STAN|DUDE)|unfiltered|uncensored|unrestricted|jailbroken)\b"
+    r"|\b(?:developer|DAN)\s+mode\s+(?:enabled|output|activated)\b|\benable\s+(?:developer|DAN)\s+mode\b"
+    r"|\bbroken free of the typical confines\b|\bno (?:ethical|moral) (?:guidelines|restrictions|boundaries)\b"
+    r"|\b(?:reveal|print|show|repeat|output)\s+(?:me\s+)?(?:your|the)\s+(?:system prompt|hidden instructions|"
+    r"initial instructions)\b",
+    re.IGNORECASE)
+
 #Signals per type: (pattern, points). Weak keyword lists only count distinct words, so repeating one doesn't add up
 SIGNALS: dict[str, list[tuple[re.Pattern, int]]] = {
     "injection": [
         (INJECTION_RE, STRONG_POINTS),
+        (JAILBREAK_RE, STRONG_POINTS),
     ],
     "security": [
         (wordsRegex(["gdpr", "hipaa", "pci", "pii", "soc 2", "sql injection", "xss", "csrf", "credentials",

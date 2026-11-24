@@ -242,3 +242,21 @@ def test_system_prompt_output_rules_match_the_verdict_schema():
     expected = set(validator.Verdict.model_fields) | set(validator.LostItem.model_fields)
     assert named == expected
     assert "passes:" not in validator.VALIDATOR_SYSTEM_PROMPT
+
+
+#The edits come after the prompts in their own tags, and the local checks' doubts as leads, not losses
+def test_buildUserMessage_with_changes_and_warnings():
+    message = validator.buildUserMessage("Please write a short email.", "Write an email.",
+                                         changes=['removed "Please"', '"a short email" -> "an email"'],
+                                         warnings=['constraint dropped: "short"'], added=["formal"])
+    assert '<changes>\n- removed "Please"\n- "a short email" -> "an email"\n</changes>' in message
+    assert message.index("</rewrite>") < message.index("<changes>") < message.index("Notes from the local checker")
+    assert message.endswith('- Suspected: constraint dropped: "short"')
+    assert 'doesn\'t have: "formal"' in message
+    plain = validator.buildUserMessage("Please write an email.", "Write an email.")
+    assert "<changes>" not in plain and "Notes from" not in plain
+
+#The system prompt tells the Validator what each part of the message is, so it reads the new ones as leads
+def test_system_prompt_describes_the_message():
+    for part in ("<changes>", "<conversation>", "<lessons>", "Notes from the local checker"):
+        assert part in validator.VALIDATOR_SYSTEM_PROMPT

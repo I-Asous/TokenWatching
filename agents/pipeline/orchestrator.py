@@ -8,10 +8,12 @@ from anthropic import APIError
 from agents.audit.auditor import (auditPrompt, runRuleCheck, cuttableIssues, estimateRemovableTokens, AuditResult,
                             MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE, MIN_REMOVABLE_FOR_SHARE)
 from agents.rewrite.optimizer import (optimizePrompt, rewriteResult, recount, OptimizationResult, ChatMessage,
-                                      Rewrite, MAX_TOOL_TURNS, MAX_ASKED_QUESTIONS, MAX_VALIDATIONS, userMessages)
+                                      Rewrite, MAX_TOOL_TURNS, MAX_ASKED_QUESTIONS, MAX_VALIDATIONS, userMessages,
+                                      ADDED_WARNING)
 from agents.validate.validator import (validatePrompt, ValidationResult, ValidatorReplyError,
                                        VALIDATOR_RETRY_MAX_TOKENS)
 from agents.validate.lessons import selectLessons
+from agents.rewrite.lessons import selectOptimizerLessons
 from agents.analysis.locks import extractLocks, shorten
 from agents.rewrite.local import localRewrite, isFillerOnlyEdit
 from agents.analysis.intent import detectIntent, describeIntent
@@ -225,7 +227,8 @@ def localIsFinished(localResult: OptimizationResult, skipChecks: frozenset[str])
 *    a rewrite only if it's there. A failed one goes back to the Optimizer as the refusal, in the same conversation.
 * 4. A failed Validator call (or an unusable reply, ValidatorReplyError, or a review the run's budget couldn't cover,
 *    BudgetExhausted) sets apiFailed and is raised, so the run's error says the Validator failed.
-* 4b. Words the rewrite adds (rewrite.added, optimizer.addedWords) are passed to the Validator to look at.
+* 4b. Words the rewrite adds (rewrite.added, optimizer.addedWords), its edits (rewrite.changes) and the local checks'
+*    doubts that sent it to review (rewrite.warnings) are passed to the Validator to look at.
 * 5. The Overseer's lessons (agents/validate/lessons.py) that best fit the prompt are picked once, locally, on the first
 *    Validator call and sent with every review of this request. None are sent when VALIDATOR_LESSONS is off.
 """
@@ -259,7 +262,7 @@ class SubmissionValidator:
             if self.lessons is None:
                 self.lessons = selectLessons(self.prompt, self.promptTypes)
             try:
-                validation = self.review(draft.optimizedPrompt, rewrite.added)
+                validation = self.review(draft.optimizedPrompt, rewrite)
             except (APIError, ValidatorReplyError, BudgetExhausted):
                 self.apiFailed = True
                 raise
@@ -273,12 +276,15 @@ class SubmissionValidator:
     #One Validator review. A reply it couldn't use (cut off at max_tokens or refused, ValidatorReplyError) is asked
     #once more, with more room, before it's raised: raising ends the Optimizer's run and throws away the draft it
     #paid for. A failed API call (APIError) isn't retried here; the SDK already retried it
-    def review(self, rewrite: str, added: list[str] = ()) -> ValidationResult:
+    def review(self, rewrite: str, submitted: Rewrite | None = None) -> ValidationResult:
         request = {"typeRules": self.typeRules, "onCall": self.hook.saveLLMCall, "lessons": self.lessons,
                    "conversation": self.conversation}
-        #Only sent when there are any, so a call (and a test's fake) without them looks as before
-        if added:
-            request["added"] = list(added)
+        #Only sent when there are any, so a call (and a test's fake) without them looks as before. The added-words
+        #warning is left out of warnings: added names those words already
+        if submitted is not None:
+            context = {"added": list(submitted.added), "changes": list(submitted.changes),
+                       "warnings": [warning for warning in submitted.warnings if not warning.startswith(ADDED_WARNING)]}
+            request.update({key: value for key, value in context.items() if value})
         try:
             return validatePrompt(self.prompt, rewrite, **request)
         except ValidatorReplyError as error:
@@ -610,7 +616,8 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
                                             onCall=hook.saveLLMCall,
                                             attachments=attachments,
                                             maxTurns=MAX_TURNS_FOR_A_LOOK if onlyForALook else MAX_TOOL_TURNS,
-                                            findings=auditResult.findings)
+                                            findings=auditResult.findings,
+                                            lessons=selectOptimizerLessons(prompt, promptTypes))
     except (APIError, ValidatorReplyError, BudgetExhausted) as apiError:
         agent = "Validator" if submissionValidator.apiFailed else "Optimizer"
         error = (f"Run budget used up: {apiError}" if isinstance(apiError, BudgetExhausted)
