@@ -232,3 +232,13 @@ def test_buildUserMessage_names_added_words():
     assert message.endswith('Words the rewrite wrote that the original doesn\'t have: "formal". Check whether any of '
                             "them adds a requirement; a shorter way to say the same thing doesn't.")
     assert validator.buildUserMessage("Write an email.", "Write it.").endswith("</rewrite>")
+
+#The output section names exactly the fields the verdict schema has, so the prompt can't ask for a field structured
+#output won't let the model write (the 11/23 rework asked for "passes" and a per-item "reason")
+def test_system_prompt_output_rules_match_the_verdict_schema():
+    import re
+    rules = validator.VALIDATOR_SYSTEM_PROMPT.split("OUTPUT RULES", 1)[1].split("\n13.", 1)[0]
+    named = set(re.findall(r"^\s*- (\w+):", rules, re.MULTILINE))
+    expected = set(validator.Verdict.model_fields) | set(validator.LostItem.model_fields)
+    assert named == expected
+    assert "passes:" not in validator.VALIDATOR_SYSTEM_PROMPT

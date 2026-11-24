@@ -3,7 +3,7 @@ import logging
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
@@ -52,6 +52,14 @@ class LLMCall:
     latencyMs: int = 0
     succeeded: bool = True
     error: str | None = None
+    #The exception's class name for a request that raised ("AuthenticationError"), None otherwise
+    errorType: str | None = None
+    stopReason: str | None = None
+    #The response's usage as USAGE_KEYS counts (cache writes split by TTL), empty for a request that raised. The eval
+    #(scripts/eval_baseline.py) prices and reprices runs from these, so it records calls from saveLLMCall instead of
+    #wrapping the agents' clients: createMessage sends on a copy of the client (budgetedClient, with_options) that a
+    #wrapper on the original never sees
+    usage: dict[str, int] = field(default_factory=dict)
 
 OnCall = Callable[[LLMCall], None]
 
@@ -217,6 +225,8 @@ def callFromResponse(agent: str, model: str, response, latencyMs: int) -> LLMCal
         latencyMs=latencyMs,
         succeeded=succeeded,
         error=None if succeeded else f"stop reason: {response.stop_reason}",
+        stopReason=response.stop_reason,
+        usage=counts,
     )
 
 """
@@ -256,7 +266,7 @@ def createMessage(client, agent: str, onCall: OnCall | None, **request):
             budget.record(0.0)
         if onCall:
             onCall(LLMCall(agent=agent, model=request["model"], latencyMs=elapsedMs(started),
-                           succeeded=False, error=str(error)))
+                           succeeded=False, error=str(error), errorType=type(error).__name__))
         raise
     if budget is not None or onCall:
         call = callFromResponse(agent, request["model"], response, elapsedMs(started))

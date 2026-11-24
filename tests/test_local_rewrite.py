@@ -348,11 +348,17 @@ def test_localRewrite_shortens_wordy_phrases():
 def test_localEdits_leave_material_and_near_repeats_alone(prompt):
     assert localEdits(prompt)[0] == prompt.strip()
 
-#Blank lines inside a code block are kept; outside, two or more become one, and "!!!" becomes "!"
+#Blank lines inside a code block are kept; outside, two or more become one, and "!!!" becomes "!". ("Explain this."
+#as the first paragraph would make what follows pasted material, which is never tidied: see the next test)
 def test_tidyWhitespace_skips_code():
-    text, changed = tidyWhitespace("Explain this.\n\n\n\nIt fails!!!\n```python\nx = 1\n\n\n\ny = 2\n```")
+    text, changed = tidyWhitespace("Why does my loop fail?\n\n\n\nIt fails!!!\n```python\nx = 1\n\n\n\ny = 2\n```")
     assert changed
-    assert text == "Explain this.\n\nIt fails!\n```python\nx = 1\n\n\n\ny = 2\n```"
+    assert text == "Why does my loop fail?\n\nIt fails!\n```python\nx = 1\n\n\n\ny = 2\n```"
+
+#Pasted material is the person's, so even its "!!!" stays (the lock check requires it word for word)
+def test_tidyWhitespace_skips_pasted_material():
+    prompt = "Given the text: It was great!!! We loved it.\nSummarize the review."
+    assert tidyWhitespace(prompt) == (prompt, False)
 
 @pytest.mark.parametrize("rewrite", [
     "Because the API can time out, add retries before the release. Log every failure.",

@@ -11,6 +11,7 @@ from agents.llm.calls import promptTokenPrice
 from agents.analysis.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
 from agents.analysis.style import findStyle, describeRequirement
 from agents.analysis.vagueness import findOptionalMarkers, findMaterialStart
+from agents.analysis.locks import pastedSpans
 from agents.observability.tracing import traceable
 from agents.text.nlp import loadNlp, parse
 from agents.text.patterns import CODE_BLOCK_RE, QUOTE_RE
@@ -275,7 +276,8 @@ def estimateCost(token_count: int, rate_per_1k: float | None = None) -> float:
 """
 * @brief Blanks out the parts of a prompt whose politeness isn't removable, keeping every offset in place.
 * @post
-* 1. Code blocks and quoted text ("Please do not touch") are blanked: they're the user's material, not their wording.
+* 1. Code blocks, quoted text ("Please do not touch") and pasted material (locks.pastedSpans: "Given the text: ...")
+*    are blanked: they're the user's material, not their wording.
 * 2. Sentences that make a request optional ("Maybe add tests.", vagueness.py) are blanked, since
 *    cutting their "maybe" turns an option into a requirement.
 * 3. Politeness the prompt asks to be written ("Add please in the beginning", MENTIONED_POLITENESS_RES) is blanked,
@@ -287,6 +289,8 @@ def maskProtected(text: str) -> str:
     def blank(match: re.Match) -> str:
         return re.sub(r"\S", " ", match.group(0))
     masked = QUOTE_RE.sub(blank, CODE_BLOCK_RE.sub(blank, text))
+    for start, end in pastedSpans(text):
+        masked = masked[:start] + re.sub(r"\S", " ", masked[start:end]) + masked[end:]
     for sentence in findOptionalMarkers(text):
         masked = re.sub(re.escape(sentence), blank, masked)
     for pattern in MENTIONED_POLITENESS_RES:

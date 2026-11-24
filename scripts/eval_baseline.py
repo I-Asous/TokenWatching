@@ -37,12 +37,15 @@ leaves the last finished run's records and summary as they were. Whether a recor
 the eval set's own labeling bar (expectMet), and --summarize scores saved records again with the current rule.
 """
 import argparse
+import hashlib
 import json
 import math
 import random
 import statistics
+import subprocess
 import sys
 import time
+from functools import lru_cache
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -66,7 +69,7 @@ from agents.llm import tokens
 from agents.validate import validator
 
 from agents.analysis import vagueness
-from agents.llm.calls import tokenPrices, usageCounts, USAGE_KEYS  # noqa: E402
+from agents.llm.calls import LLMCall, tokenPrices, usageCounts, USAGE_KEYS  # noqa: E402
 from agents.pipeline.hooks import OrchestrationHooks  # noqa: E402
 from agents.rewrite.optimizer import findRewriteProblems  # noqa: E402
 from agents.pipeline.orchestrator import fillerOnlyValidation, runPipeline  # noqa: E402
@@ -87,6 +90,37 @@ LOCAL_CACHES = (tokens.countClaudeTokens, tokens.estimateTokens, tokens.localTok
 #orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK), so it's no longer one of these
 LLM_AGENTS = {"optimizer": optimizer, "validator": validator}
 OUTCOMES = ("optimized", "fillerOnly", "unchanged", "ask", "error", "crash")
+
+
+#A short hash of what decides an agent's behavior: its model, system prompt and tools or output format
+def fingerprint(*parts) -> str:
+    text = "\n".join(part if isinstance(part, str) else json.dumps(part, sort_keys=True, default=str) for part in parts)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+"""
+* @brief Which prompts a run measured, stamped on every record and listed in the summary.
+* @post
+* 1. optimizer and validator are fingerprints of each agent's model, system prompt and tools (or verdict format), so
+*    two runs can be told apart by what the agents were sent even with uncommitted edits.
+* 2. commit is the short HEAD hash and dirty whether the tree had uncommitted changes; both None outside git.
+* 3. Computed once per process: the agent modules are imported once, so it can't change during a run.
+"""
+@lru_cache(maxsize=1)
+def promptVersion() -> dict:
+    def git(*args) -> str | None:
+        try:
+            return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=True,
+                                  timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
+    status = git("status", "--porcelain")
+    return {
+        "optimizer": fingerprint(optimizer.OPTIMIZER_MODEL, optimizer.OPTIMIZER_SYSTEM_PROMPT, optimizer.OPTIMIZER_TOOLS),
+        "validator": fingerprint(validator.VALIDATOR_MODEL, validator.VALIDATOR_SYSTEM_PROMPT, validator.VERDICT_FORMAT),
+        "commit": git("rev-parse", "--short", "HEAD"),
+        "dirty": None if status is None else bool(status),
+    }
 #--answers: each measured case is sent three times, so the rewrite's effect on the answer can be told apart from how
 #much one prompt's answer varies from run to run
 ANSWER_ARMS = ("original", "rewrite", "repeat")
@@ -149,18 +183,28 @@ def loadCases(path: Path) -> list[dict]:
 """
 * @brief Records every LLM call the agents make while a prompt runs.
 * @post
-* 1. Each agent module's client.messages.create is wrapped once; the real call still runs.
+* 1. Agent calls (Optimizer turns, Validator reviews) come in through the pipeline's own hook (RecordingHooks
+*    .saveLLMCall -> record), the way the backend saves them. Wrapping the agents' clients missed every one: under a
+*    run budget, createMessage sends on a copy of the client (calls.budgetedClient), so hf-llm recorded 0 calls and
+*    $0 for 125 optimized runs.
 * 2. Each call adds the agent, model, latency, stop reason and token usage (cache reads and writes
-*    included) to calls, or the error type if it raised (the error is re-raised unchanged).
-* 3. With target "claude", count_tokens calls are recorded too, under "count_tokens".
+*    included) to calls, or the error type if it raised.
+* 3. With target "claude", count_tokens calls are recorded too, under "count_tokens": tokens.py calls its client
+*    directly, so that one is still wrapped (the error is re-raised unchanged).
 """
 class CallRecorder:
     def __init__(self, target: str):
         self.calls: list[dict] = []
-        for name, module in LLM_AGENTS.items():
-            module.client.messages.create = self.wrap(name, module.client.messages.create)
         if target == tokens.CLAUDE:
             tokens.client.messages.count_tokens = self.wrap("count_tokens", tokens.client.messages.count_tokens)
+
+    #One agent call as the pipeline reported it (calls.LLMCall), in the same form wrap records
+    def record(self, call: LLMCall):
+        entry = {"agent": call.agent, "model": call.model, "latencyMs": call.latencyMs, "stopReason": call.stopReason}
+        if call.errorType:
+            entry["error"] = call.errorType
+        entry.update({key: call.usage.get(key, 0) for key in USAGE_KEYS})
+        self.calls.append(entry)
 
     def wrap(self, agent: str, create):
         def recorded(*args, **kwargs):
@@ -183,9 +227,14 @@ class CallRecorder:
 
 #Records the pipeline's stages and the Optimizer's choices through the orchestrator's own hooks
 class RecordingHooks(OrchestrationHooks):
-    def __init__(self):
+    def __init__(self, recorder: CallRecorder | None = None):
         self.stages: list[str] = []
         self.actions: list[str] = []
+        self.recorder = recorder
+
+    def saveLLMCall(self, call: LLMCall):
+        if self.recorder is not None:
+            self.recorder.record(call)
 
     def updateStage(self, status: str):
         self.stages.append(status)
@@ -302,8 +351,9 @@ def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, la
     for cached in LOCAL_CACHES:
         cached.cache_clear()
     recorder.calls = []
-    hooks = RecordingHooks()
-    record = {"id": case["id"], "category": case["category"], "expect": case["expect"], "repeat": repeat}
+    hooks = RecordingHooks(recorder)
+    record = {"id": case["id"], "category": case["category"], "expect": case["expect"], "repeat": repeat,
+              "promptVersion": promptVersion()}
 
     start = time.perf_counter()
     #With tracing on (agents/observability/tracing.py, LangSmith or local), each case's trace is tagged so one eval run can be filtered
@@ -502,10 +552,17 @@ def pickRewritten(records: list[dict], prompts: dict[str, str], count: int) -> l
 * 1. The records are picked as --answers picks them (pickRewritten).
 * 2. Each picked record gets a "judge" entry: the verdict (passed, score, lost, added, model, costUsd), or
 *    {"model", "error"} for a failed call or unusable reply, which the summary leaves out of the rates.
-* 3. Returns how many records were judged.
+* 3. A picked record that already has a verdict from this judge model (a "judge" entry with no error) keeps it, so
+*    --summarize LABEL --judge N after a run whose judging stopped partway (m0-baseline: 68 of 128 calls refused for
+*    credit) only pays for the ones that failed.
+* 4. Returns how many records were judged by this call.
 """
 def addJudgements(records: list[dict], prompts: dict[str, str], count: int, client=None) -> int:
-    picked = pickRewritten(records, prompts, count)
+    picked = [record for record in pickRewritten(records, prompts, count)
+              if not (record.get("judge") and not record["judge"].get("error")
+                      and record["judge"].get("model") == JUDGE_MODEL)]
+    if not picked:
+        return 0
     client = client or makeJudgeClient()
     def judge(record: dict) -> dict:
         try:
@@ -706,6 +763,9 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
 
     return {
         "runs": len(records),
+        #Every prompt version the records were run with (promptVersion); more than one means a mixed run
+        "promptVersions": [json.loads(version) for version in sorted({json.dumps(record["promptVersion"], sort_keys=True)
+                                                                      for record in records if record.get("promptVersion")})],
         "outcomes": {outcome: outcomes.get(outcome, 0) for outcome in OUTCOMES},
         "expectMatchRate": rate(sum(record["expectMet"] for record in withExpect), len(withExpect)),
         "expectMatchByCategory": {category: rate(sum(met), len(met)) for category, met in sorted(byCategory.items())},

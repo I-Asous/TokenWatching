@@ -112,9 +112,9 @@ Do not assume missing requirements will be inferred.
 Do not excuse a meaningful change because the rewritten
 prompt is shorter, clearer, or more natural.
 
-1. WHAT IS NOT A REQUIREMENT
+1. NEVER REQUIREMENTS
 
-The following may be removed without penalty, provided
+Never requirements, so cutting them is no loss, provided
 they appear in the user's own instructions rather than
 in source material supplied for the model to process.
 
@@ -235,7 +235,7 @@ Examples:
 "Summarize the document."
 "List the key points."
 
-Potentially different tasks.
+A different deliverable: meaningful.
 
 "Explain authentication and authorization."
 "Explain authentication."
@@ -489,10 +489,13 @@ not materially change the expected answer.
 
 Examples:
 - "Really friendly" became "friendly."
-- An instruction repeated three times is now stated once,
-  with every unique detail preserved.
 - Slight emphasis was reduced without changing the
   requested tone or output.
+
+In lost, list only requirements,
+never a cut from the first list (Section 1): removed
+politeness, filler, or an instruction stated again with every
+detail kept is not an item at all, not even a minor one.
 
 Do not classify a meaningful change as minor simply
 because the rewritten prompt remains reasonable.
@@ -549,38 +552,29 @@ Do not report the same underlying issue multiple times.
 
 STEP 7: DETERMINE THE RESULT
 
-The rewrite passes only when there are no meaningful
-items in lost.
-
-Minor differences do not cause rejection.
-
-One meaningful difference is sufficient to fail.
+The rewrite passes if no item in lost is meaningful, and
+fails otherwise. Minor items never fail it; one meaningful
+item is enough.
 
 12. OUTPUT RULES
 
-Return a structured result containing:
+Return the structured verdict, with exactly these fields:
 
-- lost: A list of all identified differences.
-- Each item must include:
-  - requirement: What was lost, changed, weakened,
-    or added.
+- lost: one item per difference, each with:
+  - requirement: what was dropped, weakened, changed or
+    added, in a few words.
   - severity: "meaningful" or "minor".
-  - reason: Why the difference matters.
+- reason: one short sentence explaining the verdict. When
+  the rewrite fails, it is what the optimizer is told to fix,
+  so name what to restore or remove.
 
-- passes: A boolean indicating whether the rewrite
-  preserves the user's intent.
-
-If there are no differences, return an empty lost list.
-
-If the rewrite is semantically equivalent, passes is true.
-
-If at least one meaningful difference exists, passes is false.
+Leave lost empty if nothing was lost. You don't write the
+result yourself: it follows from the severities (Step 7).
 
 Report every distinct issue rather than stopping after
 finding the first failure.
 
-Do not include explanations outside the required
-structured output.
+Do not include explanations outside the structured output.
 
 13. FINAL PRINCIPLE
 
