@@ -356,7 +356,82 @@ def summarizeCalls(calls: list[dict]) -> dict:
         "llmLatencyMs": sum(call["latencyMs"] for call in calls if call["agent"] != "count_tokens"),
         "callErrors": [f'{call["agent"]}: {call["error"]}' for call in calls if "error" in call],
         "tokensPerModel": {model: dict(usage) for model, usage in perModel.items()},
+        #Each agent call's usage in order, so the run can be repriced as if its cache were cold (coldCacheUsage)
+        "callUsage": [{"agent": call["agent"], "model": call["model"] or "unknown",
+                       **{key: call.get(key, 0) for key in USAGE_KEYS}}
+                      for call in calls if call["agent"] != "count_tokens" and "error" not in call],
     }
+
+
+"""
+* @brief Works out each agent's fixed cached prefix (system prompt, tools) from records saved without callUsage.
+* @post
+* 1. Only runs that made one call per agent and wrote nothing to the cache are read: their cache reads are exactly
+*    the prefixes of the agents they called (the Optimizer's first turn caches no conversation tail).
+* 2. The most common read is taken for each set of agents. A set of one agent gives its prefix; a set of two
+*    with one known gives the other (Optimizer alone 4,896 and Optimizer + Validator 6,203 in phase11: Validator 1,307).
+* 3. Returns {agent: tokens}; an agent never seen this way is left out.
+"""
+def inferPrefixes(records: list[dict]) -> dict[str, int]:
+    reads: dict[tuple[str, ...], Counter] = defaultdict(Counter)
+    for record in records:
+        agents = {agent: count for agent, count in record.get("callsPerAgent", {}).items() if agent != "count_tokens"}
+        usage = record.get("tokensPerModel", {}).values()
+        written = sum(model.get(key, 0) for model in usage
+                      for key in ("cache_creation_input_tokens", "cache_creation_1h_input_tokens"))
+        read = sum(model.get("cache_read_input_tokens", 0) for model in usage)
+        if agents and set(agents.values()) == {1} and not written and read:
+            reads[tuple(sorted(agents))][read] += 1
+    totals = {agents: counter.most_common(1)[0][0] for agents, counter in reads.items()}
+    prefixes = {agents[0]: total for agents, total in totals.items() if len(agents) == 1}
+    for agents, total in totals.items():
+        unknown = [agent for agent in agents if agent not in prefixes]
+        if len(agents) == 2 and len(unknown) == 1 and total > prefixes[next(a for a in agents if a not in unknown)]:
+            prefixes[unknown[0]] = total - sum(prefixes[agent] for agent in agents if agent in prefixes)
+    return prefixes
+
+
+"""
+* @brief A run's token usage as it would be billed on a cold cache, as production mostly is.
+* @post
+* 1. The eval sends every run on one API key, so each agent's fixed prefix is written once and read by every later
+*    run. In production each person's calls use their own key, so a first send usually finds nothing cached and
+*    writes the prefix instead (calls.promptCacheTtl). Here, the first call of each agent in the run has its cache
+*    read moved to a cache write; later calls in the run read what it wrote, as they would.
+* 2. Moved tokens are priced as 1-hour writes when the run wrote any (a conversation), otherwise 5-minute ones.
+* 3. With callUsage (records from this version on) the first call's own read is moved, per model. Without it, each
+*    agent the run called moves its prefix (inferPrefixes), never more than the run read; that needs a single model
+*    with cache reads, otherwise the usage is returned unchanged and "unavailable".
+* 4. Returns ({model: usage}, how it was worked out: "perCall", "inferred", "unavailable" or None with no reads).
+"""
+def coldCacheUsage(record: dict, prefixes: dict[str, int]) -> tuple[dict[str, dict], str | None]:
+    usage = {model: {key: values.get(key, 0) for key in USAGE_KEYS}
+             for model, values in record.get("tokensPerModel", {}).items()}
+    if not any(values["cache_read_input_tokens"] for values in usage.values()):
+        return usage, None
+    writeKey = ("cache_creation_1h_input_tokens"
+                if any(values["cache_creation_1h_input_tokens"] for values in usage.values())
+                else "cache_creation_input_tokens")
+
+    def move(model: str, count: int):
+        count = min(count, usage[model]["cache_read_input_tokens"])
+        usage[model]["cache_read_input_tokens"] -= count
+        usage[model][writeKey] += count
+
+    if "callUsage" in record:
+        seen = set()
+        for call in record["callUsage"]:
+            if call["agent"] not in seen and call["model"] in usage:
+                seen.add(call["agent"])
+                move(call["model"], call["cache_read_input_tokens"])
+        return usage, "perCall"
+    cachedModels = [model for model, values in usage.items() if values["cache_read_input_tokens"]]
+    agents = [agent for agent in record.get("callsPerAgent", {}) if agent != "count_tokens"]
+    if len(cachedModels) != 1 or any(agent not in prefixes for agent in agents):
+        return usage, "unavailable"
+    for agent in agents:
+        move(cachedModels[0], prefixes[agent])
+    return usage, "inferred"
 
 
 """
@@ -576,6 +651,9 @@ def usd(amount: float) -> float:
 * 3. netSavingsUsd is savedValueUsd minus pipelineCostUsd, and breakEvenSends how many times each
 *    optimized prompt would have to be sent for the savings to cover the pipeline (None if nothing was saved).
 * 4. The answer keys (summarizeAnswers) check savedValueUsd's assumption that the answer costs the same either way.
+* 5. The *Cold keys price the same runs as if no prefix was cached when each run started (coldCacheUsage). The eval
+*    shares one key, so pipelineCostUsd reads prefixes production mostly has to write; the truth is in between,
+*    closer to cold for people who send one prompt and leave.
 """
 def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], float] | None = None) -> dict:
     prices, savedTokenPrice = pricing or loadPricing()
@@ -606,6 +684,17 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
     pipelineCost = sum(costPerModel.values())
     totalTokensSaved = sum(record["tokensSaved"] for record in ran)
     savedValue = totalTokensSaved * savedTokenPrice
+
+    #The same runs priced on a cold cache (coldCacheUsage), the way most production sends are billed
+    prefixes = inferPrefixes([record for record in records if "callUsage" not in record])
+    coldCost, coldSources = 0.0, Counter()
+    for record in records:
+        usage, source = coldCacheUsage(record, prefixes)
+        coldSources[source] += source is not None
+        coldCost += sum(values.get(key, 0) * prices[model][key]
+                        for model, values in usage.items() if model in prices for key in USAGE_KEYS)
+    coldSource = (None if not +coldSources else "unavailable" if coldSources["unavailable"]
+                  else next(iter(+coldSources)) if len(+coldSources) == 1 else "mixed")
 
     return {
         "runs": len(records),
@@ -650,6 +739,14 @@ def summarize(records: list[dict], pricing: tuple[dict[str, dict[str, float]], f
         "savedValueUsd": usd(savedValue),
         "netSavingsUsd": usd(savedValue - pipelineCost),
         "breakEvenSends": round(pipelineCost / savedValue, 1) if savedValue else None,
+        #Cold-cache pricing: "perCall" (each call's usage saved), "inferred" (from the prefixes below), "mixed",
+        #or "unavailable" when some run couldn't be repriced (the cold numbers are then too low)
+        "coldCacheSource": coldSource,
+        "coldCachePrefixTokens": dict(sorted(prefixes.items())) or None,
+        "pipelineCostColdUsd": usd(coldCost),
+        "pipelineCostColdPerLLMRunUsd": usd(coldCost / len(llmLatencies)) if llmLatencies else None,
+        "netSavingsColdUsd": usd(savedValue - coldCost),
+        "breakEvenSendsCold": round(coldCost / savedValue, 1) if savedValue else None,
         **summarizeAnswers(records, prices),
         **summarizeJudge(records),
     }

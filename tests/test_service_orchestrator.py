@@ -11,7 +11,7 @@ from agents.validate.validator import ValidationResult
 from schema.context import ContextCreate
 
 VALIDATOR_CALL = LLMCall(agent="validator", model="claude-haiku-5-5", inputTokens=300, outputTokens=40,
-                         cost=0.00005, latencyMs=900)
+                         cacheReadTokens=250, cacheWriteTokens=0, cost=0.00005, latencyMs=900)
 
 
 def optimization(text="Write a poem."):
@@ -41,7 +41,7 @@ def run(monkeypatch):
     yield runner, saved
     repository.client.get_supabase.cache_clear()
 
-#An LLM call is saved under the run and the user, with its tokens, cost and latency
+#An LLM call is saved under the run and the user, with its tokens (cache reads and writes too), cost and latency
 def test_saveLLMCall_inserts_row(run):
     runner, saved = run
     runner.saveLLMCall(VALIDATOR_CALL)
@@ -49,7 +49,8 @@ def test_saveLLMCall_inserts_row(run):
     assert table == "llm_call"
     assert row.model_dump() == {
         "run_id": 7, "user_id": "user_me", "agent": "validator", "model": "claude-haiku-5-5",
-        "input_tokens": 300, "output_tokens": 40, "cost": 0.00005, "latency_ms": 900,
+        "input_tokens": 300, "output_tokens": 40, "cache_read_tokens": 250, "cache_write_tokens": 0,
+        "cost": 0.00005, "latency_ms": 900,
         "succeeded": True, "error_message": None,
     }
 
