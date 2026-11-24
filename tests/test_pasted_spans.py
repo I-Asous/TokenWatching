@@ -123,3 +123,38 @@ def test_findBrokenLocks_checks_every_span():
 @pytest.mark.parametrize("prompt, ask", FRAMINGS)
 def test_localEdits_leave_pasted_material_alone(prompt, ask):  # pylint: disable=unused-argument
     assert ARTICLE in localEdits(prompt)[0]
+
+#Code pasted without a fence is material too, with the prose between its examples (m0-baseline: hf-740270, where the
+#explanation after each PHP example was reworded and one dropped)
+UNFENCED = ("How can time tracking help a Go developer? Give at least two examples.\n"
+            "1. Fewer late tasks:\n"
+            "start := time.Now()\n"
+            "elapsed := time.Since(start)\n"
+            "fmt.Println(elapsed);\n"
+            "By tracking time, a developer can really see where their day goes.\n"
+            "2. Better estimates:\n"
+            "$hours = 3;\n"
+            "echo $hours;\n"
+            "The above code stores an estimate, which helps in order to plan the week.")
+
+def test_pastedSpans_find_unfenced_code_and_the_prose_after_it():
+    assert spanTexts(UNFENCED) == [UNFENCED[UNFENCED.index("start :="):]]
+    assert not locked(UNFENCED, "Give at least two examples.")
+
+def test_localEdits_leave_unfenced_code_material_alone():
+    assert localEdits(UNFENCED)[0] == UNFENCED
+
+#A question after the code is the request, so it stays editable
+def test_unfenced_code_span_stops_before_a_final_request():
+    prompt = ("import pandas as pd\nimport statsmodels.formula.api as smf\n# load data\n"
+              "mydata = pd.read_csv('mydata.csv')\nCould you please explain what this does?")
+    assert spanTexts(prompt) == [prompt[:prompt.index("\nCould")]]
+
+#Lines that only look like code next to code (a ";" list, "#" headings) or a lone assignment aren't code
+@pytest.mark.parametrize("prompt", [
+    "Write a poem about cats.\nKeep it short;\nmake it rhyme;\nadd a title;",
+    "# Title\n# Subtitle\n# Another\nSummarize the notes.",
+    "Total = price + tax\nCompute this for me.\nThanks",
+])
+def test_pastedSpans_skip_code_lookalikes(prompt):
+    assert pastedSpans(prompt) == []

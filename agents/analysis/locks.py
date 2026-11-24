@@ -73,7 +73,7 @@ FALLBACK_STOP_WORDS = frozenset({
 
 @dataclass(frozen=True)
 class Lock:
-    kind: str #"code block", "inline code", "url", "pasted", "quoted", "constraint", "step" or "number"
+    kind: str #"code block", "inline code", "url", "pasted", "quoted", "framing", "constraint", "step" or "number"
     text: str
     context: str = "" #for numbers: the sentence it came from, so the reason says which number
 
@@ -150,6 +150,38 @@ MAX_WORDS_FINAL_REQUEST = 60
 MIN_WORDS_BEFORE_END_MARKER = 30
 #Most words before a material label for it to open the prompt, so the request comes after the material
 MAX_WORDS_BEFORE_OPENING_LABEL = 5
+
+#A line of code pasted without a fence (pastedSpans 6). Case-sensitive, so a prose line starting "Return the list"
+#isn't code. Strong lines are what code looks like and prose doesn't: a PHP tag, a $variable, an import, a definition,
+#an assignment ("x = 1", "lm1 <- lm(...)"), or a call opening the line ("print(x)", "mail($to);")
+UNFENCED_CODE_LINE_RE = re.compile(
+    r"^[ \t]*(?:<\?php\b|\?>[ \t]*$|\$\w+|@\w+(?:\(|[ \t]*$)|(?:import|from)[ \t]+[\w.]+(?:[ \t]+(?:import|as)\b|[ \t]*;?[ \t]*$)"
+    r"|def[ \t]+\w+[ \t]*\(|class[ \t]+\w+[ \t]*[:({]|function[ \t]*\w*[ \t]*\(|#include\b"
+    r"|(?:const|let|var)[ \t]+\w+[ \t]*=|(?:public|private|protected|static)[ \t]+[\w<>\[\]]+[ \t]+\w+[ \t]*[({=;]"
+    r"|[A-Za-z_][\w.]*(?:\[[^\]\n]*\])?[ \t]*(?:[-+*/%.:]?=(?!=)|<-)[ \t]*\S"
+    r"|(?:echo|print|return|puts)[ \t]+[^\n]*;[ \t]*$"
+    r"|[A-Za-z_][\w.]*\([^\n]*\)[ \t]*;?[ \t]*$)", re.MULTILINE)
+#A line that only belongs to code next to strong lines: a comment, a closing bracket, or a line ending in ";" or "{".
+#A run of these alone (a list with ";" after each item, "# Heading" lines) isn't code
+CODE_CONTINUATION_LINE_RE = re.compile(r"^[ \t]*(?://|/\*|\*|#[ \t]|[}\])]+[;,]?[ \t]*$|[^\n]*[;{][ \t]*$)")
+#Least lines, and least strong ones among them, for a run of lines to be pasted code
+MIN_UNFENCED_CODE_LINES = 3
+MIN_STRONG_CODE_LINES = 2
+
+#A line that says what the block after it is ("Here's my attempt at rewriting the prompt:", "And here's an example
+#in Python:"): without it the model reads the block as something else, a prompt to carry out instead of one to review,
+#or finished code as code to change. Only a whole line or sentence ending in a colon at the end of its line
+FRAMING_RE = re.compile(
+    r"(?:^|(?<=[.!?])[ \t]+)((?:(?:and|so|also|then|now),?[ \t]+)?"
+    r"(?:here(?:'s|[ \t]+is|[ \t]+are)|below[ \t]+(?:is|are)|the[ \t]+following[ \t]+(?:is|are)|attached[ \t]+(?:is|are))"
+    r"\b[^\n.!?:]*:)[ \t]*$", re.IGNORECASE | re.MULTILINE)
+#Framing that only introduces the person's own request ("Here's what I need:", "Here is my question:"): it's
+#preamble, so it may still be cut
+REQUEST_FRAMING_RE = re.compile(
+    r"\bhere(?:'s|\s+is|\s+are)\s+(?:what\s+i\b|how\s+i\b|my\s+(?:question|request|ask)\b|the\s+(?:deal|thing)\b)",
+    re.IGNORECASE)
+#Most words in a framing line, so a long request that happens to end in a colon stays editable
+MAX_FRAMING_WORDS = 20
 
 #Whether a label at index starts the prompt, a line, or a sentence ("...? Answer according to:")
 def labelAtBoundary(text: str, index: int) -> bool:
@@ -228,8 +260,12 @@ def trimSpan(text: str, start: int, end: int) -> tuple[int, int] | None:
 * 5. An unlabeled article (at least MIN_WORDS_UNLABELED_MATERIAL words, in a prompt of MIN_WORDS_UNLABELED_PROMPT)
 *    followed by a last line or sentence that asks about it, when the article's first sentence doesn't ask the model
 *    for anything (REQUEST_START_RE, ADDRESSES_MODEL_RE): a request with a long brief stays editable.
-* 6. Read with code blocks masked, so a label inside code isn't a start; a span may run over a code block.
-* 7. Returns (start, end) offsets into prompt, sorted, with overlapping spans merged; empty when there's none.
+* 6. Code pasted without a fence (unfencedCode): from the first line of a run of code lines to where the request after
+*    it starts (materialEnd: a last line or sentence that asks for something stays editable), else the end of the
+*    prompt, so prose between pasted code blocks (an explanation of each example) is locked with them. Found whatever
+*    the other rules find.
+* 7. Read with code blocks masked, so a label inside code isn't a start; a span may run over a code block.
+* 8. Returns (start, end) offsets into prompt, sorted, with overlapping spans merged; empty when there's none.
 *    Erring toward a span only costs savings (its words can't be cut), never meaning, so the rules lean wide.
 """
 def pastedSpans(prompt: str) -> list[tuple[int, int]]:
@@ -250,13 +286,45 @@ def pastedSpans(prompt: str) -> list[tuple[int, int]]:
             spans.append(trimSpan(prompt, label.end(), len(prompt)))
     spans = [span for span in spans if span]
     if not spans:
-        marker = MATERIAL_END_RE.search(text)
-        if marker and marker.group(0).lower().startswith("based") and \
-                len(text[:marker.start()].split()) >= MIN_WORDS_BEFORE_END_MARKER:
-            spans.append(trimSpan(prompt, 0, marker.start()))
-        else:
-            spans.append(unlabeledArticle(prompt, text))
+        spans.append(fallbackSpan(prompt, text))
+    code = unfencedCode(text)
+    if code is not None:
+        spans.append(trimSpan(prompt, code, materialEnd(text, code, requestFollows=True)))
     return mergeSpans([span for span in spans if span])
+
+#pastedSpans 4 and 5, read only when no label or reference found material
+def fallbackSpan(prompt: str, text: str) -> tuple[int, int] | None:
+    marker = MATERIAL_END_RE.search(text)
+    if marker and marker.group(0).lower().startswith("based") and \
+            len(text[:marker.start()].split()) >= MIN_WORDS_BEFORE_END_MARKER:
+        return trimSpan(prompt, 0, marker.start())
+    return unlabeledArticle(prompt, text)
+
+"""
+* @brief Where code pasted without a fence starts, as an offset into text (code blocks already masked), or None.
+* @post
+* 1. A run is consecutive lines that are each code (UNFENCED_CODE_LINE_RE) or belong next to it
+*    (CODE_CONTINUATION_LINE_RE). A blank line inside a run doesn't end it when code follows it.
+* 2. The first run with at least MIN_UNFENCED_CODE_LINES lines, MIN_STRONG_CODE_LINES of them strong, counts.
+* 3. Returns the offset of its first line's first character.
+"""
+def unfencedCode(text: str) -> int | None:
+    runStart, lines, strong = None, 0, 0
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        content = line.rstrip("\n")
+        isStrong = bool(UNFENCED_CODE_LINE_RE.match(content))
+        if isStrong or CODE_CONTINUATION_LINE_RE.match(content):
+            if runStart is None:
+                runStart = offset
+            lines += 1
+            strong += isStrong
+            if lines >= MIN_UNFENCED_CODE_LINES and strong >= MIN_STRONG_CODE_LINES:
+                return runStart
+        elif content.strip():
+            runStart, lines, strong = None, 0, 0
+        offset += len(line)
+    return None
 
 #pastedSpans 5: an unlabeled article and a last line or sentence that asks about it, or None
 def unlabeledArticle(prompt: str, text: str) -> tuple[int, int] | None:
@@ -346,12 +414,35 @@ def shorten(text: str) -> str:
     return textwrap.shorten(" ".join(text.split()), width=80, placeholder="...")
 
 """
+* @brief The lines of a prompt that say what the block after them is (FRAMING_RE), for the "framing" lock.
+* @post
+* 1. A whole line, or the last sentence of one, that starts "Here's", "Here is/are", "Below is/are", "The following
+*    is/are" or "Attached is/are" (an "And"/"So"/"Also"... may come first) and ends in a colon at the end of the line.
+* 2. Not one that only introduces the person's own request (REQUEST_FRAMING_RE: "Here's what I need:"), one over
+*    MAX_FRAMING_WORDS words, one inside a code block, or one inside a pasted span (spans), which is locked already.
+* 3. Returned in order, as written.
+"""
+def framingLines(prompt: str, spans: list[tuple[int, int]]) -> list[str]:
+    text = CODE_BLOCK_RE.sub(lambda match: "x" * len(match.group(0)), prompt)
+    lines = []
+    for match in FRAMING_RE.finditer(text):
+        line = match.group(1).strip()
+        start = match.start(1)
+        if (REQUEST_FRAMING_RE.search(line) or len(line.split()) > MAX_FRAMING_WORDS
+                or any(begin <= start < end for begin, end in spans)):
+            continue
+        lines.append(line)
+    return lines
+
+"""
 * @brief Finds the parts of a prompt that an optimized rewrite must keep.
 * @post
 * 1. Code blocks, inline code and URLs are locked exactly.
 * 2. Each span of pasted material (pastedSpans) is locked word for word, and so is the text inside each quote
 *    outside findPastedMaterial's. Editing either does the task instead of leaving it to the model ("make this sentence
 *    concise: ..." with the sentence already shortened). Spacing and quote style may change.
+* 2b. Each line that says what the block after it is (framingLines: "Here's my attempt at rewriting the prompt:") is
+*    locked word for word, outside pasted spans.
 * 3. Sentences with a rule word (must, never, always, do not...) are locked as constraints.
 *    Code blocks are removed first, so code doesn't count as a sentence.
 * 4. A constraint that repeats an earlier one is skipped, so deduplicating rules stays allowed.
@@ -368,10 +459,12 @@ def extractLocks(prompt: str) -> list[Lock]:
     locks += [Lock("inline code", code) for code in INLINE_CODE_RE.findall(prose)]
     locks += [Lock("url", url.rstrip(URL_TRAILING_PUNCTUATION)) for url in URL_RE.findall(prose)]
 
-    locks += [Lock("pasted", prompt[start:end]) for start, end in pastedSpans(prompt)]
+    spans = pastedSpans(prompt)
+    locks += [Lock("pasted", prompt[start:end]) for start, end in spans]
     beforeMaterial = CODE_BLOCK_RE.sub("\n", prompt[:findPastedMaterial(prompt)])
     locks += [Lock("quoted", quote.group(0)[1:-1]) for quote in QUOTE_RE.finditer(beforeMaterial)
               if quote.group(0)[1:-1].strip()]
+    locks += [Lock("framing", line) for line in framingLines(prompt, spans)]
 
     seenRules: list[set[str]] = []
     for sentence in splitSentences(prose):
@@ -476,6 +569,9 @@ def findBrokenLocks(prompt: str, rewrite: str) -> list[str]:
                            f'word): "{shorten(lock.text)}"')
         elif lock.kind == "quoted" and not containsVerbatim(rewrite, lock.text):
             reasons.append(f'quoted text changed or dropped (copy it word for word): "{shorten(lock.text)}"')
+        elif lock.kind == "framing" and not containsVerbatim(rewrite, lock.text):
+            reasons.append(f'framing line changed or dropped (it says what the text after it is, so copy it word for '
+                           f'word): "{shorten(lock.text)}"')
         elif lock.kind == "constraint":
             reason = checkConstraint(lock.text, rewriteSentences)
             if reason:

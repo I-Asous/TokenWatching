@@ -174,3 +174,36 @@ def test_closing_thanks_after_material_may_be_dropped():
 ])
 def test_findPastedMaterial_skips_what_isnt_pasted(prompt):
     assert locks.findPastedMaterial(prompt) is None
+
+#A line saying what the block after it is ("Here's my attempt at rewriting the prompt:") is locked word for word:
+#without it the model carries out the block instead of reviewing it (m0-baseline: hf-605888, hf-430033)
+ATTEMPT_PROMPT = ("Here's my attempt at rewriting the prompt:\n\nAs storms grow stronger, cities need better drainage. "
+                  "Your task is to design a Python tool that predicts street flooding.")
+
+def test_extractLocks_finds_framing_lines():
+    prompt = ("How do I add an interaction term in Python?\nHere's the modified R code with interaction terms:\n"
+              "lm1 <- lm(y ~ x1 * x2, data = mydata)\nAnd here's an example in Python:\nprint('model')")
+    assert [lock.text for lock in extractLocks(prompt) if lock.kind == "framing"] == [
+        "Here's the modified R code with interaction terms:", "And here's an example in Python:"]
+
+def test_dropped_framing_line_is_caught():
+    reasons = findBrokenLocks(ATTEMPT_PROMPT, ATTEMPT_PROMPT.split("\n\n", 1)[1])
+    assert reasons == ['framing line changed or dropped (it says what the text after it is, so copy it word for word): '
+                       '"Here\'s my attempt at rewriting the prompt:"']
+    assert findBrokenLocks(ATTEMPT_PROMPT, ATTEMPT_PROMPT.replace("Here's my attempt at rewriting the prompt:",
+                                                                  "My rewritten prompt:"))
+
+def test_kept_framing_line_passes():
+    assert findBrokenLocks(ATTEMPT_PROMPT, ATTEMPT_PROMPT.replace("As storms grow stronger, cities need better "
+                                                                  "drainage. ", "")) == []
+
+#Framing that only introduces the person's own request is preamble, and a long request ending in a colon isn't framing
+@pytest.mark.parametrize("prompt", [
+    "Here's what I need:\nWrite a poem about cats.",
+    "Here is my question:\nWhy is the sky blue?",
+    ("Here is a long description of everything I would like you to keep in mind while you write the onboarding "
+     "guide for our new hires next week:\nBe friendly."),
+    "Write a haiku about rain:\nmake it sad.",
+])
+def test_extractLocks_skips_what_isnt_framing(prompt):
+    assert not [lock for lock in extractLocks(prompt) if lock.kind == "framing"]

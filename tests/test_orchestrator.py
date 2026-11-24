@@ -411,6 +411,11 @@ def test_buildMustPreserve():
     assert "number: 2" in items
     assert not any("example.com" in item or "def add" in item for item in items)
 
+#A framing line is listed to copy word for word, so the Optimizer keeps it before its first attempt
+def test_buildMustPreserve_lists_framing_lines():
+    items = orchestrator.buildMustPreserve("Here's my attempt at rewriting the prompt:\n\nDesign a flood-alert tool.")
+    assert "framing text (copy it word for word, don't edit it): \"Here's my attempt at rewriting the prompt:\"" in items
+
 #Tone, length, format and audience come last, a repeated one as a single line the Optimizer can say once
 def test_buildMustPreserve_lists_style():
     prompt = "Explain TCP to a beginner. Keep it short. It shouldn't be long."

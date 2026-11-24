@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from agents.llm.calls import createMessage, promptCacheTtl, OnCall
 from agents.validate.lessons import renderLessons
 from agents.observability.tracing import traceable, traceClient, withoutInputs
+from agents.text.nlp import loadNlp, parse
 
 #While the person waits. A hung call raises APITimeoutError, which the orchestrator catches. One retry (the SDK
 #default is 2) covers a dropped connection or an overloaded API without tripling the wait. traceClient records the
@@ -36,6 +37,25 @@ VALIDATOR_RETRY_MAX_TOKENS = 8192
 #caches prefixes from 512 tokens. How long they're kept is calls.promptCacheTtl, like the Optimizer's: each person's
 #calls only read their own cache. Before caching, every call paid full price for the prefix, ~28% of the pipeline's
 #spend in phase10
+
+#A "minor" item that names a content word the rewrite dropped is a meaningful loss (escalateDropped). The Validator
+#often spots a real loss and grades it minor, so the rewrite passed anyway: "integration" cut from "integration and
+#deployment", an explanatory sentence cut from pasted material (m0-baseline: hf-639101, hf-740270). Set False to
+#trust the Validator's severities as before, if calibration shows too many good rewrites failed
+ESCALATE_DROPPED_CONTENT = True
+#Parts of speech a dropped word must have in the original to escalate: what the request is about or asks for.
+#Adjectives and adverbs aren't, so a dropped intensifier ("really friendly" -> "friendly") stays minor
+ESCALATE_PARTS_OF_SPEECH = frozenset({"NOUN", "PROPN", "VERB"})
+#Words a rewrite drops without losing anything: politeness, hedges and request wrappers ("kind of cozy", "I was
+#wondering if you could help"). Kept here, not taken from the Auditor, since a stage doesn't import another
+NEVER_ESCALATE = frozenset({
+    "please", "thank", "thanks", "appreciate", "help", "hope", "wonder", "mind", "bother", "sorry", "kind", "sort",
+    "bit", "lot", "thing", "stuff", "way", "want", "need", "like", "love", "know", "think", "try", "let", "get",
+    "make", "go", "come", "look", "see", "say", "tell", "ask", "give", "use", "be", "have", "do", "can", "will",
+    "would", "could", "should", "may", "might", "must", "question", "request", "prompt", "answer", "response",
+})
+#Shortest word that can escalate an item
+MIN_ESCALATE_WORD_LENGTH = 3
 
 #The Validator's reply was cut off, refused or not a valid verdict. Raised instead of failing the rewrite:
 #that would fail it silently and send the Optimizer a reason that says nothing about the rewrite
@@ -228,13 +248,17 @@ def buildUserMessage(originalPrompt: str, optimizedPrompt: str, typeRules: str =
 *    minor ones are added after them, marked as not failing it. The trace lists both by severity (or says nothing
 *    was lost), so the stored validation shows why it passed or failed.
 * 5. A tuple of (score, passed, reason, reactTrace) is returned.
+* 6. With both prompts (original and rewrite) and ESCALATE_DROPPED_CONTENT, a minor item naming a word the rewrite
+*    dropped (escalateDropped) counts as meaningful, so it fails the rewrite and the Optimizer is told to restore it.
 """
-def parseVerdict(reply: str) -> tuple[int, bool, str, str]:
+def parseVerdict(reply: str, original: str = "", rewrite: str = "") -> tuple[int, bool, str, str]:
     try:
         verdict = Verdict.model_validate_json(reply)
     except ValidationError as error:
         raise ValidatorReplyError(f"Validator reply isn't a valid verdict: {error}") from error
     lost = [(item.requirement.strip(), item.severity) for item in verdict.lost if item.requirement.strip()]
+    if ESCALATE_DROPPED_CONTENT and original and rewrite:
+        lost = escalateDropped(lost, original, rewrite)
     meaningful = [requirement for requirement, severity in lost if severity == "meaningful"]
     minor = [requirement for requirement, severity in lost if severity == "minor"]
     passed = not meaningful
@@ -253,6 +277,39 @@ def parseVerdict(reply: str) -> tuple[int, bool, str, str]:
     reactTrace = " | ".join(traceParts) or "Nothing lost."
     return score, passed, reason, reactTrace
  
+#Lowercase lemmas of a text's words, and of those that are ESCALATE_PARTS_OF_SPEECH, read with the shared spaCy model
+def lemmas(text: str) -> tuple[set[str], set[str]]:
+    doc = parse(text)
+    every = {token.lemma_.lower() for token in doc if token.is_alpha} | {token.lower_ for token in doc if token.is_alpha}
+    content = {token.lemma_.lower() for token in doc if token.is_alpha and token.pos_ in ESCALATE_PARTS_OF_SPEECH}
+    return every, content
+
+"""
+* @brief Raises a minor item to meaningful when it names a word the rewrite dropped.
+* @post
+* 1. A dropped word is a noun, proper noun or verb in the original (ESCALATE_PARTS_OF_SPEECH) whose lemma isn't
+*    anywhere in the rewrite, at least MIN_ESCALATE_WORD_LENGTH letters, not a stop word and not in NEVER_ESCALATE.
+* 2. A minor item escalates when one of its own words (as written or as a lemma) is a dropped word. Meaningful items
+*    are kept as they are, and so is every item without spaCy (the model isn't installed).
+* 3. Returns the items in order, as (requirement, severity) pairs.
+"""
+def escalateDropped(lost: list[tuple[str, str]], original: str, rewrite: str) -> list[tuple[str, str]]:
+    nlp = loadNlp()
+    if nlp is None or not any(severity == "minor" for _, severity in lost):
+        return lost
+    _, originalContent = lemmas(original)
+    rewriteWords, _ = lemmas(rewrite)
+    dropped = {word for word in originalContent - rewriteWords
+               if len(word) >= MIN_ESCALATE_WORD_LENGTH and word not in NEVER_ESCALATE and word not in nlp.Defaults.stop_words}
+    if not dropped:
+        return lost
+    escalated = []
+    for requirement, severity in lost:
+        if severity == "minor" and lemmas(requirement)[0] & dropped:
+            severity = "meaningful"
+        escalated.append((requirement, severity))
+    return escalated
+
 """
 * @brief Sends both prompt versions to Claude for a quality comparison.
 * @post
@@ -293,7 +350,7 @@ def callValidatorLLM(originalPrompt: str, optimizedPrompt: str, typeRules: str =
     reply = "".join(block.text for block in response.content if block.type == "text")
     if response.stop_reason in ("max_tokens", "refusal") or not reply.strip():
         raise ValidatorReplyError(f"Validator reply unusable (stop reason: {response.stop_reason})")
-    return parseVerdict(reply)
+    return parseVerdict(reply, originalPrompt, optimizedPrompt)
  
 """
 * @brief Executes the full validation process comparing an original

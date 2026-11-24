@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 #already says to copy them exactly, and repeating a long code block would cost more than it saves
 PRESERVE_LOCK_KINDS = ("constraint", "number")
 #Listed shortened, as a pointer into the prompt: the Optimizer copies them from there, so repeating them in full isn't needed
-VERBATIM_LOCK_KINDS = ("pasted", "quoted")
+VERBATIM_LOCK_KINDS = ("pasted", "quoted", "framing")
 #A prompt shorter than this rarely has MIN_TOKENS_SAVED to cut, so it isn't worth an Optimizer call. Tune on real runs
 MIN_TOKENS_FOR_OPTIMIZER = 15
 #Under this many tokens, only an issue naming words a rewrite can cut (auditor.cuttableIssues: filler, wordy phrases,
