@@ -8,7 +8,7 @@ from anthropic import APIError
 from agents.audit.auditor import (auditPrompt, runRuleCheck, cuttableIssues, estimateRemovableTokens, AuditResult,
                             MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE, MIN_REMOVABLE_FOR_SHARE)
 from agents.rewrite.optimizer import (optimizePrompt, rewriteResult, recount, OptimizationResult, ChatMessage,
-                                      Rewrite, MAX_TOOL_TURNS, MAX_ASKED_QUESTIONS, userMessages)
+                                      Rewrite, MAX_TOOL_TURNS, MAX_ASKED_QUESTIONS, MAX_VALIDATIONS, userMessages)
 from agents.validate.validator import (validatePrompt, ValidationResult, ValidatorReplyError,
                                        VALIDATOR_RETRY_MAX_TOKENS)
 from agents.validate.lessons import selectLessons
@@ -23,6 +23,7 @@ from agents.llm.tokens import countTokens, localSaving, localTokenCount, DEFAULT
 from agents.pipeline.hooks import OrchestrationHooks
 from agents.pipeline.results import OrchestrationResult
 from agents.llm import redaction
+from agents.llm.calls import RunBudget, BudgetExhausted, runBudget
 from agents.observability.tracing import traceable, withoutInputs, addMetadata
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,14 @@ SKIP_TOO_SHORT = "tooShort" #under MIN_TOKENS_FOR_OPTIMIZER
 SKIP_NOTHING_CUTTABLE = "nothingCuttable" #no cuttable issue, and under MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
 SKIP_LOCAL_FINISHED = "localFinished" #the free local rewrite left nothing for the Optimizer (localIsFinished)
 GATE_SKIPS = (SKIP_TOO_SHORT, SKIP_NOTHING_CUTTABLE, SKIP_LOCAL_FINISHED)
+#What one run may spend on API requests (calls.RunBudget), checked before every Optimizer turn and Validator call.
+#The deadline bounds the person's wait: phase11 had p95 4.2 s and max 6.3 s with the LLM, while the per-call timeouts
+#and retries alone allowed ~200 s (4 Optimizer turns of 15 s x 2 attempts, 2 reviews of 10 s x 2 attempts, each
+#asked twice when cut off). Calls: every Optimizer turn plus every review and its one retry. Cost: ~10x the cold-cache
+#mean (~$0.001 a run, phase11 repriced), so only a runaway reaches it. Tune on real runs
+RUN_DEADLINE_SECONDS = 12.0
+RUN_MAX_CALLS = MAX_TOOL_TURNS + 2 * MAX_VALIDATIONS
+RUN_MAX_COST_USD = 0.01
 
 """
 * @brief Lists what a rewrite of this prompt must keep, for the Optimizer's message.
@@ -214,8 +223,9 @@ def localIsFinished(localResult: OptimizationResult, skipChecks: frozenset[str])
 *    Validator with the prompt type's rules.
 * 3. Every validation is added to attempts, and a passed one to accepted (by rewrite text): runPipeline returns
 *    a rewrite only if it's there. A failed one goes back to the Optimizer as the refusal, in the same conversation.
-* 4. A failed Validator call (or an unusable reply, ValidatorReplyError) sets apiFailed and is raised, so the
-*    run's error says the Validator failed.
+* 4. A failed Validator call (or an unusable reply, ValidatorReplyError, or a review the run's budget couldn't cover,
+*    BudgetExhausted) sets apiFailed and is raised, so the run's error says the Validator failed.
+* 4b. Words the rewrite adds (rewrite.added, optimizer.addedWords) are passed to the Validator to look at.
 * 5. The Overseer's lessons (agents/validate/lessons.py) that best fit the prompt are picked once, locally, on the first
 *    Validator call and sent with every review of this request. None are sent when VALIDATOR_LESSONS is off.
 """
@@ -249,8 +259,8 @@ class SubmissionValidator:
             if self.lessons is None:
                 self.lessons = selectLessons(self.prompt, self.promptTypes)
             try:
-                validation = self.review(draft.optimizedPrompt)
-            except (APIError, ValidatorReplyError):
+                validation = self.review(draft.optimizedPrompt, rewrite.added)
+            except (APIError, ValidatorReplyError, BudgetExhausted):
                 self.apiFailed = True
                 raise
         self.hook.saveValidation(validation)
@@ -263,9 +273,12 @@ class SubmissionValidator:
     #One Validator review. A reply it couldn't use (cut off at max_tokens or refused, ValidatorReplyError) is asked
     #once more, with more room, before it's raised: raising ends the Optimizer's run and throws away the draft it
     #paid for. A failed API call (APIError) isn't retried here; the SDK already retried it
-    def review(self, rewrite: str) -> ValidationResult:
+    def review(self, rewrite: str, added: list[str] = ()) -> ValidationResult:
         request = {"typeRules": self.typeRules, "onCall": self.hook.saveLLMCall, "lessons": self.lessons,
                    "conversation": self.conversation}
+        #Only sent when there are any, so a call (and a test's fake) without them looks as before
+        if added:
+            request["added"] = list(added)
         try:
             return validatePrompt(self.prompt, rewrite, **request)
         except ValidatorReplyError as error:
@@ -421,6 +434,10 @@ def acceptLocal(prompt: str, localResult: OptimizationResult, auditResult: Audit
 *    whatever the prompt's length or audit issues (auditGate), and even when the local rewrite looks finished
 *    (localIsFinished), on the same turn budget a prompt sent for a look gets when nothing cuttable was flagged.
 *    The safety rules still apply: a type that may not be optimized or a prompt that isn't English never reaches it.
+* 7b. The run's API requests share one budget (RUN_DEADLINE_SECONDS, RUN_MAX_CALLS, RUN_MAX_COST_USD, calls.RunBudget):
+*    no request starts too close to the deadline or past either cap, and none may run past the deadline. One that
+*    can't start ends the Optimizer's run like a failed call (4): the free result or the original comes back, with
+*    error "Run budget used up: ...".
 * 8. Every Claude request the run makes has the prompt's and the conversation's private values (secrets, emails, phone
 *    numbers..., agents/llm/redaction.py) replaced with placeholders, and the replies get the values back, so the
 *    Optimizer and the Validator never see them. Everything local (audit, edits, lock check, the result) uses the
@@ -435,7 +452,8 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
                 forceOptimizer: bool = False) -> OrchestrationResult:
     conversation = conversation or []
     texts = [text for message in conversation for text in (message.content, message.prompt, *message.questions)]
-    with redaction.session(prompt, *texts):
+    with redaction.session(prompt, *texts), runBudget(RunBudget.start(RUN_DEADLINE_SECONDS, RUN_MAX_CALLS,
+                                                                      RUN_MAX_COST_USD)):
         return runStages(prompt, target, hook, conversation, llm, inputTokenRate, attachments, freeResultShown,
                          forceOptimizer)
 
@@ -593,9 +611,10 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
                                             attachments=attachments,
                                             maxTurns=MAX_TURNS_FOR_A_LOOK if onlyForALook else MAX_TOOL_TURNS,
                                             findings=auditResult.findings)
-    except (APIError, ValidatorReplyError) as apiError:
+    except (APIError, ValidatorReplyError, BudgetExhausted) as apiError:
         agent = "Validator" if submissionValidator.apiFailed else "Optimizer"
-        error = f"{agent} call failed: {apiError}"
+        error = (f"Run budget used up: {apiError}" if isinstance(apiError, BudgetExhausted)
+                 else f"{agent} call failed: {apiError}")
         logger.warning("%s, returning the original prompt", error)
         optimizationResult = None
 

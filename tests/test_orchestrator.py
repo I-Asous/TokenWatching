@@ -14,6 +14,7 @@ from agents.audit.auditor import AuditResult, ADVERBS_ISSUE, TOKEN_RATIO_ISSUE
 from agents.rewrite.optimizer import (OptimizationResult, ChatMessage, Rewrite, ToolContext, findSubmissionProblems, refuse,
                               MAX_TOOL_TURNS, MAX_VALIDATIONS, MAX_REFUSALS_OF_A_KIND, REFUSAL_SAVING)
 from agents.validate.validator import ValidationResult, ValidatorReplyError
+from agents.llm.calls import BudgetExhausted, currentBudget
 from agents.analysis.prompt_types import PROFILES
 #The real local rewrite and filler check, for the tests that turn them back on
 from agents.rewrite.local import localRewrite as realLocalRewrite, isFillerOnlyEdit as realIsFillerOnlyEdit
@@ -1258,3 +1259,35 @@ def test_runPipeline_passes_findings_to_the_optimizer(fakeAgents, monkeypatch):
                                     findings=[finding]))
     orchestrator.runPipeline(PROMPT)
     assert fake.offers[0]["findings"] == [finding]
+
+
+#Every run has a budget while the Optimizer works, and one used up falls back like a failed call, saying so
+def test_runPipeline_budget_used_up_returns_original(fakeAgents, monkeypatch):
+    fake = fakeAgents(issues=["filler"])
+    budgets = []
+    def outOfBudget(prompt, issues, target, rejectedAttempts=None, mustPreserve=None, typeRules="", **offers):
+        budgets.append(currentBudget.get())
+        raise BudgetExhausted("optimizer call not started: 1.0 s left before the run's deadline")
+    monkeypatch.setattr(orchestrator, "optimizePrompt", outOfBudget)
+    result = orchestrator.runPipeline(PROMPT)
+
+    [budget] = budgets
+    assert budget.maxCalls == orchestrator.RUN_MAX_CALLS and budget.maxCostUsd == orchestrator.RUN_MAX_COST_USD
+    assert budget.remaining() <= orchestrator.RUN_DEADLINE_SECONDS
+    assert currentBudget.get() is None
+    assert fake.validatorCalls == []
+    assert result.finalPrompt == PROMPT and result.wasOptimized is False
+    assert result.error.startswith("Run budget used up")
+
+#Words a draft added are passed to the Validator to look at
+def test_submission_validator_passes_added_words(fakeAgents, monkeypatch):
+    fakeAgents(issues=["filler"])
+    seen = []
+    def validatePrompt(originalPrompt, optimizedPrompt, **kwargs):
+        seen.append(kwargs.get("added"))
+        return ValidationResult(originalPrompt, optimizedPrompt, 10, True, "Fine.")
+    monkeypatch.setattr(orchestrator, "validatePrompt", validatePrompt)
+    validate = orchestrator.SubmissionValidator(PROMPT, "chatgpt", "", RecordingHooks(), [])
+    validate(orchestrator.Rewrite("Write a formal short story about a dragon.", added=["formal"],
+                                  warnings=["words added that the original doesn't have: formal"]))
+    assert seen == [["formal"]]

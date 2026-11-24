@@ -283,6 +283,31 @@ def collapseBlankLines(text: str) -> str:
 def contentStems(text: str) -> set[str]:
     return {stripSuffix(word) for word in (word.lower() for word in WORD_RE.findall(text)) if word not in STOP_WORDS}
 
+#Prepositions that tie a word to the request: what language, for whom, in what form, about what
+RELATION_PREPOSITIONS = frozenset({"in", "into", "for", "to", "as", "with", "using", "about", "on", "from", "like",
+                                   "by", "at", "via", "per"})
+#Words searched after a preposition for its object, past determiners and other stop words ("in the answer")
+RELATION_WINDOW = 3
+
+"""
+* @brief The (preposition, content stem) pairs in a text: "Answer in Spanish" -> {("in", "spanish")}.
+* @post
+* 1. Each preposition in RELATION_PREPOSITIONS is paired with the first content word (contentStems' stem) within
+*    RELATION_WINDOW words after it, skipping stop words. One with no content word in reach adds nothing.
+* 2. Read on words alone, no parse: it only has to tell "in Spanish" from "the Spanish names ... in the answer".
+"""
+def relationPairs(text: str) -> set[tuple[str, str]]:
+    words = [word.lower() for word in WORD_RE.findall(text)]
+    pairs = set()
+    for index, word in enumerate(words):
+        if word not in RELATION_PREPOSITIONS:
+            continue
+        following = (later for later in words[index + 1:index + 1 + RELATION_WINDOW] if later not in STOP_WORDS)
+        target = next(following, None)
+        if target is not None:
+            pairs.add((word, stripSuffix(target)))
+    return pairs
+
 """
 * @brief Tells whether a submission only deleted words the rewrite still says, so it can skip the Validator.
 * @post
@@ -292,7 +317,11 @@ def contentStems(text: str) -> set[str]:
 *    the Validator, since "format" and "list" are gone; "Make it short." after "Keep it short." doesn't.
 * 3. A deletion holding a number, a question, a negation or another qualifier (QUALIFIERS: "only", "all",
 *    "too") is never covered, however its other words repeat.
-* 4. A deletion can still drop a task made of repeated words ("Write the parser." after "Write tests for the
+* 4. Each word a preposition ties to the request (relationPairs: "in Spanish", "for experts") must be tied the same
+*    way in the rewrite. The words alone aren't enough: "Answer in Spanish." deleted before "Keep the Spanish
+*    product names unchanged in the answer." leaves "answer" and "Spanish" in the rewrite but drops the language
+*    of the answer, and no local check reads that (style.py's check reads the rewrite word by word).
+* 5. A deletion can still drop a task made of repeated words ("Write the parser." after "Write tests for the
 *    parser."); findRewriteProblems' task check (intent.py) must pass before this is trusted, as it does in
 *    submit_rewrite before any review.
 """
@@ -300,6 +329,7 @@ def deletionsAreCovered(applied: AppliedEdits) -> bool:
     if applied.replaced or not applied.deleted or applied.problems:
         return False
     kept = contentStems(applied.text)
+    keptRelations = relationPairs(applied.text)
     for span in applied.deleted:
         words = [word.lower() for word in WORD_RE.findall(span)]
         if span.rstrip().endswith("?") or re.search(r"\d", span):
@@ -308,5 +338,7 @@ def deletionsAreCovered(applied: AppliedEdits) -> bool:
             return False
         content = contentStems(span)
         if not content or not content <= kept:
+            return False
+        if not relationPairs(span) <= keptRelations:
             return False
     return True

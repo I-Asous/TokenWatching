@@ -33,10 +33,11 @@ def structure_response(result, user_id: str, run_id=None, optimized_prompt_id=No
                                 score=result.qualityScore, passed=result.passed,
                                 reasoning=result.reasoning, react_trace=result.reactTrace)
 
-    # input_tokens counts cache reads and writes too; cost already prices them at their own rates
+    # input_tokens counts cache reads and writes too (also saved on their own); cost already prices them at their own rates
     if isinstance(result, LLMCall):
         return LlmCallInsert(user_id=user_id, run_id=run_id, agent=result.agent, model=result.model,
                              input_tokens=result.inputTokens, output_tokens=result.outputTokens,
+                             cache_read_tokens=result.cacheReadTokens, cache_write_tokens=result.cacheWriteTokens,
                              cost=result.cost, latency_ms=result.latencyMs,
                              succeeded=result.succeeded, error_message=result.error)
     

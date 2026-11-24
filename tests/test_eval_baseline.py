@@ -235,6 +235,62 @@ def test_summarize_costs():
     assert eval_baseline.summarize(records[1:], pricing)["breakEvenSends"] is None
 
 
+COLD_PRICING = ({"m": {"input_tokens": 1.0, "output_tokens": 0.0, "cache_read_input_tokens": 0.1,
+                       "cache_creation_input_tokens": 1.25, "cache_creation_1h_input_tokens": 2.0}}, 0.0)
+
+
+def coldRecord(callsPerAgent: dict, read: int, written: int = 0, **extra) -> dict:
+    usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": read,
+             "cache_creation_input_tokens": written, "cache_creation_1h_input_tokens": 0}
+    return {"id": "x", "category": "filler", "expect": None, "outcome": "optimized", "tokensSaved": 0,
+            "originalTokens": 10, "percentSaved": 0.0, "missingMustKeep": [], "rewriteProblems": [],
+            "attemptPassed": [], "latencyMs": 1000, "llmCalls": sum(callsPerAgent.values()),
+            "optimizerTurns": callsPerAgent.get("optimizer", 0), "validatorCalls": callsPerAgent.get("validator", 0),
+            "callErrors": [], "callsPerAgent": callsPerAgent, "tokensPerModel": {"m": usage}, **extra}
+
+
+#Each agent's prefix is read off runs with one call per agent and no cache writes, the second agent by difference
+def test_inferPrefixes_reads_each_agents_prefix():
+    records = [coldRecord({"optimizer": 1}, 4896), coldRecord({"optimizer": 1}, 4896),
+               coldRecord({"optimizer": 1, "validator": 1}, 6203),
+               coldRecord({"optimizer": 2, "validator": 1}, 11099, written=900)]
+    assert eval_baseline.inferPrefixes(records) == {"optimizer": 4896, "validator": 1307}
+
+
+#Without callUsage, each agent called moves its prefix from read to write once; later turns keep their reads
+def test_coldCacheUsage_moves_each_agents_prefix_once():
+    record = coldRecord({"optimizer": 2, "validator": 1}, 11099, written=900)
+    usage, source = eval_baseline.coldCacheUsage(record, {"optimizer": 4896, "validator": 1307})
+    assert source == "inferred"
+    assert usage["m"]["cache_read_input_tokens"] == 11099 - 4896 - 1307
+    assert usage["m"]["cache_creation_input_tokens"] == 900 + 4896 + 1307
+    assert eval_baseline.coldCacheUsage(record, {"optimizer": 4896})[1] == "unavailable"
+    assert eval_baseline.coldCacheUsage(coldRecord({}, 0), {})[1] is None
+
+
+#With callUsage, the first call of each agent has its own read moved, whatever its size
+def test_coldCacheUsage_uses_each_calls_own_usage():
+    calls = [{"agent": "optimizer", "model": "m", "cache_read_input_tokens": 5000},
+             {"agent": "optimizer", "model": "m", "cache_read_input_tokens": 5200},
+             {"agent": "validator", "model": "m", "cache_read_input_tokens": 1300}]
+    record = coldRecord({"optimizer": 2, "validator": 1}, 11500, callUsage=calls)
+    usage, source = eval_baseline.coldCacheUsage(record, {})
+    assert source == "perCall"
+    assert usage["m"]["cache_read_input_tokens"] == 5200
+    assert usage["m"]["cache_creation_input_tokens"] == 6300
+
+
+#The cold numbers sit next to the eval's own; a cold run costs more than the shared-cache one
+def test_summarize_prices_a_cold_cache():
+    records = [coldRecord({"optimizer": 1}, 100), coldRecord({"optimizer": 1, "validator": 1}, 140)]
+    summary = eval_baseline.summarize(records, COLD_PRICING)
+    assert summary["pipelineCostUsd"] == pytest.approx(24.0)  #240 reads at 0.1
+    assert summary["coldCacheSource"] == "inferred"
+    assert summary["coldCachePrefixTokens"] == {"optimizer": 100, "validator": 40}
+    assert summary["pipelineCostColdUsd"] == pytest.approx(300.0)  #240 writes at 1.25
+    assert summary["pipelineCostColdPerLLMRunUsd"] == pytest.approx(150.0)
+
+
 #Fake answering client: the answer's length depends on the prompt, so the three arms can be told apart
 def answerClient(outputs: dict[str, int], stopReason: str = "end_turn"):
     sent = []

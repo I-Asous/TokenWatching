@@ -99,6 +99,11 @@ def test_applyEdits_keeps_layout(prompt, edits, expected):
     ("Keep it short. Make it short.", [reword(2, "Make", "Keep")], False),
     #nothing deleted
     ("Keep it short.", [], False),
+    #every word is still there, but not what the preposition tied it to: the answer's language and the audience
+    ("Answer in Spanish. Keep the Spanish product names unchanged in the answer.", [delete(1)], False),
+    ("Write it for experts. Explain why experts disagree.", [delete(1)], False),
+    #the same tie repeated is still covered
+    ("Explain it in Spanish. Explain in Spanish.", [delete(2)], True),
 ])
 def test_deletionsAreCovered(prompt, edits, covered):
     assert deletionsAreCovered(applyEdits(prompt, edits)) is covered

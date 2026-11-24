@@ -6,13 +6,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from anthropic import Anthropic
 from pydantic import ValidationError
+from spacy.lang.en.stop_words import STOP_WORDS
 from agents.audit.auditor import estimateCost, AuditFinding, FINDING_REPEATED_REQUIREMENTS
-from agents.rewrite.edits import (Edit, EditSubmission, EDIT_SUBMISSION_SCHEMA, applyEdits, deletionsAreCovered,
-                          numberSentences)
+from agents.rewrite.edits import (Edit, EditSubmission, EDIT_SUBMISSION_SCHEMA, AppliedEdits, applyEdits,
+                                  deletionsAreCovered, numberSentences)
+from agents.text.nlp import parse
+from agents.text.sentences import WORD_RE
 #countTokens isn't used here any more (counts go through savingCounts), but callers and tests use optimizer.countTokens
 from agents.llm.tokens import (countTokens, estimateTokens, localTokenCount, localSaving,  # pylint: disable=unused-import
                                savingCounts, DEFAULT_TARGET)
-from agents.analysis.locks import findBrokenLocks, shorten
+from agents.analysis.locks import findBrokenLocks, shorten, stripSuffix
 from agents.analysis.intent import findIntentChanges
 from agents.analysis.vagueness import findDroppedOptions
 from agents.analysis.style import findDroppedStyle
@@ -212,6 +215,9 @@ class Rewrite:
     #rewrite with any always goes to the Validator, even a filler-only one
     warnings: list[str] = field(default_factory=list)
     reply: str = "" #what the Optimizer said to the person with it (the reply property)
+    #Words its replacements wrote that the prompt (and the conversation) doesn't have (addedWords). With a Validator,
+    #any make it a warning, and the Validator is told them
+    added: list[str] = field(default_factory=list)
 
 #Heads the numbered prompt at the end of the message
 PROMPT_HEADER = "PROMPT TO OPTIMIZE (numbered sentences for your edits):"
@@ -612,6 +618,139 @@ REVIEWABLE_PROBLEMS = ("constraint dropped:", "task dropped or changed:",
                        "what the task acts on was dropped or changed:",
                        "question dropped or turned into a different task:")
 
+#Parts of speech an added word must be to count: what a request is about or how it's described ("formal", "table",
+#"Python", "3"). Verbs and function words are how a rewrite says the same thing shorter ("Suggest", "Write")
+ADDED_PARTS_OF_SPEECH = frozenset({"NOUN", "PROPN", "ADJ", "NUM"})
+#Prefix for the warning an added word puts on a rewrite (findSubmissionProblems)
+ADDED_WARNING = "words added that the original doesn't have:"
+
+#Lowercase stems of every word, hyphenated words split, so "cozy-sounding" is known from "sounded kind of cozy"
+def wordStems(text: str) -> set[str]:
+    return {stripSuffix(part) for word in WORD_RE.findall(text.lower()) for part in word.split("-") if part}
+
+"""
+* @brief The words a submission's replacements wrote that the text it's checked against doesn't have.
+* @post
+* 1. Only replace edits count: a deletion can't add anything, and every sentence not edited is kept byte for byte.
+* 2. A word counts when one of its stems (wordStems) is in neither the original nor the conversation (against) and
+*    it's not a stop word.
+* 3. Read in the rewrite's own sentences (rewrite), so spaCy tags "Suggest" at the start of "Suggest cozy names" as
+*    a verb: only nouns, proper nouns, adjectives and numbers are kept (ADDED_PARTS_OF_SPEECH). Without spaCy every
+*    new word is kept, so the Validator sees more rather than less.
+* 4. Returned once each, lowercased, in the order they appear.
+* 5. Each edit can only add words through replaceWith, so this is exact where the Validator is weakest: it caught
+*    70% of added requirements in calibration-large, the lock check 33%.
+"""
+def addedWords(against: str, edits: list[Edit], rewrite: str) -> list[str]:
+    known = wordStems(against)
+    novel = set()
+    for edit in edits:
+        if edit.op == "replace":
+            novel |= {word.lower() for word in WORD_RE.findall(edit.replaceWith)
+                      if word.lower() not in STOP_WORDS and not wordStems(word) <= known}
+    if not novel:
+        return []
+    doc = parse(rewrite)
+    if doc is None:
+        return sorted(novel)
+    return list(dict.fromkeys(token.lower_ for token in doc
+                              if token.lower_ in novel and token.pos_ in ADDED_PARTS_OF_SPEECH))
+
+#findRewriteProblems split into (refusing, reviewable): with a Validator, REVIEWABLE_PROBLEMS go to it as warnings
+#instead of refusing, as in findSubmissionProblems
+def splitProblems(text: str, prompt: str, context: ToolContext) -> tuple[list[str], list[str]]:
+    problems = findRewriteProblems(context.checkAgainst or prompt, text)
+    reviewable = [problem for problem in problems if context.validate and problem.startswith(REVIEWABLE_PROBLEMS)]
+    return [problem for problem in problems if problem not in reviewable], reviewable
+
+#Whether a rewrite clears the run's minimum saving (findSubmissionProblems' check, without counting a refusal)
+def savesTheMinimum(text: str, prompt: str, context: ToolContext) -> bool:
+    if context.minTokensSaved is None:
+        return True
+    saved, percent = localSaving(context.savingAgainst or prompt, text)
+    return saved >= context.minTokensSaved and percent >= context.minPercentSaved
+
+#Least share of the submission's own saving a repair has to keep. The refused edit is usually the biggest cut ("Write
+#a bio." for "Could you please write a bio in under 300 words?"), and the model's next turn restores what it broke and
+#keeps that cut ("Write a bio in under 300 words."), which a repair that only kept "Thanks!" deleted would take away.
+#Tune on real runs
+REPAIR_MIN_SHARE_OF_SAVING = 0.5
+#Most local checks one repair may run. Each is a findRewriteProblems call (a few ms to a few tens of ms), and a
+#prompt's edits name a handful of sentences, so this covers dropping one or two of several
+MAX_REPAIR_CHECKS = 16
+
+"""
+* @brief Finds edits to drop so a submission the local checks refused passes them, with no model call.
+* @post
+* 1. Works by sentence: edits are dropped a whole sentence's worth at a time, the one whose drop leaves the fewest
+*    refusing problems (splitProblems) first, until none are left. A drop that doesn't lower the count isn't made.
+* 2. At most MAX_REPAIR_CHECKS checks; edits that no longer apply together (a fragment) are skipped.
+* 3. Returns (the edits kept, their AppliedEdits, the sentence numbers dropped), or None when no subset clears every
+*    refusing problem, nothing is left to keep, or what's left doesn't change the prompt.
+* 4. It never adds or changes an edit, so whatever it returns is part of what the model submitted.
+"""
+def repairEdits(prompt: str, edits: list[Edit], context: ToolContext) -> tuple[list[Edit], AppliedEdits, list[int]] | None:
+    kept = sorted({edit.sentence for edit in edits})
+    dropped: list[int] = []
+    remaining = len(splitProblems(applyEdits(prompt, edits).text, prompt, context)[0])
+    best = None
+    checks = 1
+    while remaining and len(kept) > 1 and checks < MAX_REPAIR_CHECKS:
+        fewest, candidate = remaining, None
+        for sentence in kept:
+            if checks >= MAX_REPAIR_CHECKS:
+                break
+            subset = [edit for edit in edits if edit.sentence in kept and edit.sentence != sentence]
+            applied = applyEdits(prompt, subset)
+            checks += 1
+            if applied.problems:
+                continue
+            count = len(splitProblems(applied.text, prompt, context)[0])
+            if count < fewest:
+                fewest, candidate = count, (sentence, subset, applied)
+        if candidate is None:
+            break
+        remaining = fewest
+        sentence, subset, applied = candidate
+        kept.remove(sentence)
+        dropped.append(sentence)
+        best = (subset, applied)
+    if remaining or best is None or best[1].text == prompt.strip():
+        return None
+    return best[0], best[1], sorted(dropped)
+
+"""
+* @brief Tries to accept a refused submission with the edits that broke a check dropped (repairEdits).
+* @post
+* 1. The repaired rewrite has to keep REPAIR_MIN_SHARE_OF_SAVING of what the submission (submitted) saved and clear
+*    the run's minimum saving first (no refusal counted, no review spent), then goes through findSubmissionProblems
+*    in full: warnings, the saving bar and the Validator, like any submission.
+* 2. Returns the accepted Rewrite; or a note for the model when the repair was reviewed and refused, so its next
+*    turn knows that version was tried; or None when there was nothing to repair or it saves too little.
+* 3. Saves a turn when the model's other edits were fine: in phase11, 25 of 125 Optimizer runs took a second turn,
+*    each ~2 s and a resend of the whole conversation.
+"""
+def repairSubmission(prompt: str, edits: list[Edit], submitted: str, context: ToolContext,
+                     reply: str) -> Rewrite | str | None:
+    found = repairEdits(prompt, edits, context)
+    if found is None:
+        return None
+    subset, applied, dropped = found
+    against = context.savingAgainst or prompt
+    if (localSaving(against, applied.text)[0] < REPAIR_MIN_SHARE_OF_SAVING * localSaving(against, submitted)[0]
+            or not savesTheMinimum(applied.text, prompt, context)):
+        return None
+    repaired = Rewrite(applied.text, changes=applied.changes, preservedConstraints=list(context.mustPreserve),
+                       coveredDeletions=deletionsAreCovered(applied), reply=reply,
+                       added=addedWords(context.checkAgainst or prompt, subset, applied.text))
+    sentences = ", ".join(map(str, dropped))
+    refusal = findSubmissionProblems(repaired, prompt, context)
+    if refusal is None:
+        logger.info("Accepted a refused submission with its edits to sentence(s) %s dropped", sentences)
+        return repaired
+    return (f"\n\nDropping your edits to sentence(s) {sentences} fixed those, but that version was refused too:\n"
+            f"{refusal}")
+
 """
 * @brief Lists why a changed submission can't be accepted yet, cheapest check first.
 * @post
@@ -624,12 +763,12 @@ REVIEWABLE_PROBLEMS = ("constraint dropped:", "task dropped or changed:",
 *    validation is refused with the Validator's reasoning; once none are left, every submission is refused.
 * 4. None is returned when the rewrite is accepted.
 * 5. Each refusal is counted on context.refusals by its kind (REFUSAL_CHECKS, REFUSAL_SAVING, REFUSAL_REVIEWER).
+* 6. With context.validate, words the rewrite added (rewrite.added) are a warning too, so it always gets the Validator.
 """
 def findSubmissionProblems(rewrite: Rewrite, prompt: str, context: ToolContext) -> str | None:
-    problems = findRewriteProblems(context.checkAgainst or prompt, rewrite.optimizedPrompt)
-    rewrite.warnings = [problem for problem in problems
-                        if context.validate and problem.startswith(REVIEWABLE_PROBLEMS)]
-    problems = [problem for problem in problems if problem not in rewrite.warnings]
+    problems, rewrite.warnings = splitProblems(rewrite.optimizedPrompt, prompt, context)
+    if context.validate and rewrite.added:
+        rewrite.warnings.append(f"{ADDED_WARNING} {', '.join(rewrite.added)}")
     if problems:
         return refuse(context, REFUSAL_CHECKS,
                       "Refused. Fix these, then submit again:\n" + "\n".join(f"- {p}" for p in problems))
@@ -667,6 +806,10 @@ def findSubmissionProblems(rewrite: Rewrite, prompt: str, context: ToolContext) 
 *    preserved constraints and whether its deletions are covered (edits.deletionsAreCovered), and it's refused
 *    if findSubmissionProblems finds anything: the local checks, too small a saving, or a failed validation.
 *    An accepted submission is returned as the third value.
+* 1b. Before a refusal for a check the Validator can't overrule, repairSubmission tries the same submission with the
+*    edits that broke it dropped; if that passes everything, it's accepted instead, with no extra turn. If it was
+*    reviewed and refused, the refusal sent back says so.
+* 1c. Words the replacements added (addedWords) go on the Rewrite as added.
 * 2. use_local_rewrite returns a "local" Choice, or an error if the run has no local rewrite.
 * 3. ask_user returns an "ask_user" Choice with the questions stripped, deduplicated, minus any
 *    already answered and capped at context.maxQuestions. It's an error if the run doesn't offer
@@ -698,10 +841,19 @@ def runTool(name: str, toolInput: dict, prompt: str,
             return "Submitted.", False, Rewrite(prompt.strip(), unchanged=True,
                                                 preservedConstraints=list(context.mustPreserve), reply=reply)
         rewrite = Rewrite(applied.text, changes=applied.changes, preservedConstraints=list(context.mustPreserve),
-                          coveredDeletions=deletionsAreCovered(applied), reply=reply)
+                          coveredDeletions=deletionsAreCovered(applied), reply=reply,
+                          added=addedWords(context.checkAgainst or prompt, submission.edits, applied.text))
+        #Edits that broke a check the Validator can't overrule are repaired here first: the ones that broke it are
+        #dropped, and the rest is submitted without another turn (repairSubmission)
+        note = ""
+        if splitProblems(applied.text, prompt, context)[0]:
+            repaired = repairSubmission(prompt, submission.edits, applied.text, context, reply)
+            if isinstance(repaired, Rewrite):
+                return "Submitted.", False, repaired
+            note = repaired or ""
         refusal = findSubmissionProblems(rewrite, prompt, context)
         if refusal:
-            return refusal, True, None
+            return refusal + note, True, None
         return "Submitted.", False, rewrite
     if name == LOCAL_TOOL:
         if not context.localRewrite:
