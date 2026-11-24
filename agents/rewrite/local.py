@@ -19,8 +19,13 @@ GREETING_RE = re.compile(r"(?:hi|hey|hello|good (?:morning|afternoon|evening))(?
                          r"(?:[!,.]+(?!\s*world\b)|(?=\s+(?:could|can|would|please|i)\b)|(?=\s*$))", re.IGNORECASE)
 HOPE_RE = re.compile(HOPE_PATTERN, re.IGNORECASE)
 PLEASE_START_RE = re.compile(r"please\b(?![-'])(?!\s+(?:is|means|was)\b),?", re.IGNORECASE)
-#Only with a comma: "How do you say please?" ends in the word it's asking about
-TRAILING_PLEASE_RE = re.compile(r",\s*please(?=[.!?:]*\s*$)", re.IGNORECASE)
+#Words after which a closing "please" or "thanks" with no comma is what the sentence is about, not politeness
+OBJECT_BEFORE_RE = re.compile(
+    r"(?:^|\b(?:like|use|using|uses|used|without|with|for|of|as|than|to|word|words|phrase|mean|means|meant|called|"
+    r"titled|named|spell|spelled|spelt|pronounce|translate|write|type|add|include|say|says|said|saying|shout|yell|"
+    r"answer|reply|respond|the|a|an|and|or|not|no|is|was|be))\s*$", re.IGNORECASE)
+#Fewer words than this before a comma-less "please" or "thanks" ("Translate please") and it may be the object
+MIN_WORDS_BEFORE_CLOSING = 2
 #Verbs that ask the model to do something. Verbs people use with a general "you" are left out: "Can you freeze
 #cooked rice?" and "Can you build muscle on a vegan diet?" are questions, and cutting "Can you" makes them commands.
 #"help me and" is part of the wrapper only right before such a verb ("help me and explain"), so in "help me and my
@@ -82,10 +87,18 @@ THANKS = (r"(?:(?:many )?thanks?(?: you)?(?: so much| very much| a lot| a ton| i
           r"|you(?:'re| are) (?:a |the )?(?:lifesaver|legend|best|star)"
           r"|i(?:'d| would)? (?:really |greatly |truly )?appreciate (?:it|this|any help|your help)(?: (?:so|very) much)?"
           r"|(?:any|your) help (?:is|would be) (?:greatly |much |really )?appreciated)")
+#"please" or "if you don't mind" ending a sentence, with or without a comma ("Explain DNS please"), maybe followed
+#by a closing thanks ("Explain DNS please thanks"). Without a comma it may be the word asked about ("How do you spell
+#please?", "a song called Please"), so it's cut only when the word before it isn't one that takes it as an object
+#(OBJECT_BEFORE_RE) and the sentence has a request before it
+TRAILING_PLEASE_RE = re.compile(rf"(?<!,)(?P<sep>,\s*|\s+)(?:please|if you (?:don't|do not) mind)"
+                                rf"(?=[.!?:]*(?:,?\s*{THANKS}[!.]*)?\s*$)", re.IGNORECASE)
 CLOSING_SENTENCE_RE = re.compile(rf"{THANKS}(?:[,;]?\s*(?:and\s+)?{THANKS})*[!.]*", re.IGNORECASE)
-#Thanks after a comma at the very end of the prompt ("Explain DNS, thanks!"). Not after "no": in "Write a reply
-#saying no, thanks" those are the words asked for
-TRAILING_THANKS_RE = re.compile(rf"(?<!\bno),\s*{THANKS}(?:[,;]?\s*(?:and\s+)?{THANKS})*[!.]*$", re.IGNORECASE)
+#Thanks at the very end of the prompt ("Explain DNS, thanks!", "Explain DNS thank you"). Not after "no": in "Write a
+#reply saying no, thanks" those are the words asked for, so a match can't start after the comma either. Without a
+#comma it gets the same check as "please"
+TRAILING_THANKS_RE = re.compile(rf"(?<!\bno)(?<!,)(?P<sep>,\s*|\s+){THANKS}(?:[,;]?\s*(?:and\s+)?{THANKS})*[!.]*$",
+                                re.IGNORECASE)
 
 #Two or more blank lines (whitespace-only lines count), and "!!" or "??": they take tokens and say nothing more
 EXTRA_BLANK_LINES_RE = re.compile(r"\n[ \t]*(?:\n[ \t]*){2,}")
@@ -108,8 +121,9 @@ class Deletion:
 *    "could you please", "I'd appreciate it if you could") before any verb, a bare "could you" only before a
 *    REQUEST_VERBS verb or a MATERIAL_VERBS verb acting on the person's material ("Can you fix this"). A bare
 *    wrapper before any other verb is kept ("Can you freeze rice?").
-* 3. ", please" at the end of a sentence is deleted, and so are whole closing sentences of thanks at the end of
-*    the prompt and ", thanks" ending the sentence before them.
+* 3. "please" and "if you don't mind" ending a sentence are deleted, and so are whole closing sentences of thanks
+*    at the end of the prompt and "thanks" ending the sentence before them. Without a comma before them, only when
+*    they can't be the word asked about (isClosingPoliteness: "How do you spell please?" stays).
 * 4. Words inside a sentence are never deleted, so a filler word or a phrase the prompt is about stays.
 * 5. Code blocks, quoted text and optional sentences are skipped (maskProtected), and so is everything from
 *    pasted material on (vagueness.findMaterialStart: "Summarize this: I would really appreciate it if you could stop.").
@@ -118,6 +132,9 @@ class Deletion:
 def findDeletions(text: str) -> list[Deletion]:
     text = text.replace("’", "'")
     masked = maskProtected(text)
+    #The masked text with protected words as "\0" instead of spaces, so the whitespace before a closing "please" or
+    #"thanks" can't stretch back over a quote ("Summarize this: 'Great phone.' Thanks!") and delete it
+    solid = "".join("\0" if blank.isspace() and not char.isspace() else blank for blank, char in zip(masked, text))
     materialStart = findMaterialStart(text, masked)
     sentences = [strippedRange(masked, start, end) for start, end in sentenceRanges(masked) if masked[start:end].strip()]
     ranges = []
@@ -137,8 +154,8 @@ def findDeletions(text: str) -> list[Deletion]:
             opening = position == end
         position = takeMatch(PLEASE_START_RE, masked, position, end, ranges)
         takeMatch(REQUEST_WRAPPER_RE, masked, position, end, ranges)
-        trailing = TRAILING_PLEASE_RE.search(masked, start, end)
-        if trailing and end <= materialStart:
+        trailing = TRAILING_PLEASE_RE.search(solid, start, end)
+        if trailing and end <= materialStart and isClosingPoliteness(solid, start, trailing):
             ranges.append((trailing.start(), trailing.end()))
 
     #Nothing at the end is cut when the prompt ends in pasted material
@@ -146,10 +163,18 @@ def findDeletions(text: str) -> list[Deletion]:
     while remaining and CLOSING_SENTENCE_RE.fullmatch(masked, *remaining[-1]):
         ranges.append(remaining.pop())
     if remaining:
-        thanks = TRAILING_THANKS_RE.search(masked, *remaining[-1])
-        if thanks:
+        thanks = TRAILING_THANKS_RE.search(solid, *remaining[-1])
+        if thanks and isClosingPoliteness(solid, remaining[-1][0], thanks):
             ranges.append(thanks.span())
     return [Deletion(start, end) for start, end in sorted(set(ranges))]
+
+#Whether a "please" or "thanks" ending the sentence at start is politeness: always after a comma, and without one
+#only when a request comes before it and the word right before doesn't take it as an object (OBJECT_BEFORE_RE)
+def isClosingPoliteness(text: str, start: int, match: re.Match) -> bool:
+    if match.group("sep").strip():
+        return True
+    before = text[start:match.start()]
+    return len(WORD_RE.findall(before)) >= MIN_WORDS_BEFORE_CLOSING and not OBJECT_BEFORE_RE.search(before)
 
 #Adds a match at this position to ranges, and returns where the text after it starts
 def takeMatch(pattern: re.Pattern, text: str, position: int, end: int, ranges: list[tuple[int, int]]) -> int:

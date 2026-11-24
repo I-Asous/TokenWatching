@@ -13,6 +13,7 @@ python3 scripts/eval_baseline.py [--label baseline] [--repeat 1] [--only id-or-c
 python3 scripts/eval_baseline.py --compare evals/results/baseline.summary.json evals/results/phase1.summary.json
 python3 scripts/eval_baseline.py --summarize phase1 [--saved-price-model claude-opus-5-5]
 python3 scripts/eval_baseline.py --label phase5 --answers 50
+python3 scripts/eval_baseline.py --cases evals/hf/hf.jsonl --label hf-free --free
 
 Costs come from config/prices.yaml: what the pipeline's own API calls cost, what the tokens it saved are worth
 on one send, the net of the two, and how many sends each saved prompt needs to pay the pipeline back.
@@ -130,8 +131,14 @@ def savedTokenModel(savedModel: str | None = None, path: Path = PRICES_FILE) -> 
     return savedModel or yaml.safe_load(path.read_text(encoding="utf-8"))["saved_token_model"]
 
 
+#One JSON object per "\n"-separated line. Not splitlines(): it also splits at U+2028, U+2029 and other separators
+#that json.dumps(ensure_ascii=False) leaves unescaped inside a string, which cut a prompt in two
+def readJsonLines(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
+
+
 def loadCases(path: Path) -> list[dict]:
-    cases = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    cases = readJsonLines(path)
     for case in cases:
         case.setdefault("mustKeep", [])
         case.setdefault("category", "other")
@@ -276,21 +283,22 @@ def runOptInFlow(prompt: str, target: str, hooks: RecordingHooks, record: dict):
 *    LLM calls per agent and API tokens per model, and latency.
 * 4. With optInFlow, the case runs as the extension runs it (runOptInFlow) instead of one LLM pass from scratch, and
 *    the record also says whether the button was offered and whether the LLM pass improved on the free result.
+* 5. With llm False (--free), the case gets only the free pass, with no LLM call: the free cleanup measured on its own.
 """
 #One eval case as one trace: in the opt-in flow, the free pass and the LLM pass are two runPipeline calls under it.
 #With tracing on, the record gets the trace's id, which scripts/traces.py show opens
 @traceable(name="evalCase", process_inputs=withoutInputs("hooks", "record"))
-def runTracedCase(prompt: str, target: str, hooks, record: dict, optInFlow: bool):
+def runTracedCase(prompt: str, target: str, hooks, record: dict, optInFlow: bool, llm: bool = True):
     traceId = currentTraceId()
     if traceId:
         record["traceId"] = traceId
     if optInFlow:
         return runOptInFlow(prompt, target, hooks, record)
-    return runPipeline(prompt, target, hook=hooks)
+    return runPipeline(prompt, target, hook=hooks, llm=llm)
 
 
 def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, label: str | None = None,
-            optInFlow: bool = False) -> dict:
+            optInFlow: bool = False, llm: bool = True) -> dict:
     for cached in LOCAL_CACHES:
         cached.cache_clear()
     recorder.calls = []
@@ -304,7 +312,7 @@ def runCase(case: dict, target: str, recorder: CallRecorder, repeat: int = 0, la
                      "expect": case["expect"], "repeat": repeat}
     try:
         with traceContext(tags=traceTags, metadata=traceMetadata):
-            result = runTracedCase(case["prompt"], target, hooks, record, optInFlow)
+            result = runTracedCase(case["prompt"], target, hooks, record, optInFlow, llm)
     except Exception as error:  # pylint: disable=broad-except
         result = None
         record["crash"] = f"{type(error).__name__}: {error}"
@@ -794,6 +802,9 @@ def main():
     parser.add_argument("--opt-in-flow", action="store_true",
                         help="run each case as the extension does: the free pass, then the LLM pass only where the "
                              "free result offers 'Make it clearer' (reports buttonOffered and clickYield)")
+    parser.add_argument("--free", action="store_true",
+                        help="run only the free pass (no LLM call), to measure the free cleanup on its own, e.g. on "
+                             "a large sample of real prompts (scripts/eval_hf_sample.py)")
     parser.add_argument("--judge", type=int, default=0, metavar="N",
                         help=f"ask the independent judge ({JUDGE_MODEL}) whether N rewritten prompts still ask for "
                              "everything their original did (1 API call each)")
@@ -802,11 +813,13 @@ def main():
     if args.compare:
         compare(*args.compare)
         return
+    if args.free and args.opt_in_flow:
+        parser.error("--free and --opt-in-flow can't be used together: the opt-in flow is the free pass plus the LLM pass")
 
     pricing = loadPricing(args.saved_price_model)
     if args.summarize:
         recordsPath = RESULTS_DIR / f"{args.summarize}.jsonl"
-        records = [json.loads(line) for line in recordsPath.read_text(encoding="utf-8").splitlines() if line.strip()]
+        records = readJsonLines(recordsPath)
         cases = loadCases(args.cases)
         #Saved back, so the records and the summary agree on every expectMet
         rescored = rescore(records, {case["id"]: case["prompt"] for case in cases})
@@ -837,7 +850,8 @@ def main():
     with partialPath.open("w", encoding="utf-8") as out:
         for repeat in range(args.repeat):
             for index, case in enumerate(cases, start=1):
-                record = runCase(case, args.target, recorder, repeat, args.label, optInFlow=args.opt_in_flow)
+                record = runCase(case, args.target, recorder, repeat, args.label, optInFlow=args.opt_in_flow,
+                                 llm=not args.free)
                 records.append(record)
                 out.write(json.dumps(record, ensure_ascii=False) + "\n")
                 out.flush()

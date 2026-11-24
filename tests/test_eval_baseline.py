@@ -137,7 +137,7 @@ def test_recorder_records_and_reraises_errors(monkeypatch, recorder):
 
 
 def test_runCase_builds_record(monkeypatch, recorder):
-    def fakePipeline(prompt, target, hook):
+    def fakePipeline(prompt, target, hook, llm=True):
         hook.updateStage("optimizing")
         eval_baseline.optimizer.client.messages.create(model="claude-sonnet-5-5")
         eval_baseline.validator.client.messages.create(model="claude-sonnet-4-6")
@@ -154,8 +154,20 @@ def test_runCase_builds_record(monkeypatch, recorder):
     assert record["stages"] == ["optimizing"]
 
 
+def test_runCase_free_runs_only_the_free_pass(monkeypatch, recorder):
+    seen = []
+    def fakePipeline(prompt, target, hook, llm=True):
+        seen.append(llm)
+        return makeResult(originalPrompt=prompt)
+    monkeypatch.setattr(eval_baseline, "runPipeline", fakePipeline)
+    case = {"id": "x", "category": "c", "prompt": "Please write a haiku about autumn.", "mustKeep": [], "expect": None}
+    record = eval_baseline.runCase(case, "chatgpt", recorder, llm=False)
+    assert seen == [False]
+    assert record["llmCalls"] == 0
+
+
 def test_runCase_records_crash(monkeypatch, recorder):
-    def crash(prompt, target, hook):
+    def crash(prompt, target, hook, llm=True):
         raise ValueError("boom")
     monkeypatch.setattr(eval_baseline, "runPipeline", crash)
     record = eval_baseline.runCase({"id": "x", "category": "c", "prompt": "p", "mustKeep": [], "expect": "ask"},
