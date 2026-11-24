@@ -8,18 +8,20 @@ from dataclasses import dataclass, field
 from supabase import Client
 
 from agents.hooks.orchestrator import OrchestrationHooks
-from agents.orchestrator import OrchestrationResult, runPipeline
+from agents.orchestrator import MAX_ANSWERED_QUESTIONS, OrchestrationResult, runPipeline
 from agents.optimizer import Answer
 from agents.validator import ValidationResult
+from repository.clarifying_question import answer_question, create_questions, get_run_questions
 from repository.client import get_supabase
 from repository.context import create_contexts
 from repository.llm_call import create_llm_call
-from repository.orchestration import create_orchestration, update_orchestration, update_orchestration_status
+from repository.orchestration import create_orchestration, get_prompt_orchestrations, update_orchestration, update_orchestration_status
 from repository.prompts import create_prompt, get_user_input_prompt
 from repository.optimized_prompts import create_optimized_prompt
 
 from repository.storage import context_file_exists
 from repository.validation import create_validation
+from schema.clarifying_question import ClarifyingQuestionInsert
 from schema.context import ContextCreate, ContextInsert
 from schema.optimized_prompts import OptimizedPromptInsert
 from schema.orchestration import OrchestrationInsert, OrchestrationUpdate
@@ -60,6 +62,7 @@ class RunOrchestrator(OrchestrationHooks):
     def execute(self) -> OrchestrationResult:
         if self.prompt_id:
             self.loadPrompt()
+            self.saveAnswers()
         else:
             # for our context, we make sure that it is legit context and not fake!
             # TODO: make this into another function perhaps
@@ -180,6 +183,36 @@ class RunOrchestrator(OrchestrationHooks):
             orchestrationFormated.error_stage = self.status
             orchestrationFormated.error_message = result.error
         update_orchestration(self.db, self.run_id, orchestrationFormated)
+        self.saveQuestions(result)
+
+    @ignore_db_errors
+    def saveQuestions(self, result: OrchestrationResult):
+        if len(self.answers) >= MAX_ANSWERED_QUESTIONS:
+            return
+        if result.needsClarification:
+            questions = result.questions
+        elif result.vagueness.level != "clear":
+            questions = result.vagueness.questions
+        else:
+            return
+
+        asked = {q["question"].strip().lower() for q in self.promptQuestions()}
+        new = [ClarifyingQuestionInsert(user_id=self.user_id, run_id=self.run_id, question=q.strip())
+               for q in questions if q.strip() and q.strip().lower() not in asked]
+        if new:
+            create_questions(self.db, new)
+
+    @ignore_db_errors
+    def saveAnswers(self):
+        unanswered = {q["question"].strip().lower(): q["question_id"] for q in self.promptQuestions() if q["answer"] is None}
+        for answer in self.answers:
+            questionId = unanswered.get(answer.question.strip().lower())
+            if questionId and answer.answer.strip():
+                answer_question(self.db, questionId, answer.answer.strip())
+
+    def promptQuestions(self) -> list[dict]:
+        runIds = [run["run_id"] for run in get_prompt_orchestrations(self.db, self.prompt_id)]
+        return get_run_questions(self.db, runIds)
 
     # if a user asks questions and we have to start a new run, then this function allows us to get the prompt
     def loadPrompt(self):
