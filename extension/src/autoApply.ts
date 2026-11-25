@@ -71,3 +71,18 @@ export async function autoApplyResult(source: PromptSource | null, result: Optim
     return unchanged("Could not reach the chat input. Refresh the chat page and copy your optimized result.");
   }
 }
+
+// Puts text into the active ChatGPT or Claude chat box because the person pressed Insert (or I). Unlike the
+// automatic fill this needs no setting: it's their click. Resolves to a message to show, or null when it worked
+export async function insertIntoChat(target: string, text: string): Promise<string | null> {
+  const site = target === "claude" ? "Claude" : "ChatGPT";
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || getPromptTarget(tab.url ?? "") !== target) return `Open the ${site} tab to insert this prompt.`;
+    const response = await chrome.tabs.sendMessage(tab.id, { action: "insert_prompt_text", target, promptText: text }) as
+      { applied?: boolean } | undefined;
+    return response?.applied ? null : `Couldn't fill the ${site} chat box. Copy the prompt instead.`;
+  } catch {
+    return `Couldn't reach the ${site} chat box. Refresh the page and try again.`;
+  }
+}

@@ -117,10 +117,11 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
       update();
     },
     async reoptimize() {
-      nodes(tree).find((node) => node.type === "button" && text(node) === "Reoptimize").props.onClick();
+      nodes(tree).find((node) => node.type === "button" && node.props["aria-label"] === "Run again").props.onClick();
       await settle();
     },
-    results: () => nodes(tree).filter((node) => node.props?.className === "result-prompt").map(text),
+    // each finished result carries its text on data-result, whichever view (diff or clean) is showing
+    results: () => nodes(tree).filter((node) => typeof node.props?.["data-result"] === "string").map((node) => node.props["data-result"]),
     detailsText: () => text(tree),
     conversationLayout: () => ({
       panels: nodes(tree).filter((node) => node.type === "section"
@@ -130,15 +131,25 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
     }),
     validationScore: () => nodes(tree).find((node) => node.type?.displayName === "ValidationScore")?.props.score,
     openDetails() {
-      nodes(tree).find((node) => node.type === "button" && text(node) === "View details").props.onClick();
+      nodes(tree).find((node) => node.type === "button" && node.props["aria-label"] === "Show why").props.onClick();
       update();
     },
-    visibleResult: () => nodes(tree).some((node) => node.type === "p" && node.props.children === firstResult.finalPrompt),
-    async send() {
+    visibleResult: () => nodes(tree).some((node) => node.props?.["data-result"] === firstResult.finalPrompt),
+    // "Make clearer" (the AI pass); clean() is the free Enter path
+    async send(label = "Make clearer") {
       nodes(tree).find((node) => node.type === "textarea" && node.props.className === "composer-textarea").props.onChange({ target: { value: prompt } });
       update();
-      nodes(tree).find((node) => node.type === "button" && node.props["aria-label"] === "Optimize prompt").props.onClick();
+      nodes(tree).find((node) => node.type === "button" && node.props["aria-label"] === label).props.onClick();
       await settle();
+    },
+    clean() { return this.send("Clean prompt"); },
+    clear(index = 0) {
+      nodes(tree).filter((node) => node.type === "button" && node.props["aria-label"] === "Clear this result")[index].props.onClick();
+      update();
+    },
+    clearAll() {
+      nodes(tree).find((node) => node.type === "button" && text(node) === "clear all").props.onClick();
+      update();
     },
     async skipQuestions() {
       nodes(tree).find((node) => node.type?.displayName === "ChatReply").props.onSkip();
@@ -155,6 +166,16 @@ test("Chatbox asks only the agent's own questions, in the chat, and waits to pas
   assert.deepEqual(app.thread(), [{ role: "assistant", content: "", questions: askedResult.questions, prompt: "" }]);
   assert.equal(app.applied.length, 0, "Automatic paste waits while the agent is asking");
   assert.ok(!app.buttons().includes("Make it clearer"));
+});
+
+test("Clean runs only the free cleanup: no AI pass and no API key needed", async () => {
+  const result = { ...firstResult, vagueness: { level: "clear", questions: [] }, canOptimizeFurther: true };
+  const app = chatbox([result]);
+  await app.clean();
+  assert.deepEqual(app.requests[0], { prompt: original, target: "chatgpt", context: [], optimizeFurther: false });
+  assert.deepEqual(app.results(), [result.finalPrompt]);
+  assert.equal(app.traces()[0][0].label, "Cleanup");
+  assert.deepEqual(app.applied, [result]);
 });
 
 test("the free vagueness questions aren't asked when the agent chose to rewrite", async () => {
@@ -317,7 +338,7 @@ test("the agent's questions are answered in the chat and may add the user's miss
   assert.deepEqual(app.requests[1].conversation.at(-1), { role: "user", content: "The community garden project." });
   assert.deepEqual(app.requests[1].context, context);
   assert.equal(app.requests[1].prompt, original);
-  assert.ok(app.detailsText().includes(final.finalPrompt));
+  assert.deepEqual(app.results(), [final.finalPrompt]);
   assert.equal(app.replyBox().props.asking, false);
   assert.deepEqual(app.applied, [final]);
 });
@@ -414,4 +435,24 @@ test("the trace continues updating when prompt details are open during a chat re
   resolve(final);
   await app.flush();
   assert.equal(app.traces()[0].at(-1).status, "complete");
+});
+
+test("a finished result can be cleared so the next prompt starts clean, one at a time or all together", async () => {
+  const response = { ...firstResult, vagueness: { level: "clear", questions: [] } };
+  const app = chatbox([response, { ...response, finalPrompt: "Another concise prompt." }, { ...response, finalPrompt: "A third." },
+    { ...response, finalPrompt: "A fourth." }]);
+  await app.send();
+  app.setDraft("My next prompt.");
+  app.clear();
+  assert.deepEqual(app.conversationLayout(), { panels: ["prompt-editor-section"], draft: "My next prompt.", turns: 0 });
+  assert.equal(app.replyBoxes(), 0, "Nothing is left to reply to");
+  await app.send();
+  await app.send();
+  assert.deepEqual(app.results(), ["Another concise prompt.", "A third."]);
+  app.clear(1);
+  assert.deepEqual(app.results(), ["Another concise prompt."], "Clearing one leaves the others");
+  await app.send();
+  app.clearAll();
+  assert.deepEqual(app.conversationLayout().panels, ["prompt-editor-section"]);
+  assert.equal(app.requests.length, 4, "Clearing never reruns anything: one request per send");
 });

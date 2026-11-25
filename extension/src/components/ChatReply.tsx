@@ -29,15 +29,13 @@ export default function ChatReply({ disabled, asking, onSend, onSkip }: ChatRepl
   }
 
   return <form className="chat-reply" onSubmit={(event) => void send(event)}>
-    <textarea value={draft} maxLength={2000} disabled={disabled} rows={2}
+    <textarea className="field" value={draft} maxLength={2000} disabled={disabled} rows={2}
       aria-label="Reply to Token Watching"
-      placeholder={asking ? "Answer, or tell it what you want" : "Tell it what to change"}
+      placeholder={asking ? "answer, or tell it what you want" : "tell it what to change"}
       onChange={(event) => setDraft(event.target.value)} onKeyDown={sendOnEnter} />
     <div className="chat-reply-actions">
-      {asking && onSkip && <button type="button" className="view-details-button" disabled={disabled} onClick={onSkip}>
-        Skip questions
-      </button>}
-      <button type="submit" className="optimize-further-button" disabled={disabled || !draft.trim()}>Send</button>
+      {asking && onSkip && <button type="button" className="btn" disabled={disabled} onClick={onSkip}>skip</button>}
+      <button type="submit" className="btn btn-fill" disabled={disabled || !draft.trim()}>{asking ? "rewrite with answers" : "send"}</button>
     </div>
   </form>;
 }

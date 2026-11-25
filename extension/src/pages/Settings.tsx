@@ -1,12 +1,27 @@
 import { useEffect, useRef, useState } from "react";
-import { DEFAULT_PREFERENCES, loadPreferences, savePreferences, type UserPreferences } from "../settings";
+import { useClerk, useUser } from "@clerk/chrome-extension";
+import { DEFAULT_PREFERENCES, STRICTNESS_SCORES, loadPreferences, savePreferences, strictnessFor, type Strictness, type UserPreferences } from "../settings";
 import ApiKeySettings from "../components/ApiKeySettings";
 
+const STRICTNESS: Strictness[] = ["auto", "lenient", "standard", "strict"];
+
+type SaveState = { field: keyof UserPreferences; status: "saving" | "saved" | "failed" } | null;
+
+function OnOff({ label, value, onChange }: { label: string; value: boolean; onChange: (value: boolean) => void }) {
+  return <div className="seg" role="group" aria-label={label}>
+    <button type="button" aria-pressed={value} onClick={() => onChange(true)}>on</button>
+    <button type="button" aria-pressed={!value} onClick={() => onChange(false)}>off</button>
+  </div>;
+}
+
+// Frame 12: a ruled list grouped by job. Every change saves on its own, and a ✓ appears beside the control
 export default function Settings() {
+  const { signOut } = useClerk();
+  const { user } = useUser();
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const [isLoaded, setIsLoaded] = useState(false);
-  const [saveMessage, setSaveMessage] = useState("");
-  const [isSaving, setIsSaving] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [save, setSave] = useState<SaveState>(null);
   const latestPreferences = useRef(DEFAULT_PREFERENCES);
   const savedPreferences = useRef(DEFAULT_PREFERENCES);
   const saveQueue = useRef(Promise.resolve());
@@ -19,94 +34,90 @@ export default function Settings() {
       latestPreferences.current = savedPreferences.current = value;
       setPreferences(value);
     }).catch(() => {
-      if (active) setSaveMessage("Could not load preferences from extension storage.");
+      if (active) setLoadError("Could not load preferences from extension storage.");
     }).finally(() => { if (active) setIsLoaded(true); });
     return () => { active = false; };
   }, []);
 
-  function updatePreferences(changes: Partial<UserPreferences>) {
+  function update(field: keyof UserPreferences, changes: Partial<UserPreferences>) {
     // Merge edits against the latest state, including queued changes.
     const next = { ...latestPreferences.current, ...changes };
     latestPreferences.current = next;
     const version = ++changeVersion.current;
     setPreferences(next);
-    setIsSaving(true);
-    setSaveMessage("");
+    setSave({ field, status: "saving" });
     // Preserve click order even when the user toggles quickly while storage is busy.
     saveQueue.current = saveQueue.current.then(async () => {
       try {
         await savePreferences(next);
         savedPreferences.current = next;
-        if (version === changeVersion.current) setSaveMessage("Preferences saved.");
+        if (version === changeVersion.current) {
+          setSave({ field, status: "saved" });
+          setTimeout(() => setSave((current) => current?.field === field && current.status === "saved" ? null : current), 1200);
+        }
       } catch {
         if (version === changeVersion.current) {
           latestPreferences.current = savedPreferences.current;
           setPreferences(savedPreferences.current);
-          setSaveMessage("Could not save preferences. The previous settings were restored.");
+          setSave({ field, status: "failed" });
         }
-      } finally {
-        if (version === changeVersion.current) setIsSaving(false);
       }
     });
     return saveQueue.current;
   }
 
+  const mark = (field: keyof UserPreferences) => save?.field === field
+    ? <span role="status" className={save.status === "failed" ? "b" : "meta"}>{save.status === "saved" ? "✓" : save.status === "failed" ? "not saved" : "…"}</span>
+    : null;
+  const strictness = strictnessFor(preferences.validatorPassScore);
+  const email = user?.primaryEmailAddress?.emailAddress ?? "";
+
   return (
-    <main className="Board1 settings-page">
-      {!isLoaded ? <p role="status">Loading preferences…</p> : <>
+    <main className="view">
+      {!isLoaded ? <p className="row" role="status">loading…</p> : <>
+        {loadError && <p className="row b" role="alert">{loadError}</p>}
+
+        <p className="row row-grey cap">insertion</p>
+        <div className="row">
+          <div className="split">
+            <span id="auto-apply-label">insert result into chat automatically</span>
+            <span className="split">{mark("autoApplyOptimizedPrompt")}
+              <OnOff label="Insert result into chat automatically" value={preferences.autoApplyOptimizedPrompt}
+                onChange={(value) => void update("autoApplyOptimizedPrompt", { autoApplyOptimizedPrompt: value })} /></span>
+          </div>
+          <p className="meta">Accepted results replace the draft in ChatGPT or Claude. Nothing is sent: you review and send it.</p>
+        </div>
+        <div className="row">
+          <div className="split">
+            <span>token chip on chat pages</span>
+            <span className="split">{mark("showTokenChip")}
+              <OnOff label="Token chip on chat pages" value={preferences.showTokenChip}
+                onChange={(value) => void update("showTokenChip", { showTokenChip: value })} /></span>
+          </div>
+          <p className="meta">A token count and a Clean button on the chat box itself.</p>
+        </div>
+
+        <p className="row row-grey cap">quality</p>
+        <div className="row">
+          <div className="split"><span>rewrite strictness</span>{mark("validatorPassScore")}</div>
+          <div className="seg" role="group" aria-label="Rewrite strictness">
+            {STRICTNESS.map((option) => <button type="button" key={option} aria-pressed={strictness === option}
+              onClick={() => void update("validatorPassScore", { validatorPassScore: STRICTNESS_SCORES[option] })}>{option}</button>)}
+          </div>
+          <p className="meta">
+            {strictness === "auto" ? "Auto accepts at 6/10, or 7/10 for code and security prompts."
+              : `A rewrite needs ${preferences.validatorPassScore}/10 from the Validator to be accepted.`}
+          </p>
+        </div>
+
+        <p className="row row-grey cap">ai pass</p>
         <ApiKeySettings />
 
-        <section className="settings-section">
-          <div className="settings-toggle">
-            <label id="auto-apply-label" htmlFor="auto-apply-prompt">Automatically fill the LLM prompt box</label>
-            <div className="settings-toggle-control">
-              <span className="settings-toggle-status" aria-hidden="true">{preferences.autoApplyOptimizedPrompt ? "On" : "Off"}</span>
-              <button id="auto-apply-prompt" type="button" role="switch" className="settings-switch"
-                aria-checked={preferences.autoApplyOptimizedPrompt} aria-labelledby="auto-apply-label"
-                aria-describedby="auto-apply-description"
-                onClick={() => void updatePreferences({ autoApplyOptimizedPrompt: !latestPreferences.current.autoApplyOptimizedPrompt })}>
-                <span className="settings-switch-thumb" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-          <p id="auto-apply-description">Allow accepted optimized prompts to replace the draft in ChatGPT or Claude. The prompt stays in the input box for you to review and send.</p>
-        </section>
-
-        <section className="settings-section">
-          <label htmlFor="validator-score">Validator acceptance score</label>
-          <p>Choose the minimum score a rewrite must receive to be accepted. Higher scores are stricter.</p>
-          <select
-            id="validator-score"
-            value={preferences.validatorPassScore ?? "auto"}
-            onChange={(event) => void updatePreferences({
-              validatorPassScore: event.target.value === "auto" ? null : Number(event.target.value),
-            })}
-          >
-            <option value="auto">Automatic by prompt type</option>
-            {Array.from({ length: 10 }, (_, index) => index + 1).map((score) => (
-              <option value={score} key={score}>{score} / 10</option>
-            ))}
-          </select>
-        </section>
-
-        <section className="settings-section">
-          <label htmlFor="rewrite-attempts">Maximum rewrite attempts</label>
-          <p id="rewrite-attempts-help">Unavailable until the backend supports this setting. The server currently controls the attempt limit.</p>
-          <select
-            id="rewrite-attempts"
-            disabled
-            aria-describedby="rewrite-attempts-help"
-            value={preferences.maxOptimizationAttempts}
-            onChange={(event) => void updatePreferences({
-              maxOptimizationAttempts: Number(event.target.value),
-            })}
-          >
-            {[1, 2, 3, 4, 5].map((attempts) => (
-              <option value={attempts} key={attempts}>{attempts} {attempts === 1 ? "attempt" : "attempts"}</option>
-            ))}
-          </select>
-        </section>
-        <p className="settings-save-message" role="status">{isSaving ? "Saving preferences…" : saveMessage}</p>
+        <p className="row row-grey cap">account</p>
+        <div className="row"><div className="split">
+          <span className="li-text">{email || "signed in"}</span>
+          <button type="button" className="link" onClick={() => void signOut()}>sign out</button>
+        </div></div>
       </>}
     </main>
   );

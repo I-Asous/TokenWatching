@@ -1,6 +1,4 @@
-import "chart.js/auto";
 import { useEffect, useState } from "react";
-import { Doughnut } from "react-chartjs-2";
 import { loadPreferences, type UserPreferences } from "../settings";
 
 type ValidationScoreProps = {
@@ -9,6 +7,7 @@ type ValidationScoreProps = {
   promptTypes?: string[];
 };
 
+// The Validator's score as ten square cells, filled up to the score, with the acceptance score it was judged against
 export default function ValidationScore({ score, passed, promptTypes }: ValidationScoreProps) {
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
   const [preferenceError, setPreferenceError] = useState(false);
@@ -28,47 +27,24 @@ export default function ValidationScore({ score, passed, promptTypes }: Validati
   const threshold = preferences?.validatorPassScore ?? automaticScore;
   const meetsScore = value !== null && preferences !== null
     && (threshold === null ? passed === true : value >= threshold);
-  const color = value === null || preferences === null ? "#94a3b8" : meetsScore ? "#25834a" : "#b77916";
-  const status = value === null ? "Not scored"
-    : preferenceError ? "Preference unavailable"
-    : preferences === null ? "Loading preference…"
-    : threshold === null ? (passed ? "Passed validation" : "Did not pass validation")
-    : meetsScore ? "Meets acceptance score" : "Below acceptance score";
+  const status = value === null ? "not scored"
+    : preferenceError ? "preference unavailable"
+    : preferences === null ? "loading…"
+    : threshold === null ? (passed ? "passed validation" : "did not pass validation")
+    : meetsScore ? "meets acceptance score" : "below acceptance score";
   const thresholdLabel = preferences === null ? null
-    : preferences.validatorPassScore !== null ? `Current acceptance score: ${threshold} / 10`
-    : threshold !== null ? `Automatic acceptance score: ${threshold} / 10`
-    : "Automatic · recorded validation result";
+    : threshold !== null ? `acceptance ${threshold}/10${preferences.validatorPassScore === null ? " (auto)" : ""}`
+    : "auto · recorded result";
 
   return (
-    <div className={`validator-score${meetsScore ? " validator-score-met" : ""}`}>
-      <div className="validator-score-chart" role="img" aria-label={value === null
-        ? "No validation score available"
-        : `Validation score ${value} out of 10. ${status}.${thresholdLabel ? ` ${thresholdLabel}.` : ""}`}>
-        <Doughnut
-          aria-hidden="true"
-          data={{ datasets: [{
-            data: value === null ? [0, 10] : [value, 10 - value],
-            backgroundColor: [color, "#e8edf0"],
-            borderWidth: 0,
-            borderRadius: 4,
-          }] }}
-          options={{
-            cutout: "80%",
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: { legend: { display: false }, tooltip: { enabled: false } },
-          }}
-        />
-        <div className="validator-score-value" aria-hidden="true">
-          <strong style={{ color }}>{value ?? "—"}</strong>
-          <span>{value === null ? "No score" : "/ 10"}</span>
-        </div>
+    <div className="validator-score" role="img" aria-label={value === null
+      ? "No validation score available"
+      : `Validation score ${value} out of 10. ${status}.${thresholdLabel ? ` ${thresholdLabel}.` : ""}`}>
+      <div className="split"><span className="b num">{value === null ? "—" : `${value}/10`}</span><span>{status}</span></div>
+      <div className="validator-score-bar" aria-hidden="true">
+        {Array.from({ length: 10 }, (_, index) => <span key={index} className={value !== null && index < value ? "on" : ""} />)}
       </div>
-      <div className="validator-score-copy">
-        <span className="validator-score-label">Quality score</span>
-        <strong>{status}</strong>
-        {thresholdLabel && <span>{thresholdLabel}</span>}
-      </div>
+      {thresholdLabel && <span className="meta">{thresholdLabel}</span>}
     </div>
   );
 }

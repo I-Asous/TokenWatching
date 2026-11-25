@@ -37,27 +37,23 @@ export default function ApiKeySettings() {
   }
 
   return (
-    <section className="settings-section">
-      <label htmlFor="anthropic-api-key">Anthropic API key</label>
-      <p>
-        Add your key to let AI rewrite your prompts. You can get one at console.anthropic.com. It's saved only in
-        this browser.
-      </p>
-
+    <div className="row">
       {savedKey ? (
-        <div className="api-key-row">
-          <span>Key saved (ends in …{savedKey.slice(-4)})</span>
-          <button type="button" className="app-button" onClick={() => void remove()}>Remove</button>
+        <div className="split">
+          <span className="num">api key · sk-ant-…{savedKey.slice(-4)}</span>
+          <button type="button" className="link" onClick={() => void remove()}>remove</button>
         </div>
-      ) : (
-        <div className="api-key-row">
-          <input id="anthropic-api-key" type="password" autoComplete="off" placeholder="sk-ant-..."
-            value={draft} onChange={(event) => setDraft(event.target.value)} />
-          <button type="button" className="app-button" onClick={() => void save()}>Save</button>
+      ) : <>
+        <label htmlFor="anthropic-api-key">anthropic api key</label>
+        <div className="split">
+          <input id="anthropic-api-key" className="field" type="password" autoComplete="off" placeholder="sk-ant-..."
+            value={draft} onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => { if (event.key === "Enter") void save(); }} />
+          <button type="button" className="btn btn-fill" onClick={() => void save()}>save</button>
         </div>
-      )}
-
-      {message && <p role="alert">{message}</p>}
-    </section>
+      </>}
+      <p className="meta">Pays for ✦ clearer. Get one at console.anthropic.com. It's stored only in this browser.</p>
+      {message && <p role="alert" className="b">{message}</p>}
+    </div>
   );
 }
