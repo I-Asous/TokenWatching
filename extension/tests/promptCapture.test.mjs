@@ -94,3 +94,17 @@ test("insertion is rejected when auto-fill is disabled or the conversation chang
   enabled = true;
   assert.equal((await send()).reason, "page-changed");
 });
+
+test("Insert into chat is the person's own click: no auto-fill setting is read, and other sites are refused", async () => {
+  let listener;
+  // no chrome.storage here: reading the auto-fill preference would throw
+  globalThis.chrome = { runtime: { onMessage: { addListener(callback) { listener = callback; } } } };
+  globalThis.window = { location: { href: "https://claude.ai/chat/1" } };
+  globalThis.document = page({ '.ProseMirror[contenteditable="true"]': [editor("Draft")] });
+  await import(`${bundle("../src/content.ts")}#insert`);
+  const send = (request) => { let response; listener(request, {}, (value) => { response = value; }); return response; };
+  assert.equal(send({ action: "insert_prompt_text", target: "chatgpt", promptText: "Shorter" }).reason, "page-changed");
+  assert.equal(send({ action: "insert_prompt_text", target: "claude", promptText: "  " }).reason, "page-changed");
+  // this stand-in editor can't be edited, which shows the replacement was attempted without a preference check
+  assert.equal(send({ action: "insert_prompt_text", target: "claude", promptText: "Shorter" }).reason, "unsupported-editor");
+});

@@ -32,10 +32,14 @@ export function useOrchestrator() {
 
   // onDraft gets the free result while the AI rewrite is still running. History reloads again once the backend has
   // saved the run (it writes the run's history after sending the result)
+  // cancel: aborting it stops this run (Esc while "Make it clearer" runs); the free result already shown is kept
   return useCallback(async (body: OrchestrationRequest, onStage: (stage: string) => void,
-    onDraft?: (draft: OrchestrationResponse) => void) => {
+    onDraft?: (draft: OrchestrationResponse) => void, cancel?: AbortSignal) => {
     const controller = new AbortController();
     controllers.current.add(controller);
+    const abort = () => controller.abort();
+    cancel?.addEventListener('abort', abort, { once: true });
+    if (cancel?.aborted) controller.abort();
     try {
       const token = await getToken();
       if (!token) throw new Error('Sign in to optimize prompts.');
@@ -53,6 +57,7 @@ export function useOrchestrator() {
         onSaved: () => { window.dispatchEvent(new Event('prompt-history-updated')); },
       });
     } finally {
+      cancel?.removeEventListener('abort', abort);
       controllers.current.delete(controller);
     }
   }, [getToken, userId]);

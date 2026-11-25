@@ -1,23 +1,59 @@
 {
     "name": "Token Watching",
-    "description": "Base Level Extension",
+    "description": "See what a prompt costs in ChatGPT and Claude, and cut its filler for free.",
     "version": "1.0.5",
     "manifest_version": 3,
     "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnnPYAbPeM3595psZ8SCIV55WXhQcfuyLjW6B9a8mZC3np225aX+aYnhh/JN+9ocanuUVibWCfK4Ru2zLA8KJCJ7ZKKBap79KB1pRFn5Myku4hHiM2gDRbEw5ONj3Cr/CXLF9IxV7VaEZAx8wPoUUiq1QrjNHJ9c5u8sSmlpUUnljkOAvtLh308rCVnDvYsIsZLVXPpuB3akVDY0PmTrt2JCQa1NqPCF3qs5dZytleAzN60axA50hx+oniYStH586KH2J+Mtc2LhVsgeHlJ5sZc4sGYimxKlHQHUyags86+ly21ceNSdrKRK/0w5U5942xx5H1rVmqBtiDZCTSj231wIDAQAB",
-    "permissions": ["activeTab", "cookies", "storage", "identity"],
+    "permissions": [
+        "activeTab",
+        "cookies",
+        "storage",
+        "identity",
+        "sidePanel"
+    ],
     "host_permissions": [
-      "https://united-skylark-6420.clerk.accounts.dev/*",
-      "http://localhost:5173/*",
-      "http://127.0.0.1:8000/*"
+        "https://united-skylark-6420.clerk.accounts.dev/*",
+        "http://localhost:5173/*",
+        "http://127.0.0.1:8000/*",
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*"
     ],
     "action": {
-      "default_popup": "index.html",
-      "default_icon": "Logo.png"
+        "default_icon": "Logo.png",
+        "default_title": "Token Watching"
+    },
+    "side_panel": {
+        "default_path": "index.html"
+    },
+    "background": {
+        "service_worker": "src/background.ts",
+        "type": "module"
+    },
+    "commands": {
+        "open-panel": {
+            "suggested_key": {
+                "default": "Alt+Shift+O"
+            },
+            "description": "Open the Token Watching panel"
+        },
+        "clean-draft": {
+            "suggested_key": {
+                "default": "Alt+Shift+K"
+            },
+            "description": "Clean the chat draft for free"
+        }
     },
     "content_scripts": [
-      {
-        "matches": ["https://chat.openai.com/*", "https://chatgpt.com/*", "https://claude.ai/*"],
-        "js": ["src/content.ts"]
-      }
+        {
+            "matches": [
+                "https://chat.openai.com/*",
+                "https://chatgpt.com/*",
+                "https://claude.ai/*"
+            ],
+            "js": [
+                "src/content.ts"
+            ]
+        }
     ]
 }
