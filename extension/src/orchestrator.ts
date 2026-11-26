@@ -32,6 +32,17 @@ export type OptimizationAttempt = {
   preservedConstraints?: string[];
 };
 
+// One asked question as a blank in the prompt (Clarification in agents/analysis/vagueness.py). start/end: the
+// words it's about in the prompt, or null when they aren't in it (the blank goes after the prompt). label names
+// the answer ("for", "length"); empty for a question the agent worded itself
+export type Clarification = {
+  question: string;
+  label: string;
+  options: string[];
+  start: number | null;
+  end: number | null;
+};
+
 export type OrchestrationResponse = {
   originalPrompt?: string;
   finalPrompt: string;
@@ -53,6 +64,9 @@ export type OrchestrationResponse = {
   canOptimizeFurther?: boolean;
   needsClarification?: boolean;
   questions?: string[];
+  // the same questions laid out as blanks in the prompt (vagueness.clarificationsFor), one per question in order;
+  // missing from older backends
+  clarifications?: Clarification[];
   // What the agent says in the chat this round; empty outside a conversation
   reply?: string;
   // Free ambiguity findings; optional for older saved responses.
@@ -69,6 +83,34 @@ const MAX_MESSAGE_LENGTH = 2000;
 // The questions the agent asked this round, to answer in the chat
 export function askedQuestions(result: OrchestrationResponse): string[] {
   return result.needsClarification ? (result.questions ?? []).filter((question) => question.trim()) : [];
+}
+
+// A question with nothing known about it: typed answer only, placed after the prompt
+export function openClarification(question: string): Clarification {
+  return { question, label: "", options: [], start: null, end: null };
+}
+
+const MAX_OPTIONS = 4;
+
+// One blank per asked question, in order. The backend's layout is used when it pairs up with the questions and
+// reads right; otherwise (an older backend, a broken entry) each question gets a plain blank
+export function askedClarifications(result: OrchestrationResponse): Clarification[] {
+  const questions = askedQuestions(result);
+  const given = Array.isArray(result.clarifications) && result.clarifications.length === questions.length
+    ? result.clarifications : [];
+  return questions.map((question, index) => {
+    const item = given[index];
+    if (!item || typeof item.question !== "string" || !item.question.trim()) return openClarification(question);
+    const place = Number.isInteger(item.start) && Number.isInteger(item.end) && item.start! < item.end!;
+    return {
+      question: item.question,
+      label: typeof item.label === "string" ? item.label : "",
+      options: Array.isArray(item.options)
+        ? item.options.filter((option) => typeof option === "string" && option.trim()).slice(0, MAX_OPTIONS) : [],
+      start: place ? item.start : null,
+      end: place ? item.end : null,
+    };
+  });
 }
 
 // The questions to list under a result where there's no chat (History): the agent's when it asked, else the free

@@ -17,7 +17,7 @@ from agents.rewrite.lessons import selectOptimizerLessons
 from agents.analysis.locks import extractLocks, shorten
 from agents.rewrite.local import localRewrite, isFillerOnlyEdit
 from agents.analysis.intent import detectIntent, describeIntent
-from agents.analysis.vagueness import findVagueness, findOptionalMarkers, VaguenessReport
+from agents.analysis.vagueness import clarificationsFor, findVagueness, findOptionalMarkers, VaguenessReport
 from agents.analysis.style import describeStyle
 from agents.analysis.prompt_types import detectPromptTypes, combineProfiles
 from agents.llm.tokens import countTokens, localSaving, localTokenCount, DEFAULT_TARGET
@@ -538,6 +538,7 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
         orchestrationResult.optimizerSkipped = skipped
         orchestrationResult.needsClarification = True
         orchestrationResult.questions = vagueness.questions[:MAX_ASKED_QUESTIONS]
+        orchestrationResult.clarifications = clarificationsFor(prompt, vagueness, orchestrationResult.questions)
         orchestrationResult.reply = REPLY_ASKING
         hook.finishJob(orchestrationResult)
         return orchestrationResult
@@ -648,6 +649,7 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
                 orchestrationResult = unchangedResult(prompt, auditResult, vagueness, promptTypes, attempts)
                 orchestrationResult.needsClarification = True
                 orchestrationResult.questions = optimizationResult.questions
+                orchestrationResult.clarifications = clarificationsFor(prompt, vagueness, optimizationResult.questions)
                 orchestrationResult.reply = optimizationResult.reply
             #The Optimizer chose the local rewrite, which can't change the request: no Validator call
             elif optimizationResult.action == "local":

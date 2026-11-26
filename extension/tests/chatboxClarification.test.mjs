@@ -103,11 +103,22 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
     },
     files: () => nodes(tree).find((node) => node.type?.displayName === "AttachmentPicker")?.props.files,
     replyBox: () => nodes(tree).find((node) => node.type?.displayName === "ChatReply"),
+    blanks: () => nodes(tree).find((node) => node.type?.displayName === "QuestionBlanks"),
+    // what the person answers with while the agent asks: the blanks, or the free-text box
+    answerBox: () => nodes(tree).find((node) => ["QuestionBlanks", "ChatReply"].includes(node.type?.displayName)),
+    typeInstead() {
+      nodes(tree).find((node) => node.type?.displayName === "QuestionBlanks").props.onTypeInstead();
+      update();
+    },
+    setBlankAnswers(answers) {
+      nodes(tree).find((node) => node.type?.displayName === "QuestionBlanks").props.onAnswers(answers);
+      update();
+    },
     replyBoxes: () => nodes(tree).filter((node) => node.type?.displayName === "ChatReply").length,
     thread: () => nodes(tree).find((node) => node.type?.name === "ChatThread")?.props.thread,
     // sends a reply without waiting for the agent, so a test can hold the response back
     async reply(text) {
-      const sent = nodes(tree).find((node) => node.type?.displayName === "ChatReply").props.onSend(text);
+      const sent = nodes(tree).find((node) => ["QuestionBlanks", "ChatReply"].includes(node.type?.displayName)).props.onSend(text);
       await settle();
       return { sent };
     },
@@ -152,7 +163,7 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
       update();
     },
     async skipQuestions() {
-      nodes(tree).find((node) => node.type?.displayName === "ChatReply").props.onSkip();
+      nodes(tree).find((node) => ["QuestionBlanks", "ChatReply"].includes(node.type?.displayName)).props.onSkip();
       await settle();
     },
   };
@@ -162,7 +173,8 @@ test("Chatbox asks only the agent's own questions, in the chat, and waits to pas
   const app = chatbox([askedResult]);
   await app.send();
   assert.equal(app.requests[0].optimizeFurther, true);
-  assert.equal(app.replyBox().props.asking, true);
+  assert.ok(app.blanks(), "The questions are answered in blanks");
+  assert.equal(app.replyBoxes(), 0, "The free-text box waits behind \"type a reply instead\"");
   assert.deepEqual(app.thread(), [{ role: "assistant", content: "", questions: askedResult.questions, prompt: "" }]);
   assert.equal(app.applied.length, 0, "Automatic paste waits while the agent is asking");
   assert.ok(!app.buttons().includes("Make it clearer"));
@@ -225,7 +237,7 @@ test("a reply that fails leaves the thread as it was and gives the draft back", 
   const { sent } = await app.reply("A community garden.");
   assert.equal(await sent, false);
   assert.equal(app.thread().length, 1);
-  assert.equal(app.replyBox().props.asking, true);
+  assert.ok(app.blanks(), "The blanks are back to answer again");
   assert.match(app.detailsText(), /Network unavailable/);
 });
 
@@ -455,4 +467,41 @@ test("a finished result can be cleared so the next prompt starts clean, one at a
   app.clearAll();
   assert.deepEqual(app.conversationLayout().panels, ["prompt-editor-section"]);
   assert.equal(app.requests.length, 4, "Clearing never reruns anything: one request per send");
+});
+
+
+test("asked questions become blanks from the backend's layout, and an older backend gets plain blanks", async () => {
+  const clarifications = [{ question: "What is your project about?", label: "project", options: ["a garden", "an app"], start: 25, end: 32 }];
+  const app = chatbox([{ ...askedResult, clarifications }]);
+  await app.send();
+  assert.equal(app.blanks().props.prompt, original);
+  assert.deepEqual(app.blanks().props.clarifications, clarifications);
+  assert.deepEqual(app.thread()[0].questions, askedResult.questions, "The thread still records what was asked");
+
+  const older = chatbox([askedResult]);
+  await older.send();
+  assert.deepEqual(older.blanks().props.clarifications,
+    [{ question: "What is your project about?", label: "", options: [], start: null, end: null }]);
+});
+
+test("answers given in the blanks are sent as one chat reply, and kept when the reply fails", async () => {
+  const final = { ...firstResult, finalPrompt: "Plan the community garden project.", vagueness: { level: "clear", questions: [] } };
+  const app = chatbox([askedResult, new Error("Network unavailable"), final]);
+  await app.send();
+  app.setBlankAnswers(["a community garden"]);
+  const { sent } = await app.reply("What is your project about? a community garden");
+  assert.equal(await sent, false);
+  assert.deepEqual(app.blanks().props.answers, ["a community garden"], "A failed reply keeps the answers");
+  await app.reply("What is your project about? a community garden");
+  assert.deepEqual(app.requests[2].conversation.at(-1), { role: "user", content: "What is your project about? a community garden" });
+  assert.equal(app.blanks(), undefined);
+  assert.equal(app.replyBox().props.asking, false);
+});
+
+test("the person can answer in their own words instead of the blanks", async () => {
+  const app = chatbox([askedResult]);
+  await app.send();
+  app.typeInstead();
+  assert.equal(app.blanks(), undefined);
+  assert.equal(app.replyBox().props.asking, true);
 });

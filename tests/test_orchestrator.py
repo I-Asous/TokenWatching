@@ -675,6 +675,9 @@ def test_runPipeline_optimizer_asks(fakeAgents):
     assert fake.validatorCalls == []
     assert result.needsClarification is True
     assert result.questions == ["Who is it for?"]
+    #The Optimizer's own wording: laid out with no label or place, so the extension still shows it as a blank
+    assert [clarification.question for clarification in result.clarifications] == ["Who is it for?"]
+    assert result.clarifications[0].label == "" and result.clarifications[0].start is None
     assert result.finalPrompt == VAGUE_PROMPT
     assert result.wasOptimized is False
 
@@ -763,9 +766,13 @@ def test_runPipeline_asks_about_a_short_vague_prompt_without_the_llm(fakeAgents,
     if llm:
         assert result.needsClarification is True
         assert result.questions == result.vagueness.questions[:orchestrator.MAX_ASKED_QUESTIONS] != []
+        #One clarification per question, in order, each with the report's label and options to tap
+        assert len(result.clarifications) == len(result.questions)
+        assert all(clarification.label and clarification.options for clarification in result.clarifications)
         assert result.reply == orchestrator.REPLY_ASKING
     else:
         assert result.needsClarification is False and result.canOptimizeFurther is False
+        assert result.clarifications == []
 
 #A clear prompt the gate skips is still returned as it was, with nothing asked
 def test_runPipeline_clear_short_prompt_isnt_asked_about(fakeAgents):
