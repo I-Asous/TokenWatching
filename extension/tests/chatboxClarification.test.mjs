@@ -116,6 +116,11 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
     },
     replyBoxes: () => nodes(tree).filter((node) => node.type?.displayName === "ChatReply").length,
     thread: () => nodes(tree).find((node) => node.type?.name === "ChatThread")?.props.thread,
+    // what the chat under the newest result shows, rendered from its real ChatThread
+    threadText: () => {
+      const node = nodes(tree).filter((item) => item.type?.name === "ChatThread").at(-1);
+      return node ? text(node.type(node.props)) : "";
+    },
     // sends a reply without waiting for the agent, so a test can hold the response back
     async reply(text) {
       const sent = nodes(tree).find((node) => ["QuestionBlanks", "ChatReply"].includes(node.type?.displayName)).props.onSend(text);
@@ -504,4 +509,18 @@ test("the person can answer in their own words instead of the blanks", async () 
   app.typeInstead();
   assert.equal(app.blanks(), undefined);
   assert.equal(app.replyBox().props.asking, true);
+});
+
+
+test("answered questions aren't listed again in the chat: the answer lines say what each was", async () => {
+  const final = { ...firstResult, finalPrompt: "Plan the community garden project.", reply: "I added the garden.",
+    vagueness: { level: "clear", questions: [] } };
+  const app = chatbox([askedResult, final]);
+  await app.send();
+  await app.reply("Project: a community garden");
+  const shown = app.threadText();
+  assert.doesNotMatch(shown, /What is your project about\?/);
+  assert.match(shown, /Project: a community garden/);
+  assert.match(shown, /I added the garden\./);
+  assert.deepEqual(app.thread()[0].questions, askedResult.questions, "The thread sent to the agent keeps them");
 });

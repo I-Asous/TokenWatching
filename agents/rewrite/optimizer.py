@@ -234,8 +234,10 @@ REASON_PROPERTY = {"type": "string", "description": "One short sentence: why thi
 #Every tool carries a reply to the person, shown in the chat. Required so strict input stays simple; it's empty
 #when the message has no conversation, so a plain run pays almost nothing for it
 REPLY_PROPERTY = {"type": "string", "description": (
-    "Empty unless the message has a CONVERSATION section. Then 1-3 short, friendly sentences to the person: "
-    "acknowledge what they said and say what you did or why you're asking. Never repeat the prompt.")}
+    "Empty unless the message has a CONVERSATION section. Then write in ASD-STE100 Simplified Technical English: "
+    "1 or 2 sentences, each 15 words or fewer, active voice, present or past tense, simple common words. "
+    "Say only what you changed, or why you ask. No greetings, thanks, praise or apologies. "
+    "Never repeat the prompt or the questions.")}
 #submit_rewrite's input: the edits (edits.py) plus the reply
 SUBMIT_SCHEMA = {
     **EDIT_SUBMISSION_SCHEMA,
@@ -471,7 +473,7 @@ OPTIMIZER_CONVERSATION_EXAMPLES = [
         EditSubmission(edits=[
             reword(1, "my website", "my React portfolio website")
         ]),
-        "Got it: I worked in that it's your React portfolio.",
+        "I added that it is your React portfolio.",
         "Write a description for my React portfolio website."
     ),
 ]
@@ -562,7 +564,9 @@ Don't leave the prompt unchanged when they gave a detail it doesn't state yet.
 - Feedback about your rewrite ("keep the examples", "too short"): follow it in your edits; don't write it in.
 - A question to you ("why did you cut that?"): answer it in your reply and submit the rewrite you stand behind.
 - Something they've since changed: follow the latest. Your own suggestions count only once they accepted them.
-Always fill the reply when there's a conversation.
+Always fill the reply when there's a conversation. Write it in ASD-STE100 Simplified Technical English: 1 or 2 \
+short sentences, active voice, simple words, no thanks or pleasantries ("I added C++ and Big-O." not "Thanks for \
+the answers! I've worked in that...").
 
 CHOOSING A TOOL
 Each tool ends the task once it's accepted, and every extra turn makes the person wait, so call one in your first \

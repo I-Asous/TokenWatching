@@ -1,4 +1,5 @@
 import json
+import re
 import os
 import logging
 from dataclasses import replace
@@ -66,14 +67,21 @@ MIN_PERCENT_SAVED = 2.0
 #can ask again when a reply leaves a gap but can't keep the person in a loop. They can still keep chatting after it;
 #the Optimizer just has to rewrite. Tune on real runs
 MAX_USER_TURNS = 4
-#What the chat says when the Optimizer's own reply doesn't fit what was returned
-REPLY_NOT_APPLIED = ("I couldn't work that in without changing what your prompt asks, so I've left it as it was. "
-                     "Try saying it another way.")
-REPLY_ONLY_TRIMMED = ("I couldn't work that in without changing what your prompt asks, so I've only trimmed the "
-                      "filler. Try saying it another way.")
-REPLY_FAILED = "Something went wrong reaching the AI, so your prompt is unchanged. Try again in a moment."
-REPLY_NOT_REWRITTEN = "This prompt can't be rewritten safely, so I've left it as it was."
-REPLY_ASKING = "Your prompt leaves a few things open. Answer below and I'll work your answers in."
+#What the chat says when the Optimizer's own reply doesn't fit what was returned. Written in ASD-STE100 Simplified
+#Technical English, like the Optimizer's replies (optimizer.REPLY_PROPERTY): short sentences, active voice, no filler
+REPLY_NOT_APPLIED = "Your change alters what the prompt asks. The prompt is not changed. Say it a different way."
+REPLY_ONLY_TRIMMED = "Your change alters what the prompt asks. I removed only the filler. Say it a different way."
+REPLY_FAILED = "The AI did not respond. Your prompt is not changed. Try again."
+REPLY_NOT_REWRITTEN = "This type of prompt is not safe to rewrite. It is not changed."
+REPLY_ASKING = "Answer the questions. I will add your answers to the prompt."
+#Most sentences a chat reply keeps (plainReply)
+MAX_REPLY_SENTENCES = 2
+#Courtesy that opens a reply and says nothing ("Thanks for the answers!", "Got it:", "Great,"): plainReply cuts it
+REPLY_COURTESY_RE = re.compile(
+    r"^(?:(?:thanks|thank you)(?: so much| very much)?(?: for [^.!?:,]*)?|got it|great|sure|okay|ok|no problem|"
+    r"happy to help|of course|perfect|sounds good|understood|noted|all right|alright)\b[\s,.!:;—-]*", re.IGNORECASE)
+#Where one sentence ends and the next starts: ".", "!" or "?", a space, then a capital, so "3.5" and "e.g. this" hold
+REPLY_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"'(])")
 #The vagueness report's level for a prompt too vague to answer well (vagueness.findVagueness)
 VAGUE_LEVEL = "vague"
 #A submission that only deleted words the rewrite still says (edits.deletionsAreCovered: no negation, number,
@@ -638,7 +646,7 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
                 and optimizationResult.optimizedPrompt in submissionValidator.accepted):
             orchestrationResult = acceptedResult(prompt, optimizationResult, auditResult, attempts, vagueness,
                                                  promptTypes)
-            orchestrationResult.reply = optimizationResult.reply
+            orchestrationResult.reply = plainReply(optimizationResult.reply)
         else:
             #The local rewrite it chose is shown, so it's counted exactly (it carries the local estimates)
             if optimizationResult.action == "local":
@@ -650,12 +658,12 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
                 orchestrationResult.needsClarification = True
                 orchestrationResult.questions = optimizationResult.questions
                 orchestrationResult.clarifications = clarificationsFor(prompt, vagueness, optimizationResult.questions)
-                orchestrationResult.reply = optimizationResult.reply
+                orchestrationResult.reply = plainReply(optimizationResult.reply)
             #The Optimizer chose the local rewrite, which can't change the request: no Validator call
             elif optimizationResult.action == "local":
                 orchestrationResult = acceptLocal(prompt, optimizationResult, auditResult, attempts,
                                                   vagueness, promptTypes, hook)
-                orchestrationResult.reply = optimizationResult.reply
+                orchestrationResult.reply = plainReply(optimizationResult.reply)
             #A changed rewrite the Validator never passed is never sent. optimizePrompt only returns a changed one
             #once validate accepts it, so this means a caller broke that contract
             elif optimizationResult.optimizedPrompt != prompt:
@@ -672,15 +680,33 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
         orchestrationResult = acceptLocal(prompt, localResult, auditResult, attempts, vagueness,
                                           promptTypes, hook, error)
         if chatting:
-            orchestrationResult.reply = (REPLY_FAILED if error else optimizationResult.reply if keptOnPurpose
+            orchestrationResult.reply = (REPLY_FAILED if error else plainReply(optimizationResult.reply) if keptOnPurpose
                                          else REPLY_ONLY_TRIMMED)
     elif orchestrationResult is None:
         orchestrationResult = unchangedResult(prompt, auditResult, vagueness, promptTypes, attempts, error)
         if chatting:
-            orchestrationResult.reply = (REPLY_FAILED if error else optimizationResult.reply if keptOnPurpose
+            orchestrationResult.reply = (REPLY_FAILED if error else plainReply(optimizationResult.reply) if keptOnPurpose
                                          else REPLY_NOT_APPLIED)
     hook.finishJob(orchestrationResult)
     return orchestrationResult
+
+"""
+* @brief Holds the Optimizer's chat reply to the ASD-STE100 style its instructions ask for, whatever it wrote.
+* @post
+* 1. Courtesy that opens it ("Thanks for the answers!", "Got it:", "Great,") is cut, as often as it repeats.
+* 2. At most MAX_REPLY_SENTENCES sentences are kept, with whitespace collapsed and the first letter capitalized.
+* 3. A reply that is only courtesy comes back as it was (trimmed), so the chat never goes blank.
+"""
+def plainReply(reply: str) -> str:
+    text = " ".join(reply.split())
+    trimmed = text
+    while (cut := REPLY_COURTESY_RE.sub("", trimmed, count=1)) != trimmed:
+        trimmed = cut
+    if not trimmed:
+        return text
+    sentences = REPLY_SENTENCE_END_RE.split(trimmed)
+    kept = " ".join(sentences[:MAX_REPLY_SENTENCES])
+    return kept[:1].upper() + kept[1:]
 
 if __name__ == "__main__":
     sample = ("Please, could you kindly help me write a short story? I would really appreciate it if you could make it about a dragon. Thank you so much!") 
