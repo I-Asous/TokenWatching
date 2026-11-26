@@ -64,10 +64,15 @@ function clarificationsOf(turn: ChatTurn): Clarification[] {
 }
 
 // The chat under a result. The agent's first message is left out when it says nothing (a plain result).
-// hideAsked: the newest message's questions are on screen as blanks, so they aren't listed again
+// Questions the person has answered aren't listed again: their answer lines say what each was. hideAsked: the
+// newest message's questions are on screen as blanks, so they aren't listed either
 function ChatThread({ thread, hideAsked = false }: { thread: ChatMessage[]; hideAsked?: boolean }) {
   const shown = thread
-    .map((message, index) => hideAsked && index === thread.length - 1 ? { ...message, questions: [] } : message)
+    .map((message, index) => {
+      const answered = thread.slice(index + 1).some((later) => later.role === "user");
+      const onScreen = hideAsked && index === thread.length - 1;
+      return answered || onScreen ? { ...message, questions: [] } : message;
+    })
     .filter((message) => message.content.trim() || message.questions?.length);
   if (!shown.length) return null;
   return <div className="chat-thread" aria-label="Conversation about this prompt">
@@ -660,16 +665,16 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
                     onSend={(text) => sendReply(turn.id, text)} onSkip={skip} />}
                 </>;
               })()}
-              {turn.furtherMessage && <p role="status">{turn.furtherMessage}</p>}
-              {turn.applyMessage && <p role="status" className="meta">{turn.applyMessage}</p>}
-              <div className="btns">
-                <button type="button" className="btn btn-fill" disabled={!turn.result?.trim()} onClick={() => void insert(turn)}>
+              {turn.furtherMessage && <p role="status" className="note">{turn.furtherMessage}</p>}
+              {turn.applyMessage && <p role="status" className="note">{turn.applyMessage}</p>}
+              <div className="actions" role="group" aria-label="Result actions">
+                <button type="button" className="action action-primary" disabled={!turn.result?.trim()} onClick={() => void insert(turn)}>
                   insert into chat <span className="key">I</span>
                 </button>
-                <button type="button" className="btn" disabled={!turn.result?.trim()} onClick={() => void copy(turn)}>
+                <button type="button" className="action" disabled={!turn.result?.trim()} onClick={() => void copy(turn)}>
                   {copiedId === turn.id ? "✓ copied" : <>copy <span className="key">C</span></>}
                 </button>
-                <button type="button" className="btn" aria-label="Run again" disabled={isSending || !turn.result?.trim()}
+                <button type="button" className="action" aria-label="Run again" disabled={isSending || !turn.result?.trim()}
                   title={turn.pass === "ai" ? "Make this result clearer again" : "Clean this result again"}
                   onClick={() => void sendPrompt(turn.pass, turn)}>again</button>
               </div>

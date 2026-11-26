@@ -873,8 +873,22 @@ def test_runPipeline_returns_the_reply(fakeAgents):
     result = orchestrator.runPipeline(PLAIN, conversation=CONVERSATION)
     assert result.needsClarification is True
     assert result.questions == ["Which tone?"]
-    assert result.reply == "Got it, 300 words for remote managers."
+    #In ASD-STE100 style: the opening courtesy is cut (plainReply)
+    assert result.reply == "300 words for remote managers."
     assert result.finalPrompt == PLAIN
+
+#The Optimizer's chat replies are held to short ASD-STE100 style, whatever it wrote: no opening courtesy, two
+#sentences at most, and numbers or "e.g." aren't mistaken for the end of a sentence
+@pytest.mark.parametrize("reply, expected", [
+    ("Thanks for the answers! I worked in that you're stuck on Big-O, in C++.", "I worked in that you're stuck on Big-O, in C++."),
+    ("Great, thanks! I cut the filler. I kept your examples. I merged two sentences.", "I cut the filler. I kept your examples."),
+    ("I set it to 3.5 pages, e.g. about 900 words. I kept the tone. Done.", "I set it to 3.5 pages, e.g. about 900 words. I kept the tone."),
+    ("got it:   one   thing first.", "One thing first."),
+    ("Thanks!", "Thanks!"),
+    ("", ""),
+])
+def test_plainReply(reply, expected):
+    assert orchestrator.plainReply(reply) == expected
 
 #A rewrite that drops a number the person gave is refused without a Validator call
 def test_runPipeline_dropped_detail_is_rejected(fakeAgents):

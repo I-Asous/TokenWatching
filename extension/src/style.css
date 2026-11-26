@@ -132,12 +132,33 @@ button.li:hover { background: var(--panel); }
 .chat-thread { display: flex; flex-direction: column; gap: var(--gap); }
 .chat-bubble { border-left: 3px solid var(--ink); padding-left: 12px; display: flex; flex-direction: column; gap: 4px; }
 .chat-bubble.from-user { border-left-color: var(--rule); }
+.chat-bubble p { white-space: pre-line; }
 .chat-bubble ul { padding-left: 0; }
 .chat-bubble li::before { content: "— "; }
 .message-label { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); }
-.chat-reply { display: flex; flex-direction: column; gap: var(--gap); }
-.chat-reply textarea { width: 100%; border: 1px solid var(--ink); border-radius: 0; background: var(--paper); padding: 12px 14px; resize: vertical; }
-.chat-reply-actions { display: flex; justify-content: flex-end; gap: 8px; }
+/* the reply: one square bar, the box growing with the text (up to about six lines), ↵ joined to its right edge */
+.chat-reply { display: flex; flex-direction: column; gap: 8px; }
+.reply-bar { display: flex; align-items: stretch; border: 1px solid var(--ink); background: var(--paper); }
+.reply-bar:focus-within { outline: 2px solid var(--ink); outline-offset: -2px; }
+.reply-input { flex: 1; min-width: 0; min-height: var(--target); max-height: 160px; field-sizing: content; resize: none;
+  border: 0; outline: none; background: transparent; padding: 9px 12px; line-height: var(--lh); }
+.reply-input::placeholder { color: var(--off); }
+.reply-send { flex: none; width: var(--target); display: grid; place-items: center; border-left: 1px solid var(--ink);
+  background: var(--ink); color: var(--paper); font-size: var(--fs); }
+.reply-send:disabled { background: transparent; color: var(--off); border-left-color: var(--rule); }
+.reply-skip { align-self: flex-start; font-size: var(--fs-sm); }
+/* a short status under the result ("Inserted into Claude", "Couldn't reach the chat box") */
+.note { font-size: var(--fs-sm); color: var(--ink-2); }
+/* the result's actions: one square toolbar split by rules, the first filled */
+.actions { display: flex; border: 1px solid var(--ink); }
+.action { flex: 1; min-width: 0; min-height: var(--target); display: inline-flex; align-items: center; justify-content: center;
+  gap: 6px; padding: 0 10px; font-size: var(--fs-sm); white-space: nowrap; }
+.action + .action { border-left: 1px solid var(--ink); }
+.action-primary { flex: 1.8; background: var(--ink); color: var(--paper); }
+.action:hover:not(:disabled) { background: var(--panel); }
+.action-primary:hover:not(:disabled) { background: var(--ink-2); }
+.action:disabled { color: var(--off); }
+.action-primary:disabled { background: var(--panel); }
 
 /* ---------- paused: the agent waits on answers ---------- */
 /* the panel's edge turns yellow while questions are open; yellow marks only what still needs an answer */

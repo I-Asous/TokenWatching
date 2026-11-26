@@ -42,12 +42,16 @@ export function shortAnswer(answer: string): string {
   return line.length > SHOWN_ANSWER_LENGTH ? `${line.slice(0, SHOWN_ANSWER_LENGTH - 1)}…` : line;
 }
 
-// The reply the agent gets: each answered question with its answer, one per line, in question order
+// The reply the agent gets, short like its own (ASD-STE100): one "Label: answer" line per answered question, in
+// question order ("Topic: Big-O and complexity"). A question with no label is written out in full, since the agent
+// worded it itself and the label alone wouldn't say which question it answers
 export function answersReply(clarifications: Clarification[], answers: (string | null)[]): string {
   return clarifications
     .map((clarification, index) => {
       const answer = answers[index]?.trim();
-      return answer ? `${clarification.question} ${answer}` : "";
+      if (!answer) return "";
+      const label = clarification.label.trim();
+      return label ? `${label[0]!.toUpperCase()}${label.slice(1)}: ${answer}` : `${clarification.question} ${answer}`;
     })
     .filter(Boolean)
     .join("\n");

@@ -28,14 +28,16 @@ export default function ChatReply({ disabled, asking, onSend, onSkip }: ChatRepl
     void send();
   }
 
+  // One square bar: the box grows with the text, and ↵ sits joined to its right edge
   return <form className="chat-reply" onSubmit={(event) => void send(event)}>
-    <textarea className="field" value={draft} maxLength={2000} disabled={disabled} rows={2}
-      aria-label="Reply to Token Watching"
-      placeholder={asking ? "answer, or tell it what you want" : "tell it what to change"}
-      onChange={(event) => setDraft(event.target.value)} onKeyDown={sendOnEnter} />
-    <div className="chat-reply-actions">
-      {asking && onSkip && <button type="button" className="btn" disabled={disabled} onClick={onSkip}>skip</button>}
-      <button type="submit" className="btn btn-fill" disabled={disabled || !draft.trim()}>{asking ? "rewrite with answers" : "send"}</button>
+    <div className="reply-bar">
+      <textarea className="reply-input" value={draft} maxLength={2000} disabled={disabled} rows={1}
+        aria-label="Reply to Token Watching"
+        placeholder={asking ? "answer, or tell it what you want" : "tell it what to change"}
+        onChange={(event) => setDraft(event.target.value)} onKeyDown={sendOnEnter} />
+      <button type="submit" className="reply-send" disabled={disabled || !draft.trim()}
+        aria-label={asking ? "Rewrite with answers" : "Send"} title={asking ? "Rewrite with answers (Enter)" : "Send (Enter)"}>↵</button>
     </div>
+    {asking && onSkip && <button type="button" className="link reply-skip" disabled={disabled} onClick={onSkip}>skip the questions</button>}
   </form>;
 }

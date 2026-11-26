@@ -42,10 +42,12 @@ test("a place outside the prompt or overlapping an earlier blank moves that ques
   ]);
 });
 
-test("answers go to the agent as one reply, question by question, skipping unanswered ones", () => {
-  assert.equal(answersReply(clarifications, ["the intro paragraph", "  shorter "]),
-    'What does "it" refer to? Paste it or name it. the intro paragraph\nWhat should "better" mean here? shorter');
-  assert.equal(answersReply(clarifications, [null, "faster"]), 'What should "better" mean here? faster');
+test("answers go to the agent as one short reply, a labelled line per answer, skipping unanswered ones", () => {
+  assert.equal(answersReply(clarifications, ["the intro paragraph", "  shorter "]), "It: the intro paragraph\nGoal: shorter");
+  assert.equal(answersReply(clarifications, [null, "faster"]), "Goal: faster");
+  // the agent's own question has no label, so the line says which question it answers
+  assert.equal(answersReply([{ ...clarifications[0], label: "" }], ["the intro"]),
+    'What does "it" refer to? Paste it or name it. the intro');
 });
 
 test("the next blank to open is the first unanswered one after the last answered, wrapping round", () => {
@@ -195,7 +197,7 @@ test("typed answers, change and continue send every answer as one reply", async 
   assert.equal(app.openQuestion(), 'What does "it" refer to? Paste it or name it.', "Change reopens that question");
   app.typed("the summary");
   await app.button("continue").props.onClick();
-  assert.deepEqual(app.sent, ['What does "it" refer to? Paste it or name it. the summary\nWhat should "better" mean here? punchier']);
+  assert.deepEqual(app.sent, ["It: the summary\nGoal: punchier"]);
 });
 
 test("with Reduce Motion an option folds in at once, and tapping an open blank closes it", () => {
