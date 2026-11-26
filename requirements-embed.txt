@@ -1,6 +1,6 @@
 #Eval-only: the local judges, embedding (scripts/embed_judge.py) and NLI (scripts/nli_judge.py). Kept out of
 #requirements-dev.txt because they pull in torch (several GB with CUDA on Linux), which CI doesn't need: the tests
 #use fake models. sentencepiece and protobuf load DeBERTa's tokenizer
-sentence-transformers>=5
+sentence-transformers>=6.3.0
 sentencepiece
 protobuf
