@@ -8,6 +8,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ["D", "diff or clean view"],
   ["W", "why this result"],
   ["X", "clear the result"],
+  ["1–4", "pick an answer to the open question"],
   ["Esc", "stop the ai pass, close"],
   ["/", "search activity"],
   ["J K", "move selection"],

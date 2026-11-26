@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useAuth } from "@clerk/chrome-extension";
 import { useApi, useOrchestrator } from "../api";
-import { agentMessage, askedQuestions, canReply, keepsPreviousResult, userMessage, MAX_PROMPT_LENGTH, optimizationMessage, STAGE_MESSAGES, type ChatMessage, type OrchestrationResponse } from "../orchestrator";
+import { agentMessage, askedClarifications, askedQuestions, canReply, keepsPreviousResult, openClarification, userMessage, MAX_PROMPT_LENGTH, optimizationMessage, STAGE_MESSAGES, type ChatMessage, type Clarification, type OrchestrationResponse } from "../orchestrator";
 import { addAttachments, contextName, uploadContextFiles } from "../context";
 import type { ContextCreate } from "../contextTypes";
 import AttachmentChips, { AttachButton } from "../components/AttachmentPicker";
 import ChatReply from "../components/ChatReply";
+import QuestionBlanks from "../components/QuestionBlanks";
 import ValidationScore from "../components/ValidationScore";
 import type { PromptTarget } from "../promptCapture";
 import { autoApplyResult, insertIntoChat, prepareAutoApply, pullChatDraft, type PromptSource } from "../autoApply";
@@ -42,6 +43,8 @@ type ChatTurn = {
   thread: ChatMessage[];
   // the questions the agent is waiting on, if it asked this round
   questions: string[];
+  // the same questions as blanks in the prompt; missing on turns saved before blanks existed
+  clarifications?: Clarification[] | undefined;
   context: ContextCreate[];
   traceRuns: PipelineRun[];
   promptId: number | null;
@@ -55,9 +58,17 @@ function AttachedNames({ context }: { context: ContextCreate[] }) {
   return <p className="turn-attachments">attached: {context.map(contextName).join(", ")}</p>;
 }
 
-// The chat under a result. The agent's first message is left out when it says nothing (a plain result)
-function ChatThread({ thread }: { thread: ChatMessage[] }) {
-  const shown = thread.filter((message) => message.content.trim() || message.questions?.length);
+// The blanks for a turn's open questions: the backend's layout when it pairs up with them, else plain blanks
+function clarificationsOf(turn: ChatTurn): Clarification[] {
+  return turn.clarifications?.length === turn.questions.length ? turn.clarifications : turn.questions.map(openClarification);
+}
+
+// The chat under a result. The agent's first message is left out when it says nothing (a plain result).
+// hideAsked: the newest message's questions are on screen as blanks, so they aren't listed again
+function ChatThread({ thread, hideAsked = false }: { thread: ChatMessage[]; hideAsked?: boolean }) {
+  const shown = thread
+    .map((message, index) => hideAsked && index === thread.length - 1 ? { ...message, questions: [] } : message)
+    .filter((message) => message.content.trim() || message.questions?.length);
   if (!shown.length) return null;
   return <div className="chat-thread" aria-label="Conversation about this prompt">
     {shown.map((message, index) => message.role === "user"
@@ -133,6 +144,10 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
   const [weekSaved, setWeekSaved] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [, setTick] = useState(0);
+  // answers typed or tapped into a turn's blanks, kept here so a reply that fails doesn't lose them
+  const [blankAnswers, setBlankAnswers] = useState<Record<number, (string | null)[]>>({});
+  // the turn whose questions are being answered in the free-text box instead of the blanks
+  const [typingReply, setTypingReply] = useState<number | null>(null);
   const promptInput = useRef<HTMLTextAreaElement>(null);
   // set once the person types in the panel: the chat draft stops overwriting the box until they re-pull
   const edited = useRef(false);
@@ -298,7 +313,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
       { id: turnId, pass, prompt: txtPrompt, submittedPrompt: txtPrompt, target: promptTarget, result: null, status: "processing",
         wasOptimized: null, optimizationMessage: null, details: null, stage: null,
         optimizingFurther: false, furtherDetails: null, furtherMessage: null,
-        promptSource: null, applyMessage: null, thread: [], questions: [], context: previousTurn?.context ?? [],
+        promptSource: null, applyMessage: null, thread: [], questions: [], clarifications: [], context: previousTurn?.context ?? [],
         traceRuns: [startPipelineRun(label)], promptId: null, startedAt: Date.now() },
     ]);
 
@@ -340,6 +355,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
               details: result,
               promptId: result.prompt_id ?? null,
               questions,
+              clarifications: askedClarifications(result),
               thread: [agentMessage(result)],
               promptSource,
               optimizationMessage: optimizationMessage(result),
@@ -393,7 +409,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     const cancel = new AbortController();
     cancels.current.set(turnId, cancel);
     setTurns((current) => current.map((item) => item.id === turnId
-      ? { ...item, thread, questions: [], optimizingFurther: true, stage: null, furtherMessage: null, startedAt: Date.now(),
+      ? { ...item, thread, questions: [], clarifications: [], optimizingFurther: true, stage: null, furtherMessage: null, startedAt: Date.now(),
         traceRuns: [...item.traceRuns, startPipelineRun("Chat reply")] } : item));
     try {
       const result = await runOrchestrator(
@@ -405,13 +421,16 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
       const questions = askedQuestions(result);
       const replaced = !keepsPreviousResult(result, turn.result);
       setTurns((current) => current.map((item) => item.id !== turnId ? item
-        : { ...item, thread: [...thread, agentMessage(result)], questions, optimizingFurther: false,
+        : { ...item, thread: [...thread, agentMessage(result)], questions, clarifications: askedClarifications(result), optimizingFurther: false,
           promptId: result.prompt_id ?? item.promptId,
           ...(replaced ? { result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized, pass: "ai" as const,
             optimizationMessage: optimizationMessage(result), furtherDetails: null }
             : { furtherDetails: result }),
           furtherMessage: result.error ? optimizationMessage(result) : null,
           traceRuns: finishPipelineRun(item.traceRuns, result.error ? "failed" : questions.length ? "needs-input" : "complete") }));
+      // the answers were sent: any new questions start with empty blanks
+      setBlankAnswers((current) => Object.fromEntries(Object.entries(current).filter(([id]) => Number(id) !== turnId)));
+      setTypingReply(null);
       if (replaced && !questions.length) {
         const applied = await autoApplyResult(turn.promptSource, result, turn.target);
         setTurns((current) => current.map((item) => item.id === turnId
@@ -423,7 +442,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
       if (!stopped) failed(error, "Could not reach the backend.");
       // the reply never reached the agent, so it leaves the thread and goes back in the box
       setTurns((current) => current.map((item) => item.id === turnId
-        ? { ...item, thread: turn.thread, questions: turn.questions, optimizingFurther: false,
+        ? { ...item, thread: turn.thread, questions: turn.questions, clarifications: turn.clarifications, optimizingFurther: false,
           furtherMessage: stopped ? "Stopped. Your current result was kept." : "Your reply couldn't be sent. Your current result was kept.",
           traceRuns: finishPipelineRun(item.traceRuns, "failed") }
         : item));
@@ -471,6 +490,11 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
   // only the newest result takes chat replies; an older one is finished
   const latestId = turns.filter((turn) => turn.status === "complete").at(-1)?.id;
   const latest = turns.find((turn) => turn.id === latestId);
+  // the agent is waiting on the newest result's questions: the panel's edge turns yellow until they're answered or skipped
+  const paused = Boolean(latest?.questions.length && !latest.optimizingFurther);
+  useEffect(() => {
+    document.getElementById("root")?.classList.toggle("paused", paused);
+  }, [paused]);
 
   // Single keys act on the newest result when focus isn't in a text field: I insert, C copy, D diff, W why.
   // Esc stops a running AI pass, R retries after a connection failure
@@ -618,12 +642,24 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
 
             {turn.status === "complete" && <div className="row">
               {turn.optimizationMessage && !turn.wasOptimized && <p className="meta">{turn.optimizationMessage}</p>}
-              <ChatThread thread={turn.thread} />
-              {turn.id === latestId && hasApiKey !== false && !turn.optimizingFurther && canReply(turn.thread) &&
-                <ChatReply disabled={isSending} asking={turn.questions.length > 0}
-                  onSend={(text) => sendReply(turn.id, text)}
-                  onSkip={() => setTurns((current) => current.map((item) => item.id === turn.id
-                    ? { ...item, questions: [], furtherMessage: "Questions skipped. Your current result was kept." } : item))} />}
+              {(() => {
+                const replying = turn.id === latestId && hasApiKey !== false && !turn.optimizingFurther && canReply(turn.thread);
+                const blanks = replying && turn.questions.length > 0 && typingReply !== turn.id;
+                const skip = () => {
+                  setTypingReply(null);
+                  setTurns((current) => current.map((item) => item.id === turn.id
+                    ? { ...item, questions: [], clarifications: [], furtherMessage: "Questions skipped. Your current result was kept." } : item));
+                };
+                return <>
+                  <ChatThread thread={turn.thread} hideAsked={blanks} />
+                  {blanks && <QuestionBlanks prompt={turn.prompt} clarifications={clarificationsOf(turn)}
+                    answers={blankAnswers[turn.id] ?? []} disabled={isSending}
+                    onAnswers={(answers) => setBlankAnswers((current) => ({ ...current, [turn.id]: answers }))}
+                    onSend={(text) => sendReply(turn.id, text)} onSkip={skip} onTypeInstead={() => setTypingReply(turn.id)} />}
+                  {replying && !blanks && <ChatReply disabled={isSending} asking={turn.questions.length > 0}
+                    onSend={(text) => sendReply(turn.id, text)} onSkip={skip} />}
+                </>;
+              })()}
               {turn.furtherMessage && <p role="status">{turn.furtherMessage}</p>}
               {turn.applyMessage && <p role="status" className="meta">{turn.applyMessage}</p>}
               <div className="btns">

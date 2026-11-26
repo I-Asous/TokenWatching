@@ -139,6 +139,32 @@ button.li:hover { background: var(--panel); }
 .chat-reply textarea { width: 100%; border: 1px solid var(--ink); border-radius: 0; background: var(--paper); padding: 12px 14px; resize: vertical; }
 .chat-reply-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
+/* ---------- paused: the agent waits on answers ---------- */
+/* the panel's edge turns yellow while questions are open; yellow marks only what still needs an answer */
+#root.paused { border-right-color: var(--highlight); }
+.paused-bar .b { display: inline-flex; align-items: center; }
+.pause-icon { display: inline-block; width: 10px; height: 11px; border-left: 3px solid currentColor; border-right: 3px solid currentColor; margin-right: 9px; }
+.blanks { display: flex; flex-direction: column; margin: 0 calc(-1 * var(--pad-x)); border-top: 2px solid var(--ink); }
+.blank-prompt { line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
+.blank { display: inline; padding: 1px 5px; background: var(--highlight); color: var(--ink); line-height: 1.5; }
+.blank[aria-expanded="true"] { outline: 2px solid var(--ink); outline-offset: 0; }
+.blank-done { background: none; padding: 0 2px; border-bottom: 2px solid var(--ink); }
+.blank:disabled { cursor: default; }
+.answers { display: flex; flex-direction: column; }
+.answer-row { display: flex; align-items: center; gap: 12px; min-height: var(--target); padding: 0 var(--pad-x); border-bottom: 1px solid var(--rule);
+  animation: fold-in .25s ease-out; }
+.answer-k { width: 84px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.answer-v { flex: 1; min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@keyframes fold-in { from { opacity: 0; transform: translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .answer-row { animation: none; } }
+.blank-pop { border: 2px solid var(--ink); padding: 12px; display: flex; flex-direction: column; gap: var(--gap); }
+.answer-pill { min-height: var(--target); padding: 6px 14px; gap: 6px; white-space: normal; text-align: left; }
+.pill-key { min-width: 9px; text-align: center; opacity: .55; }
+.answer-pill[aria-pressed="true"] .pill-key { opacity: 1; }
+.blank-own { display: flex; gap: 8px; align-items: flex-start; }
+.blank-own .field { flex: 1; min-width: 0; padding: 9px 12px; }
+.blank-own textarea.field { min-height: 0; }
+
 /* attachments */
 .composer-attach { width: 36px; height: 36px; display: inline-grid; place-items: center; border: 1px solid var(--ink); border-radius: 999px; }
 .composer-attach:hover:not(:disabled) { background: var(--ink); color: var(--paper); }

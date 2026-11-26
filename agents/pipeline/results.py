@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from agents.audit.auditor import AuditResult
 from agents.analysis.prompt_types import DEFAULT_TYPE
-from agents.analysis.vagueness import VaguenessReport
+from agents.analysis.vagueness import Clarification, VaguenessReport
 from agents.validate.validator import ValidationResult
 
 @dataclass
@@ -33,6 +33,9 @@ class OrchestrationResult:
     #Their replies come back in the next runPipeline call's conversation, with the same prompt
     needsClarification: bool = False
     questions: list[str] = field(default_factory=list)
+    #The same questions laid out for the extension (vagueness.clarificationsFor), one per question in the same order:
+    #where each sits in the prompt as a blank, and the answers it can offer to tap
+    clarifications: list[Clarification] = field(default_factory=list)
     #What the Optimizer says to the person in the chat about this prompt. Empty outside a conversation
     reply: str = ""
     #Set on a run made without the LLM (runPipeline's llm=False) when the full pipeline would call the Optimizer

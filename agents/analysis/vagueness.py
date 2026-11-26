@@ -1,4 +1,5 @@
 import re
+import textwrap
 from dataclasses import dataclass, field
 from functools import lru_cache
 from agents.analysis.intent import detectIntent, QUESTION, UNCLEAR, WRAPPER_VERBS
@@ -242,6 +243,132 @@ class VaguenessReport:
     level: str = "clear" #"clear", "somewhat vague" or "vague"
     questions: list[str] = field(default_factory=list) #at most MAX_QUESTIONS, highest points first
     optionalParts: list[str] = field(default_factory=list) #sentences with an option a rewrite must keep optional
+
+#One asked question, laid out for the extension to show as a blank in the prompt with answers to tap
+@dataclass(frozen=True)
+class Clarification:
+    question: str #what to ask, without the options it used to list
+    label: str #a short name for the answer ("for", "length", "better"); empty when the question isn't the report's
+    options: tuple[str, ...] = () #answers to tap; empty when only a typed answer fits ("Paste it or name it")
+    start: int | None = None #where the words it asks about sit in the prompt; None when they aren't in it
+    end: int | None = None
+
+#Short names for the slots findMissingSlots reports, for the answer rows
+SLOT_LABELS = {"audience": "for", "length or format": "length", "which language": "language", "what to improve": "goal",
+               "criteria": "criteria", "target": "into", "categories": "categories", "what goes wrong": "problem",
+               "what to fix": "material", "what for": "purpose"}
+#Answers to offer for slots whose question doesn't list any
+SLOT_OPTIONS = {"audience": ("beginners", "experts", "customers", "your team"),
+                "length or format": ("about 300 words", "about 800 words", "a bulleted list"),
+                "which language": ("Python", "JavaScript", "TypeScript")}
+TARGET_OPTIONS = {TARGET_TRANSFORMS["translate"]: ("Spanish", "French", "German"),
+                  TARGET_TRANSFORMS["convert"]: ("JSON", "CSV", "Markdown")}
+#For "short", "brief", "detailed" with no number (findFuzzyAmounts' length question)
+LENGTH_WORD_OPTIONS = ("about 100 words", "about 300 words", "about 800 words")
+MAX_LABEL_LENGTH = 24
+#"Check it for what: errors, style, or whether it works?": the ask, then the options
+LISTED_OPTIONS_RE = re.compile(r"^(?P<ask>[^:]+?):\s*(?P<options>[^:]+)\?$")
+#"Should I write tests, or run it and report what happens?": the options are the question
+SHOULD_I_RE = re.compile(r"^Should I (?P<options>.+)\?$")
+QUOTED_RE = re.compile(r'"([^"]+)"')
+
+"""
+* @brief Reads the options a question lists ("a, b, or c, or something else?").
+* @post
+* 1. Only a comma list counts, so "what should be removed or fixed" isn't split into two answers.
+* 2. The "or" before the last option and "something else" are dropped: the extension always lets the person type.
+* 3. Fewer than two options gives none.
+"""
+def listedOptions(text: str) -> tuple[str, ...]:
+    parts = [part.strip() for part in re.split(r",\s*", text)]
+    if len(parts) < 2:
+        return ()
+    parts[-1] = re.sub(r"^or\s+", "", parts[-1])
+    options = tuple(part for part in parts if part and part.lower() != "something else")
+    return options if len(options) >= 2 else ()
+
+"""
+* @brief Splits a question into what it asks and the options it lists.
+* @post
+* 1. "Optimize the code for what: speed, size, or something else?" -> ("Optimize the code for what?", (speed, size)).
+* 2. "Should I review it, explain it, or fix it?" keeps its wording, since the options are the question.
+* 3. A question that lists nothing is returned as it is, with no options.
+"""
+def splitOptions(question: str) -> tuple[str, tuple[str, ...]]:
+    text = question.strip()
+    listed = LISTED_OPTIONS_RE.match(text)
+    if listed and (options := listedOptions(listed["options"])):
+        return listed["ask"].strip() + "?", options
+    should = SHOULD_I_RE.match(text)
+    if should and (options := listedOptions(should["options"])):
+        return text, options
+    return text, ()
+
+#"audience" -> "for", "what to do with my essay" -> "task", "better" -> "better"
+def labelOf(signal: VagueSignal) -> str:
+    if signal.phrase in SLOT_LABELS:
+        return SLOT_LABELS[signal.phrase]
+    if signal.phrase.startswith("what to do"):
+        return "task"
+    if signal.phrase.startswith("which ") and signal.phrase.endswith(" topic"):
+        return "topic"
+    return textwrap.shorten(signal.phrase, width=MAX_LABEL_LENGTH, placeholder="…")
+
+"""
+* @brief Where in the prompt the words a signal asks about are, for the blank the extension draws there.
+* @post
+* 1. The signal's own words first (for a missing slot there are none: "audience" names what's missing), then words
+*    its question quotes ('What should "better" mean here').
+* 2. Several length words ("short, brief") are found by the first.
+* 3. The first whole-word match, ignoring case; (None, None) when none is in the prompt.
+"""
+def anchorOf(prompt: str, signal: VagueSignal) -> tuple[int | None, int | None]:
+    phrases = [] if signal.kind == "missing slot" else [signal.phrase.split(", ")[0]]
+    #"which math topic" sits on "math", "which data structures topic" on "data structures"
+    topic = re.fullmatch(r"which (.+) topic", signal.phrase) if signal.kind == "missing slot" else None
+    if topic:
+        phrases.append(topic.group(1))
+    phrases += QUOTED_RE.findall(signal.question)
+    for phrase in phrases:
+        match = re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", prompt, re.IGNORECASE)
+        if match:
+            return match.start(), match.end()
+    return None, None
+
+"""
+* @brief Lays out asked questions for the extension: each as a blank in the prompt with answers to tap.
+* @post
+* 1. One Clarification per question, in order, so the extension can pair them with questions.
+* 2. A question that's one of the report's (the vagueness questions, or the Optimizer asking one of them word for
+*    word) gets the signal's label, its listed options or the slot's defaults (SLOT_OPTIONS, TARGET_OPTIONS), and
+*    where its words are in prompt.
+* 3. "Do you want all of these, or only one: write or test?" offers all of them, or each one alone, and a length
+*    word with no number ("a short post") offers word counts (LENGTH_WORD_OPTIONS).
+* 4. Another question (the Optimizer's own) keeps any options it lists, with no label and no place in the prompt.
+* 5. Blanks never overlap: a later question whose words overlap an earlier one's gets no place.
+"""
+def clarificationsFor(prompt: str, report: VaguenessReport, questions: list[str]) -> list[Clarification]:
+    bySignal = {signal.question.strip().lower(): signal for signal in report.signals if signal.question}
+    placed: list[tuple[int, int]] = []
+    clarifications = []
+    for question in questions:
+        text, options = splitOptions(question)
+        signal = bySignal.get(question.strip().lower())
+        if signal is None:
+            clarifications.append(Clarification(text, "", options))
+            continue
+        if signal.kind == "open scope" and " or " in signal.phrase:
+            options = ("all of them", *(f"only {verb}" for verb in signal.phrase.split(" or ")))
+        if signal.kind == "fuzzy amount" and signal.phrase.split(", ")[0].lower() in FUZZY_LENGTH_WORDS:
+            options = LENGTH_WORD_OPTIONS
+        options = options or SLOT_OPTIONS.get(signal.phrase, ()) or TARGET_OPTIONS.get(question.strip(), ())
+        start, end = anchorOf(prompt, signal)
+        if start is not None and any(start < placedEnd and placedStart < end for placedStart, placedEnd in placed):
+            start = end = None
+        if start is not None:
+            placed.append((start, end))
+        clarifications.append(Clarification(text, labelOf(signal), options, start, end))
+    return clarifications
 
 """
 * @brief Tells whether the prompt has material attached for "this" / "the file" to point to.
@@ -487,6 +614,84 @@ def findMissingTopic(doc, prose: str, attached: bool) -> list[VagueSignal]:
             return []
     return [VagueSignal("missing slot", f"which {subject} topic", SLOT_POINTS, SUBJECT_TOPICS[subject])]
 
+#Fields too broad to explain or teach without knowing which part ("I don't understand data structures"), with the
+#parts to offer. Matched as whole phrases, longest first, so "data structures and algorithms" wins over "algorithms"
+BROAD_FIELDS = {
+    "data structures and algorithms": ("Big-O and complexity", "arrays and linked lists", "trees and graphs",
+                                       "sorting and searching"),
+    "data structures": ("arrays and linked lists", "stacks and queues", "trees and graphs", "hash tables"),
+    "algorithms": ("Big-O and complexity", "sorting and searching", "recursion", "dynamic programming"),
+    "machine learning": ("regression", "neural networks", "decision trees", "evaluating models"),
+    "computer science": ("programming basics", "data structures", "algorithms", "how computers work"),
+    "programming": ("variables and types", "loops and conditions", "functions", "classes and objects"),
+    "coding": ("variables and types", "loops and conditions", "functions", "classes and objects"),
+    "databases": ("SQL queries and joins", "schema design", "indexes", "transactions"),
+    "networking": ("TCP/IP", "HTTP", "DNS", "routing"),
+    "operating systems": ("processes and threads", "memory", "file systems", "scheduling"),
+    "statistics": ("probability", "distributions", "hypothesis testing", "regression"),
+    "calculus": ("limits", "derivatives", "integrals", "series"),
+    "linear algebra": ("vectors and matrices", "solving systems of equations", "eigenvalues", "transformations"),
+}
+FIELD_ALIASES = {"dsa": "data structures and algorithms", "ml": "machine learning", "cs": "computer science",
+                 "os": "operating systems", "stats": "statistics"}
+BROAD_FIELD_RE = re.compile(r"\b(" + "|".join(re.escape(name) for name in sorted([*BROAD_FIELDS, *FIELD_ALIASES], key=len,
+                                                                                    reverse=True)) + r")\b", re.IGNORECASE)
+#Trouble with something ("I don't understand", "I'm lost in", "struggling with"), which asks for teaching, not a task
+CONFUSION_RE = re.compile(r"\b(?:(?:do(?:n'?t| not)|dont|can'?t|cannot|still don'?t)\s+(?:really\s+|fully\s+)?"
+                          r"(?:understand|get|grasp)|confus(?:ed|ing)|struggl\w*|lost|bad at|stuck (?:on|with))\b",
+                          re.IGNORECASE)
+LEARNING_RE = re.compile(r"\b(?:help me (?:with|understand|learn|study)|(?:want|need|trying|have) to (?:learn|understand|"
+                         r"study)|teach me|explain|learn(?:ing)?|study(?:ing)?|get better at)\b", re.IGNORECASE)
+#Words that already say which part: "data structures, especially linked lists", "algorithms like quicksort"
+NARROWING_RE = re.compile(r"\b(?:especially|particularly|specifically|in particular|such as|like|e\.g|for example|"
+                          r"mainly|mostly|only)\b|:", re.IGNORECASE)
+#Words that already say what it's for
+PURPOSE_RE = re.compile(r"\b(?:for (?:my|an?|the|our)\s+\w+|exams?|tests?|midterms?|finals?|quiz(?:zes)?|interviews?|"
+                        r"class(?:es)?|courses?|homework|assignments?|job|work|project|because|so (?:that|i)|"
+                        r"in order to|leetcode|bootcamp|certification)\b", re.IGNORECASE)
+PURPOSE_OPTIONS = ("a class or exam", "job interviews", "a project", "general understanding")
+#Actions a learning request can have: none ("I don't understand X"), or explaining / answering
+LEARNING_CLASSES = frozenset({"explain", QUESTION, UNCLEAR})
+
+"""
+* @brief Finds a learning request about a broad field that doesn't say which part or what for ("I don't understand
+*        data structures and algorithms", "Explain machine learning"): what to explain, and how, depends on both.
+* @post
+* 1. Only a request to understand, learn or have something explained counts (CONFUSION_RE, LEARNING_RE) whose
+*    tasks are all explaining or answering, or that has none: "Write a function, I'm learning programming" is a task.
+* 2. The field is the first BROAD_FIELDS name (or alias: "dsa", "ml"). It's narrowed, and nothing is asked about which
+*    part, when the prompt names one of its parts, uses a narrowing word ("especially", "such as", ":"), has a number,
+*    or has material attached.
+* 3. With no purpose word (PURPOSE_RE: an exam, interviews, a project...) it also asks what it's for, with
+*    PURPOSE_OPTIONS.
+* 4. Both are missing slots (SLOT_POINTS), so one broad field with neither is "vague" and gets asked about.
+"""
+def findBroadField(prose: str, intent, attached: bool) -> list[VagueSignal]:
+    confused = CONFUSION_RE.search(prose)
+    if not (confused or LEARNING_RE.search(prose)):
+        return []
+    if any(action.actionClass not in LEARNING_CLASSES for action in intent.actions):
+        return []
+    match = BROAD_FIELD_RE.search(prose)
+    if match is None:
+        return []
+    field = FIELD_ALIASES.get(match.group(1).lower(), match.group(1).lower())
+    parts = BROAD_FIELDS[field]
+    signals = []
+    rest = (prose[:match.start()] + " " + prose[match.end():]).lower()
+    narrowed = (attached or NUMBER_RE.search(prose) or NARROWING_RE.search(rest)
+                or any(re.search(r"\b" + re.escape(word) + r"\b", rest)
+                       for part in parts for word in re.split(r"\s+and\s+|\s+", part.lower()) if len(word) > 3))
+    if not narrowed:
+        ask = "is giving you trouble" if confused else "should I focus on"
+        signals.append(VagueSignal("missing slot", f"which {field} topic", SLOT_POINTS,
+                                   f"Which part of {field} {ask}: " + offer(parts)))
+    if not PURPOSE_RE.search(prose):
+        signals.append(VagueSignal("missing slot", "what for", SLOT_POINTS,
+                                   "What do you need it for: " + ", ".join(PURPOSE_OPTIONS[:-1])
+                                   + f", or {PURPOSE_OPTIONS[-1]}?"))
+    return signals
+
 """
 * @brief Finds "this", "it", "the file", "my essay" when there's nothing for them to point to.
 * @post
@@ -676,7 +881,10 @@ def questionTier(signal: VagueSignal) -> int:
         return 0
     if signal.kind == "missing slot" and signal.phrase.startswith("which ") and signal.phrase.endswith(" topic"):
         return 1
-    return 2
+    #What a learning request is for decides how it's explained, so it comes before the language to show code in
+    if signal.phrase == "what for":
+        return 2
+    return 3
 
 def findVagueness(prompt: str, hasAttachments: bool = False) -> VaguenessReport:
     nlp = loadNlp()
@@ -690,6 +898,7 @@ def findVagueness(prompt: str, hasAttachments: bool = False) -> VaguenessReport:
     attached = hasAttachments or hasAttachedInput(prompt)
     optionalParts = findOptionalMarkers(prompt)
     signals = (findMissingSlots(prompt, intent, attached) + findMissingTopic(doc, prose, attached)
+               + findBroadField(prose, intent, attached)
                + findEmptyReferences(doc, intent, attached)
                + findJudgementWords(doc) + findFuzzyAmounts(prose) + findAmbiguousWords(doc) + findOpenScope(prose, intent))
     #"Fix this." is one gap, not two: the empty "this" already asks what to fix
