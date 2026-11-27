@@ -182,7 +182,7 @@ def test_api_key_only_applies_during_the_run(run, monkeypatch, fails):
 #Stubs the saving steps and the pipeline, and records which ones ran; existing holds the files in storage
 def stubRun(monkeypatch, existing=("user_me/a.pdf",)):
     ran = []
-    monkeypatch.setattr(service, "context_file_exists", lambda db, path: path in existing)
+    monkeypatch.setattr("service.context.context_file_exists", lambda db, path: path in existing)
     monkeypatch.setattr(service, "create_prompt", lambda db, row: ran.append("prompt") or [{"prompt_id": 1}])
     monkeypatch.setattr(service, "create_contexts", lambda db, rows: ran.append("context"))
     monkeypatch.setattr(service, "create_orchestration", lambda db, row: ran.append("run") or [{"run_id": 7}])
