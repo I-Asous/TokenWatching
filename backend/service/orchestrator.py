@@ -52,8 +52,6 @@ class RunOrchestrator(OrchestrationHooks):
     conversation: list[ChatMessage] = field(default_factory=list)
     # false runs only the free local cleanup; true runs the Optimizer and Validator too
     llm: bool = False
-    # USD per 1,000 tokens the person set for this target, or None to use config/prices.yaml
-    input_token_rate: float | None = None
     # optional: called with each new stage (ex. to tell the user over a websocket)
     on_stage: Callable[[str], None] | None = None
     # optional: called with the free result while the LLM pass still runs (ex. the websocket's "draft" message)
@@ -113,7 +111,7 @@ class RunOrchestrator(OrchestrationHooks):
         try:
             # the pipeline decides whether the person has seen the free result: only when showDraft reached them
             result = runPipeline(self.prompt, self.target, hook=self, conversation=self.conversation, llm=self.llm,
-                                 inputTokenRate=self.input_token_rate, attachments=self.attachmentNames())
+                                 attachments=self.attachmentNames())
             if not result.wasOptimized:
                 result.finalPrompt = self.prompt
             return result
