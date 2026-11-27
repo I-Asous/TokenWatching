@@ -6,9 +6,11 @@ import json
 from types import SimpleNamespace
 import pytest
 from scripts import eval_baseline
-from agents.auditor import AuditResult
-from agents.orchestrator import OrchestrationResult, fillerOnlyValidation
-from agents.validator import ValidationResult
+from agents.audit.auditor import AuditResult
+from agents.pipeline.orchestrator import fillerOnlyValidation
+from agents.pipeline.results import OrchestrationResult
+from agents.validate.validator import ValidationResult
+from agents.llm.calls import LLMCall, USAGE_KEYS, RunBudget, createMessage, runBudget
 
 
 def makeResult(**overrides) -> OrchestrationResult:
@@ -113,10 +115,17 @@ def test_rescore_applies_the_current_rule_to_saved_records():
     assert records[1]["expectMet"] is False
 
 
+#A call as createMessage reports it (calls.callFromResponse) to the pipeline's hook
+def reportedCall(agent: str, model: str, **usage) -> LLMCall:
+    counts = {key: usage.get(key, 0) for key in USAGE_KEYS}
+    return LLMCall(agent=agent, model=model, latencyMs=5, stopReason="tool_use", usage=counts)
+
+
 def test_recorder_counts_calls_per_agent(recorder):
-    eval_baseline.optimizer.client.messages.create(model="claude-sonnet-5-5")
-    eval_baseline.optimizer.client.messages.create(model="claude-sonnet-5-5")
-    eval_baseline.validator.client.messages.create(model="claude-sonnet-4-6")
+    hooks = eval_baseline.RecordingHooks(recorder)
+    hooks.saveLLMCall(reportedCall("optimizer", "claude-sonnet-5-5", input_tokens=100, cache_read_input_tokens=50))
+    hooks.saveLLMCall(reportedCall("optimizer", "claude-sonnet-5-5", input_tokens=100, cache_read_input_tokens=50))
+    hooks.saveLLMCall(reportedCall("validator", "claude-sonnet-4-6", input_tokens=100))
     summary = eval_baseline.summarizeCalls(recorder.calls)
     assert summary["llmCalls"] == 3
     assert summary["optimizerTurns"] == 2
@@ -125,21 +134,50 @@ def test_recorder_counts_calls_per_agent(recorder):
     assert summary["tokensPerModel"]["claude-sonnet-5-5"]["cache_read_input_tokens"] == 100
 
 
-def test_recorder_records_and_reraises_errors(monkeypatch, recorder):
+#The bug this replaced: under a run budget createMessage sends on a copy of the client (with_options), which a
+#wrapper on the agent module's client never saw, so a real run recorded 0 calls and $0
+def test_recorder_records_calls_sent_under_a_run_budget(recorder):
+    usage = SimpleNamespace(input_tokens=100, output_tokens=20, cache_read_input_tokens=50,
+                            cache_creation_input_tokens=0)
+    response = SimpleNamespace(usage=usage, stop_reason="end_turn", content=[])
+    copy = SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: response))
+    client = SimpleNamespace(timeout=15.0, max_retries=1, with_options=lambda **kwargs: copy,
+                             messages=SimpleNamespace(create=lambda **kwargs: pytest.fail("sent on the original")))
+    hooks = eval_baseline.RecordingHooks(recorder)
+    with runBudget(RunBudget.start(10.0)):
+        createMessage(client, "validator", hooks.saveLLMCall, model="claude-haiku-5-5", messages=[])
+    summary = eval_baseline.summarizeCalls(recorder.calls)
+    assert summary["validatorCalls"] == 1
+    assert summary["tokensPerModel"]["claude-haiku-5-5"]["output_tokens"] == 20
+    assert summary["callUsage"][0]["cache_read_input_tokens"] == 50
+    assert summary["callErrors"] == []
+
+
+#A request that raised is recorded under its exception's class name, which main's AuthenticationError check reads
+def test_recorder_records_failed_calls_by_error_type(recorder):
+    hooks = eval_baseline.RecordingHooks(recorder)
+    hooks.saveLLMCall(LLMCall(agent="validator", model="claude-haiku-5-5", succeeded=False,
+                              error="Error code: 401", errorType="AuthenticationError"))
+    assert eval_baseline.summarizeCalls(recorder.calls)["callErrors"] == ["validator: AuthenticationError"]
+
+
+#count_tokens isn't sent through createMessage, so it's still recorded by wrapping tokens' client
+def test_recorder_wraps_count_tokens_and_reraises_errors(monkeypatch):
     def fail(**kwargs):
         raise RuntimeError("down")
-    monkeypatch.setattr(eval_baseline.validator, "client", SimpleNamespace(messages=SimpleNamespace(create=fail)))
-    recorder = eval_baseline.CallRecorder("chatgpt")
+    monkeypatch.setattr(eval_baseline.tokens, "client", SimpleNamespace(messages=SimpleNamespace(count_tokens=fail)))
+    recorder = eval_baseline.CallRecorder(eval_baseline.tokens.CLAUDE)
     with pytest.raises(RuntimeError):
-        eval_baseline.validator.client.messages.create(model="claude-haiku-5-5")
-    assert recorder.calls[0]["error"] == "RuntimeError"
+        eval_baseline.tokens.client.messages.count_tokens(model="claude-haiku-5-5")
+    assert recorder.calls[0] == {"agent": "count_tokens", "model": "claude-haiku-5-5", "error": "RuntimeError",
+                                 "latencyMs": recorder.calls[0]["latencyMs"]}
 
 
 def test_runCase_builds_record(monkeypatch, recorder):
-    def fakePipeline(prompt, target, hook):
+    def fakePipeline(prompt, target, hook, llm=True):
         hook.updateStage("optimizing")
-        eval_baseline.optimizer.client.messages.create(model="claude-sonnet-5-5")
-        eval_baseline.validator.client.messages.create(model="claude-sonnet-4-6")
+        hook.saveLLMCall(reportedCall("optimizer", "claude-sonnet-5-5", input_tokens=100))
+        hook.saveLLMCall(reportedCall("validator", "claude-sonnet-4-6", input_tokens=100))
         return makeResult(originalPrompt=prompt, attempts=[validation(True)])
     monkeypatch.setattr(eval_baseline, "runPipeline", fakePipeline)
     #Saves enough to clear the eval set's bar, so the optimized outcome meets "optimize"
@@ -151,10 +189,35 @@ def test_runCase_builds_record(monkeypatch, recorder):
     assert record["missingMustKeep"] == ["leaves"]
     assert record["llmCalls"] == 2
     assert record["stages"] == ["optimizing"]
+    assert record["promptVersion"] == eval_baseline.promptVersion()
+
+
+#Each agent's fingerprint changes with its system prompt, so runs on different prompts are told apart
+def test_promptVersion_fingerprints_each_agent(monkeypatch):
+    before = eval_baseline.promptVersion()
+    assert len(before["optimizer"]) == len(before["validator"]) == 12
+    eval_baseline.promptVersion.cache_clear()
+    monkeypatch.setattr(eval_baseline.validator, "VALIDATOR_SYSTEM_PROMPT", "changed")
+    after = eval_baseline.promptVersion()
+    eval_baseline.promptVersion.cache_clear()
+    assert after["validator"] != before["validator"]
+    assert after["optimizer"] == before["optimizer"]
+
+
+def test_runCase_free_runs_only_the_free_pass(monkeypatch, recorder):
+    seen = []
+    def fakePipeline(prompt, target, hook, llm=True):
+        seen.append(llm)
+        return makeResult(originalPrompt=prompt)
+    monkeypatch.setattr(eval_baseline, "runPipeline", fakePipeline)
+    case = {"id": "x", "category": "c", "prompt": "Please write a haiku about autumn.", "mustKeep": [], "expect": None}
+    record = eval_baseline.runCase(case, "chatgpt", recorder, llm=False)
+    assert seen == [False]
+    assert record["llmCalls"] == 0
 
 
 def test_runCase_records_crash(monkeypatch, recorder):
-    def crash(prompt, target, hook):
+    def crash(prompt, target, hook, llm=True):
         raise ValueError("boom")
     monkeypatch.setattr(eval_baseline, "runPipeline", crash)
     record = eval_baseline.runCase({"id": "x", "category": "c", "prompt": "p", "mustKeep": [], "expect": "ask"},
@@ -232,6 +295,62 @@ def test_summarize_costs():
     assert summary["netSavingsUsd"] == -5.0
     assert summary["breakEvenSends"] == 3.5
     assert eval_baseline.summarize(records[1:], pricing)["breakEvenSends"] is None
+
+
+COLD_PRICING = ({"m": {"input_tokens": 1.0, "output_tokens": 0.0, "cache_read_input_tokens": 0.1,
+                       "cache_creation_input_tokens": 1.25, "cache_creation_1h_input_tokens": 2.0}}, 0.0)
+
+
+def coldRecord(callsPerAgent: dict, read: int, written: int = 0, **extra) -> dict:
+    usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": read,
+             "cache_creation_input_tokens": written, "cache_creation_1h_input_tokens": 0}
+    return {"id": "x", "category": "filler", "expect": None, "outcome": "optimized", "tokensSaved": 0,
+            "originalTokens": 10, "percentSaved": 0.0, "missingMustKeep": [], "rewriteProblems": [],
+            "attemptPassed": [], "latencyMs": 1000, "llmCalls": sum(callsPerAgent.values()),
+            "optimizerTurns": callsPerAgent.get("optimizer", 0), "validatorCalls": callsPerAgent.get("validator", 0),
+            "callErrors": [], "callsPerAgent": callsPerAgent, "tokensPerModel": {"m": usage}, **extra}
+
+
+#Each agent's prefix is read off runs with one call per agent and no cache writes, the second agent by difference
+def test_inferPrefixes_reads_each_agents_prefix():
+    records = [coldRecord({"optimizer": 1}, 4896), coldRecord({"optimizer": 1}, 4896),
+               coldRecord({"optimizer": 1, "validator": 1}, 6203),
+               coldRecord({"optimizer": 2, "validator": 1}, 11099, written=900)]
+    assert eval_baseline.inferPrefixes(records) == {"optimizer": 4896, "validator": 1307}
+
+
+#Without callUsage, each agent called moves its prefix from read to write once; later turns keep their reads
+def test_coldCacheUsage_moves_each_agents_prefix_once():
+    record = coldRecord({"optimizer": 2, "validator": 1}, 11099, written=900)
+    usage, source = eval_baseline.coldCacheUsage(record, {"optimizer": 4896, "validator": 1307})
+    assert source == "inferred"
+    assert usage["m"]["cache_read_input_tokens"] == 11099 - 4896 - 1307
+    assert usage["m"]["cache_creation_input_tokens"] == 900 + 4896 + 1307
+    assert eval_baseline.coldCacheUsage(record, {"optimizer": 4896})[1] == "unavailable"
+    assert eval_baseline.coldCacheUsage(coldRecord({}, 0), {})[1] is None
+
+
+#With callUsage, the first call of each agent has its own read moved, whatever its size
+def test_coldCacheUsage_uses_each_calls_own_usage():
+    calls = [{"agent": "optimizer", "model": "m", "cache_read_input_tokens": 5000},
+             {"agent": "optimizer", "model": "m", "cache_read_input_tokens": 5200},
+             {"agent": "validator", "model": "m", "cache_read_input_tokens": 1300}]
+    record = coldRecord({"optimizer": 2, "validator": 1}, 11500, callUsage=calls)
+    usage, source = eval_baseline.coldCacheUsage(record, {})
+    assert source == "perCall"
+    assert usage["m"]["cache_read_input_tokens"] == 5200
+    assert usage["m"]["cache_creation_input_tokens"] == 6300
+
+
+#The cold numbers sit next to the eval's own; a cold run costs more than the shared-cache one
+def test_summarize_prices_a_cold_cache():
+    records = [coldRecord({"optimizer": 1}, 100), coldRecord({"optimizer": 1, "validator": 1}, 140)]
+    summary = eval_baseline.summarize(records, COLD_PRICING)
+    assert summary["pipelineCostUsd"] == pytest.approx(24.0)  #240 reads at 0.1
+    assert summary["coldCacheSource"] == "inferred"
+    assert summary["coldCachePrefixTokens"] == {"optimizer": 100, "validator": 40}
+    assert summary["pipelineCostColdUsd"] == pytest.approx(300.0)  #240 writes at 1.25
+    assert summary["pipelineCostColdPerLLMRunUsd"] == pytest.approx(150.0)
 
 
 #Fake answering client: the answer's length depends on the prompt, so the three arms can be told apart
@@ -332,3 +451,22 @@ def test_a_run_that_stops_early_leaves_the_last_finished_run_as_it_was(monkeypat
     assert ((tmp_path / "run.jsonl").read_text(), (tmp_path / "run.summary.json").read_text()) == before
     #What it ran before stopping is kept beside them
     assert [json.loads(line)["id"] for line in (tmp_path / "run.jsonl.partial").read_text().splitlines()] == ["a"]
+
+
+#A rerun of the judge only pays for the records whose verdict failed (m0-baseline ran out of credit partway)
+def test_addJudgements_keeps_verdicts_it_already_has(monkeypatch):
+    prompts = {"a": "Please write a haiku.", "b": "Please write a limerick."}
+    kept = {"passed": True, "score": 1.0, "requirements": 1, "lost": [], "added": [],
+            "model": eval_baseline.JUDGE_MODEL, "costUsd": 0.01}
+    records = [{"id": "a", "finalPrompt": "Write a haiku.", "judge": dict(kept)},
+               {"id": "b", "finalPrompt": "Write a limerick.", "judge": {"model": eval_baseline.JUDGE_MODEL,
+                                                                        "error": "BadRequestError: credit"}}]
+    judged = []
+    def fakeJudge(original, rewrite, client):
+        judged.append(rewrite)
+        return SimpleNamespace(asRecord=lambda: {**kept, "score": 0.5})
+    monkeypatch.setattr(eval_baseline, "judgeRewrite", fakeJudge)
+    assert eval_baseline.addJudgements(records, prompts, 10, client=object()) == 1
+    assert judged == ["Write a limerick."]
+    assert records[0]["judge"] == kept
+    assert records[1]["judge"]["score"] == 0.5

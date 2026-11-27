@@ -1,22 +1,32 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useAuth } from "@clerk/chrome-extension";
 import { useApi, useOrchestrator } from "../api";
+import { agentMessage, askedClarifications, askedQuestions, canReply, keepsPreviousResult, openClarification, userMessage, MAX_PROMPT_LENGTH, optimizationMessage, STAGE_MESSAGES, type ChatMessage, type Clarification, type OrchestrationResponse } from "../orchestrator";
 import { addAttachments, contextName, uploadContextFiles } from "../context";
 import type { ContextCreate } from "../contextTypes";
 import AttachmentChips, { AttachButton } from "../components/AttachmentPicker";
-import { clarifyingQuestions, keepsPreviousResult, mergeAnswers, optimizationMessage, STAGE_MESSAGES,
-  type ClarifyingAnswer, type OrchestrationResponse } from "../orchestrator";
-import ClarifyingQuestions from "../components/ClarifyingQuestions";
+import ChatReply from "../components/ChatReply";
+import QuestionBlanks from "../components/QuestionBlanks";
 import ValidationScore from "../components/ValidationScore";
-import RemovedPromptText from "../components/RemovedPromptText";
-import DetailsHeader from "../components/DetailsHeader";
 import type { PromptTarget } from "../promptCapture";
-import { autoApplyResult, prepareAutoApply, pullChatDraft, type PromptSource } from "../autoApply";
-import PromptCost from "../components/PromptCost";
+import { autoApplyResult, insertIntoChat, prepareAutoApply, pullChatDraft, type PromptSource } from "../autoApply";
 import { loadApiKey } from "../settings";
+import PipelineTrace from "../components/PipelineTrace";
+import { advancePipelineRun, finishPipelineRun, startPipelineRun, pipelineStageLabel, type PipelineRun } from "../pipelineTrace";
+import DiffText from "../components/DiffText";
+import { estimateTokens, formatTokens } from "../tokenEstimate";
+import { loadSessionTurns, saveSessionTurns } from "../sessionTurns";
+import type { PromptActivity } from "../types";
+
+// "free": the local cleanup (Clean, Enter). "ai": the Optimizer and Validator (Make clearer, ⌘Enter), paid with the
+// person's own Anthropic key
+type Pass = "free" | "ai";
 
 type ChatTurn = {
   id: number;
+  pass: Pass;
   prompt: string;
+  submittedPrompt: string;
   target: PromptTarget;
   result: string | null;
   status: "processing" | "complete" | "error";
@@ -24,101 +34,208 @@ type ChatTurn = {
   optimizationMessage: string | null;
   details: OrchestrationResponse | null;
   stage: string | null;
-  canOptimizeFurther: boolean;
   optimizingFurther: boolean;
   furtherDetails: OrchestrationResponse | null;
-  rewrittenByLlm: boolean;
   furtherMessage: string | null;
   promptSource: PromptSource | null;
   applyMessage: string | null;
-  // answers given so far to clarifying questions, sent with the original prompt on every later run
-  answers: ClarifyingAnswer[];
-  // questions still open under the result
+  // the chat about this prompt after its first result: the agent's replies and questions, and the person's replies
+  thread: ChatMessage[];
+  // the questions the agent is waiting on, if it asked this round
   questions: string[];
-  // files uploaded with this prompt, sent again with every later run of it (they're uploaded once)
+  // the same questions as blanks in the prompt; missing on turns saved before blanks existed
+  clarifications?: Clarification[] | undefined;
   context: ContextCreate[];
+  traceRuns: PipelineRun[];
   promptId: number | null;
+  startedAt: number;
 };
+
+type WhyTarget = { id: number; followUp: boolean };
 
 function AttachedNames({ context }: { context: ContextCreate[] }) {
   if (!context.length) return null;
-  return <p className="turn-attachments">Attached: {context.map(contextName).join(", ")}</p>;
+  return <p className="turn-attachments">attached: {context.map(contextName).join(", ")}</p>;
 }
 
-const MAX_PROMPT_LENGTH = 20000;
-const SHOW_COUNTER_WITHIN = 10000;
-
-function StageProgress({ stage }: { stage: string | null }) {
-  return <p className="progress" role="status"><span className="spinner" aria-hidden="true" />
-    {STAGE_MESSAGES[stage ?? ""] ?? "Working on your prompt…"}
-  </p>;
+// The blanks for a turn's open questions: the backend's layout when it pairs up with them, else plain blanks
+function clarificationsOf(turn: ChatTurn): Clarification[] {
+  return turn.clarifications?.length === turn.questions.length ? turn.clarifications : turn.questions.map(openClarification);
 }
 
-const promptExamples = [
-  "Write a polite email asking my manager to move our meeting to tomorrow.",
-  "Explain photosynthesis in simple terms for a middle school student.",
-  "Help me plan a quick dinner using rice, vegetables, and eggs.",
-  "Summarize these notes into three clear action items.",
-];
+// The chat under a result. The agent's first message is left out when it says nothing (a plain result).
+// Questions the person has answered aren't listed again: their answer lines say what each was. hideAsked: the
+// newest message's questions are on screen as blanks, so they aren't listed either
+function ChatThread({ thread, hideAsked = false }: { thread: ChatMessage[]; hideAsked?: boolean }) {
+  const shown = thread
+    .map((message, index) => {
+      const answered = thread.slice(index + 1).some((later) => later.role === "user");
+      const onScreen = hideAsked && index === thread.length - 1;
+      return answered || onScreen ? { ...message, questions: [] } : message;
+    })
+    .filter((message) => message.content.trim() || message.questions?.length);
+  if (!shown.length) return null;
+  return <div className="chat-thread" aria-label="Conversation about this prompt">
+    {shown.map((message, index) => message.role === "user"
+      ? <div className="chat-bubble from-user" key={index}>
+          <span className="message-label">you</span><p>{message.content}</p>
+        </div>
+      : <div className="chat-bubble from-agent" key={index}>
+          <span className="message-label">token watching</span>
+          {message.content.trim() && <p>{message.content}</p>}
+          {Boolean(message.questions?.length) && <ul>{message.questions?.map((question) => <li key={question}>{question}</li>)}</ul>}
+        </div>)}
+  </div>;
+}
 
-function Chatbox() {
-  const runOrchestrator = useOrchestrator();
+// The live stages of a run as a ruled list: done ✓, current ●
+function StageList({ runs }: { runs: PipelineRun[] }) {
+  const steps = runs.at(-1)?.steps ?? [];
+  if (!steps.length) return null;
+  return <ol className="stage-list" aria-label="Stages">
+    {steps.map((step, index) => {
+      const current = index === steps.length - 1;
+      return <li className="li" key={index}>
+        <span className="li-text">{current ? "●" : "✓"} {pipelineStageLabel(step.stage, steps[index - 1]?.stage).toLowerCase()}</span>
+        <span className="li-v num">{step.endedAt !== undefined ? `${((step.endedAt - step.startedAt) / 1000).toFixed(1)}s` : current ? "…" : ""}</span>
+      </li>;
+    })}
+  </ol>;
+}
+
+// Network failures (as opposed to an error the backend sent back) mean the server can't be reached
+function isUnreachable(error: unknown): boolean {
+  if (error instanceof TypeError) return true;
+  const message = error instanceof Error ? error.message : "";
+  return /failed to fetch|networkerror|websocket|could not reach|connection (?:lost|closed|refused)/i.test(message);
+}
+
+function weekStart(): number {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - start.getDay());
+  return start.getTime();
+}
+
+function siteName(target: PromptTarget): string {
+  return target === "claude" ? "claude" : "chatgpt";
+}
+
+function isTyping(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  return Boolean(element && (element.tagName === "TEXTAREA" || element.tagName === "INPUT" || element.isContentEditable));
+}
+
+// active: home is the view on screen. It stays mounted behind the other views, but its keys only work while shown
+function Chatbox({ active = true }: { active?: boolean } = {}) {
+  const { userId } = useAuth();
   const api = useApi();
+  const runOrchestrator = useOrchestrator();
   const [promptValue, setPromptValue] = useState("");
-  // files attached to the next prompt, uploaded when it's sent
   const [files, setFiles] = useState<File[]>([]);
   const [fileErrors, setFileErrors] = useState<Record<number, string>>({});
   const [fileNotices, setFileNotices] = useState<string[]>([]);
+  const [chatTarget, setChatTarget] = useState<PromptTarget | null>(null);
   const [target, setTarget] = useState<PromptTarget>("chatgpt");
-  const [promptExampleIndex, setPromptExampleIndex] = useState(0);
-  const [showPromptExample, setShowPromptExample] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [sendMessage, setSendMessage] = useState("");
   const [sendError, setSendError] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
-  const [selectedDetails, setSelectedDetails] = useState<ChatTurn | null>(null);
+  const [why, setWhy] = useState<WhyTarget | null>(null);
+  const [views, setViews] = useState<Record<number, "diff" | "clean">>({});
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
-  // the active tab's site when it's ChatGPT or Claude, which is when "Pull from chat" is shown
-  const [chatTarget, setChatTarget] = useState<PromptTarget | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [lastPass, setLastPass] = useState<Pass>("free");
+  const [weekSaved, setWeekSaved] = useState<number | null>(null);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [, setTick] = useState(0);
+  // answers typed or tapped into a turn's blanks, kept here so a reply that fails doesn't lose them
+  const [blankAnswers, setBlankAnswers] = useState<Record<number, (string | null)[]>>({});
+  // the turn whose questions are being answered in the free-text box instead of the blanks
+  const [typingReply, setTypingReply] = useState<number | null>(null);
+  const promptInput = useRef<HTMLTextAreaElement>(null);
+  // set once the person types in the panel: the chat draft stops overwriting the box until they re-pull
+  const edited = useRef(false);
+  const cancels = useRef(new Map<number, AbortController>());
+  const restored = useRef(false);
 
+  // re-checked whenever home comes back into view, so a key just added in settings counts
   useEffect(() => {
+    if (!active) return;
     loadApiKey().then((key) => setHasApiKey(Boolean(key))).catch(() => setHasApiKey(false));
-  }, []);
+  }, [active]);
 
+  // Link to the chat: pull the draft on open and when the person switches tabs, and follow the chat's draft as they
+  // type there (the content script sends it) until they edit the box here
   useEffect(() => {
-    // on open, the chat's draft fills an empty box. "Pull from chat" does the same on demand, replacing the text
-    void pullChatDraft().then((draft) => {
-      if (draft.status === "unsupported") return;
-      setChatTarget(draft.target);
-      setTarget(draft.target);
-      if (draft.status === "pulled") setPromptValue((current) => current || draft.promptText);
-    });
-  }, []);
-
-  useEffect(() => {
-    if (promptValue) {
-      setShowPromptExample(false);
-      return;
+    function link() {
+      void pullChatDraft().then((draft) => {
+        if (draft.status === "unsupported") { setChatTarget(null); return; }
+        setChatTarget(draft.target);
+        setTarget(draft.target);
+        if (draft.status === "pulled" && !edited.current) setPromptValue(draft.promptText);
+      });
     }
-
-    setShowPromptExample(true);
-    let transitionTimer: number | undefined;
-    const cycleTimer = window.setInterval(() => {
-      setShowPromptExample(false);
-      transitionTimer = window.setTimeout(() => {
-        setPromptExampleIndex((index) => (index + 1) % promptExamples.length);
-        setShowPromptExample(true);
-      }, 300);
-    }, 3600);
-
+    function onMessage(message: { action?: string; target?: PromptTarget; promptText?: string }, sender?: chrome.runtime.MessageSender) {
+      if (message?.action !== "draft_changed" || !message.target || typeof message.promptText !== "string") return;
+      if (sender?.tab && !sender.tab.active) return;
+      setChatTarget(message.target);
+      setTarget(message.target);
+      if (!edited.current) setPromptValue(message.promptText.trim());
+    }
+    link();
+    chrome.tabs?.onActivated?.addListener(link);
+    chrome.runtime?.onMessage?.addListener(onMessage);
     return () => {
-      window.clearInterval(cycleTimer);
-      if (transitionTimer !== undefined) window.clearTimeout(transitionTimer);
+      chrome.tabs?.onActivated?.removeListener(link);
+      chrome.runtime?.onMessage?.removeListener(onMessage);
     };
-  }, [promptValue]);
+  }, []);
+
+  // This week's saving, for the one big number on an empty home
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    function refresh() {
+      api("/prompt-w-optimized").then((data: PromptActivity[]) => {
+        if (!active) return;
+        const start = weekStart();
+        setWeekSaved(data.filter((record) => (record.user_id === undefined || record.user_id === userId)
+          && Date.parse(record.org_prompt_input_time) >= start)
+          .reduce((sum, record) => sum + Math.max(0, record.tokens_saved ?? 0), 0));
+      }).catch(() => { if (active) setWeekSaved(null); });
+    }
+    refresh();
+    window.addEventListener("prompt-history-updated", refresh);
+    return () => { active = false; window.removeEventListener("prompt-history-updated", refresh); };
+  }, [api, userId]);
+
+  // Restore this session's results once, then keep them saved as they change
+  useEffect(() => {
+    if (!userId || restored.current) return;
+    restored.current = true;
+    void loadSessionTurns<ChatTurn>(userId).then((saved) => {
+      if (!saved.length) return;
+      setTurns((current) => current.length ? current : saved.map((turn) => turn.status === "processing"
+        ? { ...turn, status: turn.result ? "complete" : "error", optimizingFurther: false,
+            furtherMessage: "Interrupted when the panel closed." } : turn));
+    });
+  }, [userId]);
+  useEffect(() => {
+    if (userId && restored.current) void saveSessionTurns(userId, turns);
+  }, [turns, userId]);
+
+  // Elapsed time on a running AI pass
+  const aiRunning = turns.some((turn) => turn.pass === "ai" && (turn.status === "processing" || turn.optimizingFurther));
+  useEffect(() => {
+    if (!aiRunning) return;
+    const timer = window.setInterval(() => setTick((value) => value + 1), 100);
+    return () => window.clearInterval(timer);
+  }, [aiRunning]);
 
   const charactersLeft = MAX_PROMPT_LENGTH - promptValue.length;
   const isTooLong = charactersLeft < 0;
+  const estimate = estimateTokens(promptValue);
 
   // a change to the list clears the backend's refusals: their indexes no longer match the files
   function attachFiles(picked: File[]) {
@@ -128,33 +245,33 @@ function Chatbox() {
     setFileErrors({});
   }
 
-  // Replaces the popup's text with whatever the person has typed in the chat right now
+  // Replaces the panel's text with whatever is typed in the chat right now, and follows the chat again
   async function pullFromChat() {
     if (isSending) return;
     setSendError("");
     setSendMessage("");
+    edited.current = false;
     const draft = await pullChatDraft();
     const site = draft.status !== "unsupported" && draft.target === "claude" ? "Claude" : "ChatGPT";
     if (draft.status === "pulled") {
       setTarget(draft.target);
       setPromptValue(draft.promptText);
-      setSendMessage(`Pulled your draft from ${site}.`);
     } else if (draft.status === "empty") {
       setSendMessage(`The ${site} chat box is empty. Type your prompt there first.`);
     } else if (draft.status === "unreachable") {
       setSendError(`Couldn't read the ${site} chat box. Refresh the page and try again.`);
     } else {
       setChatTarget(null);
-      setSendError("Open ChatGPT or Claude to pull your draft.");
+      setSendError("Open ChatGPT or Claude to link your draft.");
     }
   }
 
-  // Enter sends and Shift+Enter starts a new line. An Enter that confirms an IME composition (Japanese, Chinese...)
-  // only ends the composition
+  // Enter cleans for free, ⌘/Ctrl+Enter makes it clearer, Shift+Enter starts a new line. An Enter that confirms an
+  // IME composition (Japanese, Chinese...) only ends the composition
   function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    void sendPrompt();
+    void sendPrompt(event.metaKey || event.ctrlKey ? "ai" : "free");
   }
 
   function removeFile(index: number) {
@@ -163,15 +280,26 @@ function Chatbox() {
     setFileErrors({});
   }
 
-  async function sendPrompt() {
+  function recordStage(turnId: number, stage: string) {
+    setTurns((current) => current.map((turn) => turn.id === turnId
+      ? { ...turn, stage, traceRuns: advancePipelineRun(turn.traceRuns, stage) } : turn));
+  }
+
+  function failed(error: unknown, fallback: string) {
+    if (isUnreachable(error)) setOffline(true);
+    setSendError(error instanceof Error ? error.message : fallback);
+  }
+
+  async function sendPrompt(pass: Pass = "free", previousTurn?: ChatTurn) {
     if (isSending) return;
-    const txtPrompt = promptValue.trim();
+    const txtPrompt = (previousTurn?.result ?? promptValue).trim();
+    const promptTarget = previousTurn?.target ?? target;
     if (!txtPrompt) {
       setSendError("Enter a prompt first.");
       setSendMessage("");
       return;
     }
-    if (isTooLong) {
+    if (txtPrompt.length > MAX_PROMPT_LENGTH) {
       setSendError(`Prompts can be up to ${MAX_PROMPT_LENGTH.toLocaleString()} characters.`);
       setSendMessage("");
       return;
@@ -180,34 +308,46 @@ function Chatbox() {
     setIsSending(true);
     setSendError("");
     setSendMessage("");
-    const turnId = Date.now();
+    setLastPass(pass);
+    const turnId = Math.max(Date.now(), (turns.at(-1)?.id ?? 0) + 1);
+    const label = pass === "ai" ? (previousTurn ? "Reoptimization" : "Optimization") : (previousTurn ? "Clean again" : "Cleanup");
+    const cancel = new AbortController();
+    if (pass === "ai") cancels.current.set(turnId, cancel);
     setTurns((previousTurns) => [
       ...previousTurns,
-      { id: turnId, prompt: txtPrompt, target, result: null, status: "processing", wasOptimized: null,
-        optimizationMessage: null, details: null, stage: null, canOptimizeFurther: false,
-        optimizingFurther: false, furtherDetails: null, rewrittenByLlm: false, furtherMessage: null,
-        promptSource: null, applyMessage: null, answers: [], questions: [], context: [], promptId: null },
+      { id: turnId, pass, prompt: txtPrompt, submittedPrompt: txtPrompt, target: promptTarget, result: null, status: "processing",
+        wasOptimized: null, optimizationMessage: null, details: null, stage: null,
+        optimizingFurther: false, furtherDetails: null, furtherMessage: null,
+        promptSource: null, applyMessage: null, thread: [], questions: [], clarifications: [], context: previousTurn?.context ?? [],
+        traceRuns: [startPipelineRun(label)], promptId: null, startedAt: Date.now() },
     ]);
 
     try {
-      const promptSource = await prepareAutoApply(target);
+      const promptSource = await prepareAutoApply(promptTarget);
       // files are uploaded once, here, and the same uploads are sent with every later run of this prompt
-      let context: ContextCreate[] = [];
-      if (files.length) {
-        setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, stage: "uploading" } : turn));
+      let context: ContextCreate[] = previousTurn?.context ?? [];
+      if (!previousTurn && files.length) {
+        recordStage(turnId, "uploading");
         const outcome = await uploadContextFiles(api, files);
         if ("rejected" in outcome) {
           // nothing was uploaded: the prompt and files stay in the input so the person can fix them and resend
           setFileErrors(Object.fromEntries(outcome.rejected.map(({ index, error }) => [index, error])));
           setSendError("Some files couldn't be attached. Remove them and send again.");
-          setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, status: "error" } : turn));
+          setTurns((current) => current.map((turn) => turn.id === turnId
+            ? { ...turn, status: "error", traceRuns: finishPipelineRun(turn.traceRuns, "failed") } : turn));
           return;
         }
         context = outcome.context;
         setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, context } : turn));
       }
-      const result = await runOrchestrator({ prompt: txtPrompt, target, context },
-        (stage) => setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, stage } : turn)));
+      // the free cleanup is shown as soon as the backend has it, while the AI rewrite still runs
+      const result = await runOrchestrator({ prompt: txtPrompt, target: promptTarget, context, optimizeFurther: pass === "ai" },
+        (stage) => recordStage(turnId, stage),
+        (draft) => setTurns((current) => current.map((turn) => turn.id === turnId && turn.status === "processing"
+          ? { ...turn, result: draft.finalPrompt } : turn)),
+        pass === "ai" ? cancel.signal : undefined);
+      const questions = askedQuestions(result);
+      setOffline(false);
       window.dispatchEvent(new Event("prompt-history-updated"));
 
       setTurns((previousTurns) => previousTurns.map((turn) =>
@@ -218,317 +358,384 @@ function Chatbox() {
               status: "complete",
               wasOptimized: result.wasOptimized,
               details: result,
-              promptSource,
-              canOptimizeFurther: Boolean(result.canOptimizeFurther),
-              optimizationMessage: optimizationMessage(result),
-              questions: clarifyingQuestions(result),
               promptId: result.prompt_id ?? null,
+              questions,
+              clarifications: askedClarifications(result),
+              thread: [agentMessage(result)],
+              promptSource,
+              optimizationMessage: optimizationMessage(result),
+              traceRuns: finishPipelineRun(turn.traceRuns, result.error ? "failed" : questions.length ? "needs-input" : "complete"),
             }
           : turn,
       ));
-      setPromptValue("");
-      setFiles([]);
-      setFileErrors({});
-      setFileNotices([]);
-      setSendMessage("Result ready.");
-      const applied = await autoApplyResult(promptSource, result, target);
-      setTurns((current) => current.map((turn) => turn.id === turnId
-        ? { ...turn, promptSource: applied.source, applyMessage: applied.message } : turn));
+      if (!previousTurn) {
+        setPromptValue((current) => current.trim() === txtPrompt ? "" : current);
+        setFiles([]);
+        setFileErrors({});
+        setFileNotices([]);
+        edited.current = true;
+      }
+      setSendMessage(questions.length ? "Answer the questions below, or skip them." : "");
+      if (!questions.length) {
+        const applied = await autoApplyResult(promptSource, result, promptTarget);
+        setTurns((current) => current.map((turn) => turn.id === turnId
+          ? { ...turn, promptSource: applied.source, applyMessage: applied.message } : turn));
+      }
     } catch (error) {
-      setSendError(error instanceof Error ? error.message : "Could not reach the backend");
-      setTurns((previousTurns) => previousTurns.map((turn) =>
-        turn.id === turnId ? { ...turn, status: "error" } : turn,
-      ));
-    } finally {
-      setIsSending(false);
-    }
-  }
-
-  async function optimizeFurther(turnId: number, prompt: string, promptTarget: PromptTarget) {
-    if (isSending) return;
-    const apiKey = await loadApiKey().catch(() => "");
-    if (!apiKey) {
-      setSendError("Add your Anthropic API key in Settings to use Make it clearer.");
-      return;
-    }
-    setIsSending(true);
-    setSendError("");
-    setSendMessage("");
-    setTurns((current) => current.map((turn) => turn.id === turnId
-      ? { ...turn, optimizingFurther: true, stage: null, furtherMessage: null } : turn));
-    const previous = turns.find((turn) => turn.id === turnId);
-    try {
-      // answers given to the free questions are worked in by the rewrite
-      const result = await runOrchestrator({ prompt, target: promptTarget, optimizeFurther: true, apiKey,
-        answers: previous?.answers ?? [], context: previous?.context ?? [] },
-        (stage) => setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, stage } : turn)));
-      window.dispatchEvent(new Event("prompt-history-updated"));
-      // the rewrite chose to ask instead: nothing is rewritten until the person answers its questions
-      if (result.needsClarification) {
-        setTurns((current) => current.map((turn) => turn.id !== turnId ? turn
-          : { ...turn, optimizingFurther: false, canOptimizeFurther: false, furtherDetails: result,
-            questions: clarifyingQuestions(result, turn.answers), furtherMessage: optimizationMessage(result) }));
+      if (cancel.signal.aborted) {
+        // Esc: the free result already shown stays as the result
+        setTurns((current) => current.map((turn) => turn.id === turnId
+          ? { ...turn, status: turn.result ? "complete" : "error", furtherMessage: "Stopped. The free result is kept.",
+              traceRuns: finishPipelineRun(turn.traceRuns, "failed") } : turn));
         return;
       }
-      // the same text as the free cleanup isn't a new rewrite: nothing to fill into the chat, nothing to relabel
-      const keep = keepsPreviousResult(result, previous?.result);
-      const applied = keep ? null : await autoApplyResult(previous?.promptSource ?? null, result, promptTarget);
-      setTurns((current) => current.map((turn) => turn.id !== turnId ? turn
-        : keep || !applied
-          ? { ...turn, optimizingFurther: false, canOptimizeFurther: Boolean(result.error), furtherDetails: result,
-            furtherMessage: result.error ? "The optional rewrite failed. Your previous result was kept."
-              : result.wasOptimized ? "No further changes found. Your previous result was kept."
-                : "No replacement was accepted. Your previous result was kept." }
-          : { ...turn, result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized,
-            optimizationMessage: optimizationMessage(result), optimizingFurther: false,
-            canOptimizeFurther: false, rewrittenByLlm: true, furtherDetails: null, questions: [],
-            promptSource: applied.source, applyMessage: applied.message }));
-    } catch (error) {
-      setSendError(error instanceof Error ? error.message : "Could not reach the backend.");
-      setTurns((current) => current.map((turn) => turn.id === turnId
-        ? { ...turn, optimizingFurther: false, furtherMessage: "The optional rewrite failed. Your previous result was kept." } : turn));
+      failed(error, "Could not reach the backend");
+      setTurns((previousTurns) => previousTurns.map((turn) =>
+        turn.id === turnId ? { ...turn, status: "error", traceRuns: finishPipelineRun(turn.traceRuns, "failed") } : turn,
+      ));
     } finally {
+      cancels.current.delete(turnId);
       setIsSending(false);
     }
   }
 
-  // Runs the original prompt again with every answer so far. With an API key the AI rewrite works them in;
-  // without one the free pass adds them to the end of the prompt. Either result includes the answers, so it
-  // replaces the previous one even when the rewrite failed
-  async function answerQuestions(turnId: number, added: ClarifyingAnswer[]) {
-    if (isSending) return;
+  // Sends the person's reply with the original prompt and the whole thread so far. The agent replies, asks again or
+  // rewrites with the thread as guidance; nothing from the chat is pasted into the prompt. A new rewrite replaces the
+  // result only when one was accepted; when it asks again, or nothing better passed, the current result stays.
+  // Resolves false when the reply couldn't be sent, so the box gets the draft back
+  async function sendReply(turnId: number, text: string): Promise<boolean> {
+    if (isSending) return false;
     const turn = turns.find((item) => item.id === turnId);
-    if (!turn) return;
-    const answers = mergeAnswers(turn.answers, added);
-    const apiKey = await loadApiKey().catch(() => "");
+    if (!turn || !canReply(turn.thread)) return false;
+    const thread = [...turn.thread, userMessage(text)];
     setIsSending(true);
     setSendError("");
     setSendMessage("");
+    const cancel = new AbortController();
+    cancels.current.set(turnId, cancel);
     setTurns((current) => current.map((item) => item.id === turnId
-      ? { ...item, optimizingFurther: true, stage: null, furtherMessage: null } : item));
+      ? { ...item, thread, questions: [], clarifications: [], optimizingFurther: true, stage: null, furtherMessage: null, startedAt: Date.now(),
+        traceRuns: [...item.traceRuns, startPipelineRun("Chat reply")] } : item));
     try {
       const result = await runOrchestrator(
-        { prompt: turn.prompt, target: turn.target, answers, context: turn.context,
-          ...(turn.promptId ? { prompt_id: turn.promptId } : {}),
-          ...(apiKey ? { optimizeFurther: true, apiKey } : {}) },
-        (stage) => setTurns((current) => current.map((item) => item.id === turnId ? { ...item, stage } : item)));
+        { prompt: turn.prompt, target: turn.target, conversation: thread, context: turn.context,
+          ...(turn.promptId ? { prompt_id: turn.promptId } : {}), optimizeFurther: true },
+        (stage) => recordStage(turnId, stage), undefined, cancel.signal);
+      setOffline(false);
       window.dispatchEvent(new Event("prompt-history-updated"));
-      const rewritten = Boolean(apiKey && result.wasOptimized && !result.error);
+      const questions = askedQuestions(result);
+      const replaced = !keepsPreviousResult(result, turn.result);
       setTurns((current) => current.map((item) => item.id !== turnId ? item
-        : { ...item, result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized,
-          optimizationMessage: optimizationMessage(result), optimizingFurther: false, answers,
-          questions: clarifyingQuestions(result, answers), canOptimizeFurther: Boolean(result.canOptimizeFurther),
-          rewrittenByLlm: rewritten, furtherDetails: null,
-          furtherMessage: result.needsClarification ? optimizationMessage(result)
-            : rewritten ? "Your answers were worked into the prompt." : "Your answers were added to the prompt." }));
-      const applied = await autoApplyResult(turn.promptSource, result, turn.target);
-      setTurns((current) => current.map((item) => item.id === turnId
-        ? { ...item, promptSource: applied.source, applyMessage: applied.message } : item));
+        : { ...item, thread: [...thread, agentMessage(result)], questions, clarifications: askedClarifications(result), optimizingFurther: false,
+          promptId: result.prompt_id ?? item.promptId,
+          ...(replaced ? { result: result.finalPrompt, details: result, wasOptimized: result.wasOptimized, pass: "ai" as const,
+            optimizationMessage: optimizationMessage(result), furtherDetails: null }
+            : { furtherDetails: result }),
+          furtherMessage: result.error ? optimizationMessage(result) : null,
+          traceRuns: finishPipelineRun(item.traceRuns, result.error ? "failed" : questions.length ? "needs-input" : "complete") }));
+      // the answers were sent: any new questions start with empty blanks
+      setBlankAnswers((current) => Object.fromEntries(Object.entries(current).filter(([id]) => Number(id) !== turnId)));
+      setTypingReply(null);
+      if (replaced && !questions.length) {
+        const applied = await autoApplyResult(turn.promptSource, result, turn.target);
+        setTurns((current) => current.map((item) => item.id === turnId
+          ? { ...item, promptSource: applied.source, applyMessage: applied.message } : item));
+      }
+      return true;
     } catch (error) {
-      setSendError(error instanceof Error ? error.message : "Could not reach the backend.");
+      const stopped = cancel.signal.aborted;
+      if (!stopped) failed(error, "Could not reach the backend.");
+      // the reply never reached the agent, so it leaves the thread and goes back in the box
       setTurns((current) => current.map((item) => item.id === turnId
-        ? { ...item, optimizingFurther: false, furtherMessage: "Your answers couldn't be added. Your previous result was kept." }
+        ? { ...item, thread: turn.thread, questions: turn.questions, clarifications: turn.clarifications, optimizingFurther: false,
+          furtherMessage: stopped ? "Stopped. Your current result was kept." : "Your reply couldn't be sent. Your current result was kept.",
+          traceRuns: finishPipelineRun(item.traceRuns, "failed") }
         : item));
+      return false;
     } finally {
+      cancels.current.delete(turnId);
       setIsSending(false);
     }
   }
 
-  if (selectedDetails?.details) {
-    const { details } = selectedDetails;
-    const optimizerAttempts = details.optimizerAttempts ?? [];
-    const validationAttempts = details.attempts ?? [];
-    const hasAuditData = Boolean(details.auditResult?.severity || details.auditResult?.issues?.length
-      || typeof details.auditResult?.token_count === "number" || selectedDetails.prompt !== details.finalPrompt);
-    const hasOptimizerData = Boolean(optimizerAttempts.length || details.changes?.length || details.promptTypes?.length
-      || details.questions?.length || selectedDetails.answers.length || typeof details.tokensSaved === "number");
+  async function insert(turn: ChatTurn) {
+    if (!turn.result) return;
+    const message = await insertIntoChat(turn.target, turn.result);
+    setTurns((current) => current.map((item) => item.id === turn.id
+      ? { ...item, applyMessage: message ?? `Inserted into ${turn.target === "claude" ? "Claude" : "ChatGPT"}. Review it and send.` } : item));
+  }
 
-    return (
-      <div className="Board1 optimization-details">
-        <DetailsHeader onBack={() => setSelectedDetails(null)} />
-        <h2>Prompt details</h2>
-        <section className="details-section details-section-original">
-          <h3>Your prompt</h3>
-          <p className="details-prompt">{selectedDetails.prompt}</p>
-          <AttachedNames context={selectedDetails.context} />
-        </section>
+  async function copy(turn: ChatTurn) {
+    if (!turn.result) return;
+    try {
+      await navigator.clipboard.writeText(turn.result);
+      setCopiedId(turn.id);
+      setTimeout(() => setCopiedId((current) => current === turn.id ? null : current), 1200);
+    } catch {
+      setSendError("Couldn't copy. Select the text and copy it instead.");
+    }
+  }
 
-        {hasAuditData && <section className="details-section details-section-auditor">
-          <h3>Auditor</h3>
-          {details.auditResult?.severity && <p>Severity: {details.auditResult.severity}</p>}
-          {typeof details.auditResult?.token_count === "number" && <p>Original tokens: {details.auditResult.token_count}</p>}
-          {Boolean(details.auditResult?.issues?.length) && (
-            <ul>{details.auditResult?.issues?.map((issue, index) => <li key={index}>{issue}</li>)}</ul>
-          )}
-          <RemovedPromptText original={selectedDetails.prompt} result={details.finalPrompt} />
-        </section>}
+  // Clear a result you're done with, so the next prompt starts on a clean slate. A run still in progress is
+  // stopped first. The run stays saved in Activity; this only removes it from the panel
+  function clearTurns(ids: number[]) {
+    if (!ids.length) return;
+    const gone = new Set(ids);
+    for (const id of ids) cancels.current.get(id)?.abort();
+    setTurns((current) => current.filter((turn) => !gone.has(turn.id)));
+    setWhy((current) => current && gone.has(current.id) ? null : current);
+    setViews((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !gone.has(Number(id)))));
+    setSendMessage("");
+    setSendError("");
+    // an empty box goes back to following the chat, so the next draft typed there flows straight in
+    if (!promptValue.trim()) edited.current = false;
+    promptInput.current?.focus();
+  }
 
-        {hasOptimizerData && <section className="details-section details-section-optimizer">
-          <h3>Optimizer</h3>
-          {optimizerAttempts.length ? optimizerAttempts.map((attempt, index) => (
-            <div className="details-attempt" key={index}>
-              <strong>Candidate {index + 1}</strong>
-              <p>{attempt.tokensSaved} tokens saved ({Math.round(attempt.percentSaved)}%)</p>
-              <p>{attempt.originalTokens} → {attempt.optimizedTokens} tokens</p>
-              {Boolean(attempt.changes?.length) && <><strong>Changes</strong><ul>{attempt.changes?.map((change, changeIndex) => <li key={changeIndex}>{change}</li>)}</ul></>}
-              {attempt.preservedConstraints?.length ? <><strong>Requirements preserved</strong><ul>{attempt.preservedConstraints.map((item, itemIndex) => <li key={itemIndex}>{item}</li>)}</ul></> : null}
-              <details><summary>Candidate prompt</summary><p className="details-prompt">{attempt.optimizedPrompt}</p></details>
-            </div>
-          )) : <>
-            {typeof details.tokensSaved === "number" && <p>
-              {details.tokensSaved} tokens saved{typeof details.percentSaved === "number" ? ` (${details.percentSaved.toFixed(1)}%)` : ""}
-            </p>}
-            {Boolean(details.changes?.length) && <ul>{details.changes?.map((change, index) => <li key={index}>{change}</li>)}</ul>}
-          </>}
-          {(selectedDetails.answers.length > 0 || details.needsClarification) && <>
-            <strong>Clarifying questions</strong>
-            <ul>
-              {selectedDetails.answers.map((item, index) => <li key={`a${index}`}>{item.question} → {item.answer}</li>)}
-              {details.needsClarification && clarifyingQuestions(details, selectedDetails.answers)
-                .map((question, index) => <li key={`q${index}`}>{question}</li>)}
-            </ul>
-          </>}
-          {details.promptTypes?.length ? <p>Prompt type: {details.promptTypes.join(", ")}</p> : null}
-          <PromptCost target={selectedDetails.target} originalTokens={details.auditResult?.token_count} tokensSaved={details.tokensSaved} />
-        </section>}
+  // only the newest result takes chat replies; an older one is finished
+  const latestId = turns.filter((turn) => turn.status === "complete").at(-1)?.id;
+  const latest = turns.find((turn) => turn.id === latestId);
+  // the agent is waiting on the newest result's questions: the panel's edge turns yellow until they're answered or skipped
+  const paused = Boolean(latest?.questions.length && !latest.optimizingFurther);
+  useEffect(() => {
+    document.getElementById("root")?.classList.toggle("paused", paused);
+  }, [paused]);
 
-        {(validationAttempts.length > 0 || details.error) && <section className="details-section details-section-validator">
-          <h3>Validator</h3>
-          {validationAttempts.map((attempt, index) => (
-            <div className="details-attempt" key={index}>
-              <strong>Candidate {index + 1}: {attempt.passed ? "Passed" : "Did not pass"}</strong>
-              <ValidationScore score={attempt.qualityScore} passed={attempt.passed} promptTypes={details.promptTypes ?? []} />
-              <p>{attempt.reasoning}</p>
-              {attempt.reactTrace ? <details><summary>Full validation review</summary><p className="details-prompt">{attempt.reactTrace}</p></details> : null}
-            </div>
-          ))}
-          {details.error ? <p role="alert">{details.error}</p> : null}
-        </section>}
-        <section className="details-section details-section-result">
-          <h3>Result</h3>
-          <p>{details.wasOptimized ? "Optimized prompt accepted." : "Original prompt kept."}</p>
-          <p className="details-prompt">{details.finalPrompt}</p>
-        </section>
-      </div>
-    );
+  // Single keys act on the newest result when focus isn't in a text field: I insert, C copy, D diff, W why.
+  // Esc stops a running AI pass, R retries after a connection failure
+  useEffect(() => {
+    function onKey(event: globalThis.KeyboardEvent) {
+      if (!active) return;
+      if (event.key === "Escape") {
+        for (const controller of cancels.current.values()) controller.abort();
+        return;
+      }
+      if (isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "r" && offline) { event.preventDefault(); void sendPrompt(lastPass); return; }
+      if (!latest?.result) return;
+      if (key === "i") { event.preventDefault(); void insert(latest); }
+      else if (key === "c") { event.preventDefault(); void copy(latest); }
+      else if (key === "d") setViews((current) => ({ ...current, [latest.id]: (current[latest.id] ?? "diff") === "diff" ? "clean" : "diff" }));
+      else if (key === "x") { event.preventDefault(); clearTurns([latest.id]); }
+      else if (key === "w" && latest.details) setWhy((current) => current?.id === latest.id ? null : { id: latest.id, followUp: false });
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // Why this result: inline under the turn (not a separate page), from the run's own response
+  function renderWhy(turn: ChatTurn, details: OrchestrationResponse) {
+    const optimizerAttempt = details.optimizerAttempts?.find((attempt) => attempt.optimizedPrompt === details.finalPrompt);
+    const validationAttempt = (details.attempts ?? [])
+      .filter((attempt) => attempt.passed && attempt.optimizedPrompt === details.finalPrompt && Number.isFinite(attempt.qualityScore))
+      .sort((a, b) => b.qualityScore - a.qualityScore)[0];
+    const changes = optimizerAttempt?.changes ?? details.changes ?? [];
+    const audit = details.auditResult;
+    return <div className="why row" aria-label="Why this result">
+      <div><h3>your prompt</h3><p className="why-prompt">{turn.submittedPrompt}</p><AttachedNames context={turn.context} /></div>
+      {turn.thread.some((message) => message.role === "user") && <div><h3>conversation</h3><ChatThread thread={turn.thread} /></div>}
+      {(audit?.severity || Boolean(audit?.issues?.length)) && <div>
+        <h3>auditor{audit?.severity ? ` · ${audit.severity.toLowerCase()}` : ""}</h3>
+        {Boolean(audit?.issues?.length) && <ul>{audit?.issues?.map((issue, index) => <li key={index}>{issue}</li>)}</ul>}
+      </div>}
+      {(optimizerAttempt || changes.length > 0 || Boolean(details.promptTypes?.length)) && <div>
+        <h3>optimizer{optimizerAttempt ? " · Selected result" : ""}</h3>
+        {changes.length > 0 && <ul>{changes.map((change, index) => <li key={index}>{change}</li>)}</ul>}
+        {Boolean(optimizerAttempt?.preservedConstraints?.length) && <>
+          <h3>requirements kept</h3>
+          <ul>{optimizerAttempt?.preservedConstraints?.map((item, index) => <li key={index}>{item}</li>)}</ul>
+        </>}
+        {details.needsClarification && Boolean(details.questions?.length) && <>
+          <h3>clarification needed</h3>
+          <ul>{details.questions?.map((question, index) => <li key={index}>{question}</li>)}</ul>
+        </>}
+        {Boolean(details.promptTypes?.length) && <div className="pills">
+          {details.promptTypes?.map((type, index) => <span className="pill pill-o" key={index}>{type}</span>)}
+        </div>}
+      </div>}
+      {(validationAttempt || details.error) && <div>
+        <h3>validator</h3>
+        {validationAttempt && <>
+          <ValidationScore score={validationAttempt.qualityScore} passed={validationAttempt.passed} promptTypes={details.promptTypes ?? []} />
+          <p>{validationAttempt.reasoning}</p>
+          {validationAttempt.reactTrace ? <details><summary className="link">full review</summary><p className="why-prompt">{validationAttempt.reactTrace}</p></details> : null}
+        </>}
+        {details.error ? <p role="alert" className="b">{details.error}</p> : null}
+      </div>}
+      <div><h3>result</h3><p className="why-prompt">{details.finalPrompt}</p></div>
+      <p className="meta">{details.wasOptimized ? "Optimized prompt accepted." : "Original prompt kept."}</p>
+    </div>;
+  }
+
+  function delta(details: OrchestrationResponse | null): string | null {
+    if (!details) return null;
+    const attempt = details.optimizerAttempts?.find((item) => item.optimizedPrompt === details.finalPrompt);
+    const original = attempt?.originalTokens ?? details.auditResult?.token_count;
+    const saved = attempt?.tokensSaved ?? details.tokensSaved;
+    const percent = attempt?.percentSaved ?? details.percentSaved;
+    if (typeof original !== "number" || typeof saved !== "number") return null;
+    return `${formatTokens(original)} → ${formatTokens(Math.max(0, original - saved))} tokens${typeof percent === "number" ? ` · −${Math.round(percent)}%` : ""}`;
   }
 
   return (
-    <div>
-      <div className="Board1">
-        {hasApiKey === false && <p className="api-key-missing">Enter Anthropic API key for AI rewrite</p>}
-        <h2 className="composer-heading">What do you want to get done?</h2>
+    <main className="view home">
+      {chatTarget
+        ? <div className="row"><div className="split">
+            <span>● {siteName(chatTarget)}</span>
+            <button type="button" className="link" disabled={isSending} onClick={() => void pullFromChat()}
+              title={`Replace this text with what you've typed in ${chatTarget === "claude" ? "Claude" : "ChatGPT"}`}>
+              {edited.current ? "re-pull ⟲" : "linked ⟲"}
+            </button>
+          </div></div>
+        : <div className="row row-grey"><p className="b">○ no chat detected</p><p>Open ChatGPT or Claude to link the draft automatically.</p></div>}
 
-        <div className="chat-history">
-          {turns.map((turn) => (
-            <div className="chat-turn" key={turn.id}>
-              <div className="chat-message user-message">
-                <span className="message-label">You</span>
-                <p>{turn.prompt}</p>
-                <AttachedNames context={turn.context} />
-              </div>
-              <div className="chat-message result-message">
-                <div className="result-header">
-                  <span className="message-label">Result</span>
-                  {turn.status === "complete" && turn.wasOptimized && <span className="result-badge">
-                    {turn.rewrittenByLlm ? "Rewritten for clarity" : "Filler cut for free"}
-                  </span>}
-                </div>
-                {turn.status === "processing" && <StageProgress stage={turn.stage} />}
-                {turn.status === "error" && <p className="result-note">Could not generate a result. You can try again.</p>}
-                {turn.status === "complete" && (
-                  <>
-                    <p className="result-text">{turn.result}</p>
-                    {!turn.wasOptimized && turn.optimizationMessage
-                      && <p className="result-note">{turn.optimizationMessage}</p>}
-                    <PromptCost target={turn.target} originalTokens={turn.details?.auditResult?.token_count} tokensSaved={turn.details?.tokensSaved} />
-                    {turn.optimizingFurther && <StageProgress stage={turn.stage} />}
-                    {turn.questions.length > 0 && !turn.optimizingFurther && <ClarifyingQuestions
-                      key={turn.questions.join("\n")} questions={turn.questions} disabled={isSending}
-                      aiRewrite={Boolean(hasApiKey)} onSubmit={(answers) => void answerQuestions(turn.id, answers)} />}
-                    {turn.furtherMessage && <p className="result-note" role="status">{turn.furtherMessage}</p>}
-                    {turn.applyMessage && <p className="result-note auto-apply-message" role="status">{turn.applyMessage}</p>}
-                    {((turn.canOptimizeFurther && !turn.optimizingFurther) || turn.details || turn.furtherDetails) && (
-                      <div className="result-actions">
-                        {turn.canOptimizeFurther && !turn.optimizingFurther && <button type="button"
-                          className="optimize-further-button" disabled={isSending}
-                          onClick={() => void optimizeFurther(turn.id, turn.prompt, turn.target)}>Make it clearer</button>}
-                        {turn.details && (
-                          <button type="button" className="view-details-button" onClick={() => setSelectedDetails(turn)}>
-                            View details
-                          </button>
-                        )}
-                        {turn.furtherDetails && <button type="button" className="view-details-button"
-                          onClick={() => setSelectedDetails({ ...turn, details: turn.furtherDetails })}>
-                          Optional rewrite details
-                        </button>}
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
+      {offline && <div className="box" role="alert">
+        <p className="b">⚠ server unreachable</p>
+        <p>Your draft is kept. Both passes need the server, so try again when the connection is back.</p>
+        <div className="btns"><button type="button" className="btn" disabled={isSending} onClick={() => void sendPrompt(lastPass)}>retry <span className="key">R</span></button></div>
+      </div>}
 
-        <div className="composer">
-          <AttachmentChips files={files} errors={fileErrors} disabled={isSending} onRemove={removeFile} />
-          <div className="composer-input">
-            <textarea
-              className="composer-textarea"
-              value={promptValue}
-              aria-label="Enter a prompt"
-              onChange={(event) => setPromptValue(event.target.value)}
-              onKeyDown={sendOnEnter}
-            />
-            {!promptValue && (
-              <div
-                className={`prompt-example${showPromptExample ? "" : " is-fading"}`}
-                aria-hidden="true"
-              >
-                {promptExamples[promptExampleIndex]}
-              </div>
-            )}
-          </div>
-          <div className="composer-footer">
-            <AttachButton disabled={isSending} onPick={attachFiles} />
-            {chatTarget && <button type="button" className="composer-pull" disabled={isSending}
-              title={`Replace this text with what you've typed in ${chatTarget === "claude" ? "Claude" : "ChatGPT"}`}
-              onClick={() => void pullFromChat()}>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />
-              </svg>
-              Pull from chat
-            </button>}
-            {/* the full hint doesn't fit on one line beside "Pull from chat", so Shift+Enter moves to the hover text */}
-            <span className="composer-hint" title="Shift+Enter for new line">
-              {charactersLeft <= SHOW_COUNTER_WITHIN && (
-                <span className={isTooLong ? "char-counter over-limit" : "char-counter"}
-                  aria-label={`${charactersLeft} characters left`}>
-                  {charactersLeft.toLocaleString()} left ·{" "}
+      {turns.length === 0 && weekSaved !== null && <div className="row">
+        <p className="cap">this week</p>
+        <p className="big">{formatTokens(weekSaved)}</p>
+        <p>tokens saved</p>
+      </div>}
+
+      {turns.length > 0 && <section className="prompt-results-section" aria-label="Results">
+        {turns.length > 1 && <div className="row row-grey"><div className="split">
+          <span className="cap">{turns.length} results</span>
+          <button type="button" className="link" disabled={isSending} onClick={() => clearTurns(turns.map((turn) => turn.id))}>clear all</button>
+        </div></div>}
+        {turns.map((turn) => {
+          const view = views[turn.id] ?? "diff";
+          const running = turn.status === "processing";
+          const aiActive = turn.pass === "ai" && (running || turn.optimizingFurther);
+          const elapsed = ((Date.now() - turn.startedAt) / 1000).toFixed(1);
+          const whyDetails = why?.id === turn.id ? (why.followUp ? turn.furtherDetails : turn.details) : null;
+          return <div className="chat-turn" key={turn.id}>
+            <div className="row">
+              <div className="split">
+                <span className="b">{running ? (turn.result ? "free cleanup ready" : turn.pass === "ai" ? "making clearer" : "cleaning") : turn.status === "error" ? "no result" : "result"}</span>
+                <span className="split">
+                  {delta(turn.details) && <span className="b num">{delta(turn.details)}</span>}
+                  <button type="button" className="icon-btn" aria-label="Clear this result" title="Clear this result (X)"
+                    onClick={() => clearTurns([turn.id])}>×</button>
                 </span>
-              )}
-              {chatTarget ? "Enter to send" : "Enter to send · Shift+Enter for new line"}
-            </span>
-            <button
-              type="button"
-              className="composer-send"
-              onClick={sendPrompt}
-              disabled={isSending || isTooLong}
-              aria-label={isSending ? "Sending prompt" : "Send prompt"}
-              title={isSending ? "Sending..." : "Send prompt"}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M5 12h14M12 5l7 7-7 7" />
-              </svg>
+              </div>
+              {turn.status === "complete" && turn.result && turn.submittedPrompt !== turn.result && <div className="seg" role="group" aria-label="Result view">
+                <button type="button" aria-pressed={view === "diff"} onClick={() => setViews((current) => ({ ...current, [turn.id]: "diff" }))}>diff</button>
+                <button type="button" aria-pressed={view === "clean"} onClick={() => setViews((current) => ({ ...current, [turn.id]: "clean" }))}>clean</button>
+              </div>}
+              {turn.result !== null && <div data-result={turn.result}>
+                {turn.status === "complete" && view === "diff" && turn.submittedPrompt !== turn.result
+                  ? <DiffText original={turn.submittedPrompt} result={turn.result} />
+                  : <p className="result-prompt">{turn.result}</p>}
+              </div>}
+              {running && !turn.result && turn.pass === "free" && <p className="working">{STAGE_MESSAGES[turn.stage ?? ""]?.toLowerCase() ?? "cleaning"}</p>}
+              {turn.status === "error" && <p>Could not get a result. You can try again.</p>}
+              <AttachedNames context={turn.context} />
+              {turn.status === "complete" && Boolean(turn.details?.auditResult?.issues?.length) && <ul className="findings" aria-label="Findings">
+                {turn.details?.auditResult?.issues?.slice(0, 3).map((issue, index) => <li key={index}><span>—</span><span>{issue}</span></li>)}
+              </ul>}
+            </div>
+
+            {aiActive && <>
+              <div className="row row-inv"><div className="split"><span className="b working">✦ making clearer</span><span className="num">{elapsed}s · esc</span></div></div>
+              <StageList runs={turn.traceRuns} />
+            </>}
+
+            {turn.status === "complete" && <div className="row">
+              {turn.optimizationMessage && !turn.wasOptimized && <p className="meta">{turn.optimizationMessage}</p>}
+              {(() => {
+                const replying = turn.id === latestId && hasApiKey !== false && !turn.optimizingFurther && canReply(turn.thread);
+                const blanks = replying && turn.questions.length > 0 && typingReply !== turn.id;
+                const skip = () => {
+                  setTypingReply(null);
+                  setTurns((current) => current.map((item) => item.id === turn.id
+                    ? { ...item, questions: [], clarifications: [], furtherMessage: "Questions skipped. Your current result was kept." } : item));
+                };
+                return <>
+                  <ChatThread thread={turn.thread} hideAsked={blanks} />
+                  {blanks && <QuestionBlanks prompt={turn.prompt} clarifications={clarificationsOf(turn)}
+                    answers={blankAnswers[turn.id] ?? []} disabled={isSending}
+                    onAnswers={(answers) => setBlankAnswers((current) => ({ ...current, [turn.id]: answers }))}
+                    onSend={(text) => sendReply(turn.id, text)} onSkip={skip} onTypeInstead={() => setTypingReply(turn.id)} />}
+                  {replying && !blanks && <ChatReply disabled={isSending} asking={turn.questions.length > 0}
+                    onSend={(text) => sendReply(turn.id, text)} onSkip={skip} />}
+                </>;
+              })()}
+              {turn.furtherMessage && <p role="status" className="note">{turn.furtherMessage}</p>}
+              {turn.applyMessage && <p role="status" className="note">{turn.applyMessage}</p>}
+              <div className="actions" role="group" aria-label="Result actions">
+                <button type="button" className="action action-primary" disabled={!turn.result?.trim()} onClick={() => void insert(turn)}>
+                  insert into chat <span className="key">I</span>
+                </button>
+                <button type="button" className="action" disabled={!turn.result?.trim()} onClick={() => void copy(turn)}>
+                  {copiedId === turn.id ? "✓ copied" : <>copy <span className="key">C</span></>}
+                </button>
+                <button type="button" className="action" aria-label="Run again" disabled={isSending || !turn.result?.trim()}
+                  title={turn.pass === "ai" ? "Make this result clearer again" : "Clean this result again"}
+                  onClick={() => void sendPrompt(turn.pass, turn)}>again</button>
+              </div>
+              <div className="btns">
+                {turn.details && <button type="button" className="link" aria-label="Show why" aria-expanded={why?.id === turn.id && !why.followUp}
+                  onClick={() => setWhy((current) => current?.id === turn.id && !current.followUp ? null : { id: turn.id, followUp: false })}>
+                  {why?.id === turn.id && !why.followUp ? "▾" : "▸"} why
+                </button>}
+                {turn.furtherDetails && <button type="button" className="link" aria-label="Show follow-up why" aria-expanded={why?.id === turn.id && why.followUp}
+                  onClick={() => setWhy((current) => current?.id === turn.id && current.followUp ? null : { id: turn.id, followUp: true })}>
+                  {why?.id === turn.id && why.followUp ? "▾" : "▸"} follow-up why
+                </button>}
+              </div>
+            </div>}
+            {whyDetails && renderWhy(turn, whyDetails)}
+            <div className="row"><PipelineTrace runs={turn.traceRuns} /></div>
+          </div>;
+        })}
+        {sendMessage && <p className="row" role="status">{sendMessage}</p>}
+      </section>}
+
+      <section className="prompt-editor-section" aria-label={turns.length > 0 ? "Next prompt" : "Your prompt"}>
+        <div className="row">
+          <p className="cap">{turns.length > 0 ? "next prompt" : "prompt"}</p>
+          <AttachmentChips files={files} errors={fileErrors} disabled={isSending} onRemove={removeFile} />
+          <textarea
+            ref={promptInput}
+            className="composer-textarea"
+            value={promptValue}
+            aria-label="Enter a prompt"
+            placeholder={chatTarget ? `start typing in ${siteName(chatTarget)}, or here.` : "paste or type a prompt…"}
+            title="Enter cleans · ⌘Enter makes it clearer · Shift+Enter adds a line"
+            onChange={(event) => { edited.current = true; setPromptValue(event.target.value); }}
+            onKeyDown={sendOnEnter}
+          />
+          {fileNotices.map((notice) => <p key={notice} className="b" role="alert">{notice}</p>)}
+        </div>
+        <div className="row"><div className="split">
+          <span className={estimate ? "b num" : "num"} aria-live="polite">≈ {formatTokens(estimate)} tokens</span>
+          <span className="split">
+            {charactersLeft <= 2000 && <span className={isTooLong ? "b num" : "num meta"}>{charactersLeft.toLocaleString()} left</span>}
+            <AttachButton disabled={isSending} onPick={attachFiles} />
+          </span>
+        </div></div>
+        <div className="row">
+          {hasApiKey === false && <p className="meta">Add your Anthropic API key in settings to use ✦ clearer.</p>}
+          <div className="btns">
+            <button type="button" className="btn btn-fill" aria-label="Clean prompt" title="Free local cleanup (Enter)"
+              disabled={isSending || isTooLong || !promptValue.trim()} onClick={() => void sendPrompt("free")}>
+              clean · free <span className="key">↵</span>
+            </button>
+            <button type="button" className="btn" aria-label="Make clearer" title="AI rewrite with your API key (⌘Enter)"
+              disabled={isSending || isTooLong || !promptValue.trim() || hasApiKey === false} onClick={() => void sendPrompt("ai")}>
+              ✦ clearer <span className="key">⌘↵</span>
             </button>
           </div>
+          {sendError && <p className="b" role="alert">{sendError}</p>}
         </div>
-        {fileNotices.map((notice) => <p key={notice} className="attachment-notice" role="alert">{notice}</p>)}
-        {sendMessage && <p role="status">{sendMessage}</p>}
-        {sendError && <p role="alert">{sendError}</p>}
-      </div>
-    </div>
+      </section>
+      <p className="row row-end meta">↵ cleans · ⌘↵ makes it clearer · ? shortcuts</p>
+    </main>
   );
 }
 

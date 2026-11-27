@@ -1,5 +1,5 @@
 """
-Measures CLAUDE_TOKEN_RATIO in agents/tokens.py: how many Claude tokens (from Anthropic's count_tokens
+Measures CLAUDE_TOKEN_RATIO in agents/llm/tokens.py: how many Claude tokens (from Anthropic's count_tokens
 endpoint) a prompt takes per o200k_base token. countTokens uses this ratio to estimate a Claude count
 locally when a count_tokens call fails.
 
@@ -18,8 +18,8 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 load_dotenv(REPO / ".env")
 
-from agents import tokens  # noqa: E402
-from agents.optimizer import OPTIMIZER_EXAMPLES  # noqa: E402
+from agents.llm import tokens  # noqa: E402
+from agents.rewrite.optimizer import OPTIMIZER_EXAMPLES  # noqa: E402
 
 EXTRA_SAMPLES = [
     "Write a Python function that checks a user's password. Never log the password. Must follow our GDPR policy.",

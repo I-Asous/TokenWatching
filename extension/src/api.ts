@@ -1,8 +1,7 @@
 import { useAuth } from '@clerk/chrome-extension';
 import { useCallback, useEffect, useRef } from 'react';
-import { runOrchestration, type OrchestrationRequest } from './orchestrator';
-import { inputTokenRate } from './pricing';
-import { loadPreferences } from './settings';
+import { runOrchestration, type OrchestrationRequest, type OrchestrationResponse } from './orchestrator';
+import { loadApiKey } from './settings';
 
 export function useApi() {
   const { getToken } = useAuth();
@@ -23,26 +22,43 @@ export function useApi() {
 }
 
 export function useOrchestrator() {
-  const { getToken } = useAuth();
+  const { getToken, userId } = useAuth();
   const controllers = useRef(new Set<AbortController>());
 
   useEffect(() => () => {
     for (const controller of controllers.current) controller.abort();
     controllers.current.clear();
-  }, []);
+  }, [userId]);
 
-  return useCallback(async (body: OrchestrationRequest, onStage: (stage: string) => void) => {
+  // onDraft gets the free result while the AI rewrite is still running. History reloads again once the backend has
+  // saved the run (it writes the run's history after sending the result)
+  // cancel: aborting it stops this run (Esc while "Make it clearer" runs); the free result already shown is kept
+  return useCallback(async (body: OrchestrationRequest, onStage: (stage: string) => void,
+    onDraft?: (draft: OrchestrationResponse) => void, cancel?: AbortSignal) => {
     const controller = new AbortController();
     controllers.current.add(controller);
+    const abort = () => controller.abort();
+    cancel?.addEventListener('abort', abort, { once: true });
+    if (cancel?.aborted) controller.abort();
     try {
       const token = await getToken();
       if (!token) throw new Error('Sign in to optimize prompts.');
+      const request = { ...body };
+      if (body.optimizeFurther) {
+        const apiKey = (await loadApiKey()).trim();
+        if (!apiKey) throw new Error('Add your Anthropic API key in Settings to optimize prompts.');
+        request.apiKey = apiKey;
+      } else {
+        delete request.apiKey;
+      }
       const apiBaseUrl = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
-      // Send the rate the popup prices this prompt at, so the backend saves the same cost
-      const rate = inputTokenRate((await loadPreferences()).inputTokenPrices, body.target);
-      return await runOrchestration(apiBaseUrl, token, { ...body, inputTokenRate: rate }, onStage, controller.signal);
+      return await runOrchestration(apiBaseUrl, token, request, onStage, controller.signal, {
+        ...(onDraft ? { onDraft } : {}),
+        onSaved: () => { window.dispatchEvent(new Event('prompt-history-updated')); },
+      });
     } finally {
+      cancel?.removeEventListener('abort', abort);
       controllers.current.delete(controller);
     }
-  }, [getToken]);
+  }, [getToken, userId]);
 }

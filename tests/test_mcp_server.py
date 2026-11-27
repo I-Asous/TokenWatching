@@ -8,10 +8,10 @@ import anyio
 import pytest
 from mcp import Client
 
-from agents import tokens
-from agents.auditor import AuditResult
-from agents.llm_calls import LLMCall
-from agents.orchestrator import OrchestrationResult
+from agents.llm import tokens
+from agents.audit.auditor import AuditResult
+from agents.llm.calls import LLMCall
+from agents.pipeline.results import OrchestrationResult
 from mcp_server import server
 
 PADDED = "Hi there! Could you please kindly write me a short poem about cats? Thank you so much!"
@@ -82,7 +82,7 @@ def test_audit_prompt_finds_filler():
 
 def test_clean_prompt_cuts_filler_for_free(monkeypatch):
     #The free path must not reach an agent
-    monkeypatch.setattr("agents.orchestrator.optimizePrompt", lambda *a, **k: pytest.fail("Optimizer called"))
+    monkeypatch.setattr("agents.pipeline.orchestrator.optimizePrompt", lambda *a, **k: pytest.fail("Optimizer called"))
     result = callTool("clean_prompt", {"prompt": PADDED})
     cleanup = result.structured_content
     assert cleanup["changed"] is True
@@ -95,8 +95,8 @@ def test_clean_prompt_cuts_filler_for_free(monkeypatch):
 def fakeRun(result, calls=()):
     seen = {}
 
-    def run(prompt, target, hook=None, answers=None, llm=True, freeResultShown=False, **_):
-        seen.update(prompt=prompt, target=target, answers=answers, llm=llm, freeResultShown=freeResultShown)
+    def run(prompt, target, hook=None, conversation=None, llm=True, freeResultShown=False, **_):
+        seen.update(prompt=prompt, target=target, conversation=conversation, llm=llm, freeResultShown=freeResultShown)
         for stage in ("auditing", "optimizing", "validating"):
             hook.updateStage(stage)
         for call in calls:
@@ -133,7 +133,11 @@ def test_clarify_prompt_returns_rewrite_cost_and_progress(monkeypatch):
     assert clarified["needsClarification"] is False
     #Called the way the backend calls it for "Make it clearer"
     assert seen["llm"] is True and seen["freeResultShown"] is True and seen["target"] == "claude"
-    assert [(answer.question, answer.answer) for answer in seen["answers"]] == [("How long?", "4 lines")]
+    #The answers become a conversation that guides the rewrite, never text added to the prompt
+    assert seen["prompt"] == PADDED
+    assert [(message.role, message.content) for message in seen["conversation"]] == [
+        ("assistant", "How long?"), ("user", "4 lines")]
+    assert seen["conversation"][0].questions == ["How long?"]
     assert stages == ["auditing", "optimizing", "validating"]
 
 

@@ -2,7 +2,7 @@ import { getPromptTarget, type CapturedPrompt, type PromptTarget } from "./promp
 import { loadPreferences } from "./settings";
 
 export type PromptSource = CapturedPrompt & { tabId: number };
-type OptimizedResult = { wasOptimized: boolean; finalPrompt: string; error?: string | null };
+type OptimizedResult = { wasOptimized: boolean; finalPrompt: string; error?: string | null; needsClarification?: boolean };
 
 // What reading the active tab's chat box found:
 // pulled: the draft, edges trimmed. empty: the chat box has no text.
@@ -50,7 +50,7 @@ export async function prepareAutoApply(target: string): Promise<PromptSource | n
 
 export async function autoApplyResult(source: PromptSource | null, result: OptimizedResult, target: string) {
   const unchanged = (message: string | null = null) => ({ source, message });
-  if (!result.wasOptimized || result.error || !result.finalPrompt.trim()) return unchanged();
+  if (!result.wasOptimized || result.error || result.needsClarification || !result.finalPrompt.trim()) return unchanged();
   try {
     if (!(await loadPreferences()).autoApplyOptimizedPrompt) return unchanged();
     if (!source || source.target !== target) return unchanged("Automatic fill skipped: no matching chat input was captured.");
@@ -69,5 +69,20 @@ export async function autoApplyResult(source: PromptSource | null, result: Optim
     return unchanged("Could not fill the chat input. Your optimized result is ready to copy.");
   } catch {
     return unchanged("Could not reach the chat input. Refresh the chat page and copy your optimized result.");
+  }
+}
+
+// Puts text into the active ChatGPT or Claude chat box because the person pressed Insert (or I). Unlike the
+// automatic fill this needs no setting: it's their click. Resolves to a message to show, or null when it worked
+export async function insertIntoChat(target: string, text: string): Promise<string | null> {
+  const site = target === "claude" ? "Claude" : "ChatGPT";
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || getPromptTarget(tab.url ?? "") !== target) return `Open the ${site} tab to insert this prompt.`;
+    const response = await chrome.tabs.sendMessage(tab.id, { action: "insert_prompt_text", target, promptText: text }) as
+      { applied?: boolean } | undefined;
+    return response?.applied ? null : `Couldn't fill the ${site} chat box. Copy the prompt instead.`;
+  } catch {
+    return `Couldn't reach the ${site} chat box. Refresh the page and try again.`;
   }
 }

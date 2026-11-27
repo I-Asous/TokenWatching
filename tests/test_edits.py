@@ -1,8 +1,8 @@
 """
-Offline unit tests for the Optimizer's edits (agents/edits.py)
+Offline unit tests for the Optimizer's edits (agents/rewrite/edits.py)
 """
 import pytest
-from agents.edits import Edit, applyEdits, deletionsAreCovered, numberSentences, splitSentences
+from agents.rewrite.edits import Edit, applyEdits, deletionsAreCovered, numberSentences, splitSentences
 
 
 def delete(sentence, find=""):
@@ -99,6 +99,11 @@ def test_applyEdits_keeps_layout(prompt, edits, expected):
     ("Keep it short. Make it short.", [reword(2, "Make", "Keep")], False),
     #nothing deleted
     ("Keep it short.", [], False),
+    #every word is still there, but not what the preposition tied it to: the answer's language and the audience
+    ("Answer in Spanish. Keep the Spanish product names unchanged in the answer.", [delete(1)], False),
+    ("Write it for experts. Explain why experts disagree.", [delete(1)], False),
+    #the same tie repeated is still covered
+    ("Explain it in Spanish. Explain in Spanish.", [delete(2)], True),
 ])
 def test_deletionsAreCovered(prompt, edits, covered):
     assert deletionsAreCovered(applyEdits(prompt, edits)) is covered
@@ -130,3 +135,14 @@ def test_question_mark_follows_the_opening(prompt, edit, expected):
 def test_no_edits_keeps_the_prompt():
     prompt = "Write a poem about the sea.\n\n\n\nMake it rhyme."
     assert applyEdits(prompt, []).text == prompt
+
+#With counts (the Optimizer's message), each sentence it may edit shows its tokens on the local count the minimum
+#saving uses; code and pasted material, which can't be edited, show none
+def test_numberSentences_with_counts():
+    from agents.llm.tokens import localTokenCount
+    prompt = "Fix this function, please.\n```python\nx = 1\n```\nThanks!"
+    assert numberSentences(prompt, counts=True) == (
+        f"[1 · {localTokenCount('Fix this function, please.')} tok] Fix this function, please.\n"
+        "[2] ```python\nx = 1\n```\n"
+        f"[3 · {localTokenCount('Thanks!')} tok] Thanks!")
+    assert numberSentences(prompt) == "[1] Fix this function, please.\n[2] ```python\nx = 1\n```\n[3] Thanks!"

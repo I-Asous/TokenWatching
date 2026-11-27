@@ -1,11 +1,11 @@
 """
-Offline tests for the Overseer's lesson memory (agents/lessons.py) and how the Validator reads it. No API calls.
+Offline tests for the Overseer's lesson memory (agents/validate/lessons.py) and how the Validator reads it. No API calls.
 """
 import json
 import pytest
-from agents import lessons
-from agents.lessons import Lesson, LessonExample, selectLessons, renderLessons, readLessons, loadLessons
-from agents.validator import buildUserMessage
+from agents.validate import lessons
+from agents.validate.lessons import Lesson, LessonExample, selectLessons, renderLessons, readLessons, loadLessons
+from agents.validate.validator import buildUserMessage
 
 
 def makeLesson(lessonId="l1", original="Write a haiku about autumn leaves.", rewrite="Write a haiku about autumn.",

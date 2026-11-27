@@ -1,11 +1,12 @@
 """
-Offline unit tests for vagueness detection (agents/vagueness.py). No API calls.
+Offline unit tests for vagueness detection (agents/analysis/vagueness.py). No API calls.
 Skipped if the spaCy model en_core_web_sm isn't installed.
 """
 import pytest
-from agents.auditor import loadNlp
-from agents.vagueness import (SLOT_POINTS, REFERENCE_POINTS, WORD_POINTS, MAX_QUESTIONS,
-                              findVagueness, findOptionalMarkers, findDroppedOptions, hasAttachedInput)
+from agents.text.nlp import loadNlp
+from agents.analysis.vagueness import (SLOT_POINTS, REFERENCE_POINTS, WORD_POINTS, MAX_QUESTIONS, SLOT_OPTIONS,
+                              LENGTH_WORD_OPTIONS, Clarification, VaguenessReport, VagueSignal, clarificationsFor,
+                              findVagueness, findOptionalMarkers, findDroppedOptions, hasAttachedInput, splitOptions)
 
 pytestmark = pytest.mark.skipif(loadNlp() is None, reason="spaCy model en_core_web_sm is not installed")
 
@@ -284,3 +285,100 @@ def test_findOptionalMarkers_cached_copies():
     first = findOptionalMarkers("Write the parser. Maybe add tests.")
     first.clear()
     assert findOptionalMarkers("Write the parser. Maybe add tests.") == ["Maybe add tests."]
+
+
+#A question's listed options become answers to tap, and the question keeps only what it asks
+@pytest.mark.parametrize("question, expected", [
+    ("Optimize the code for what: speed, memory use, readability, or something else?",
+     ("Optimize the code for what?", ("speed", "memory use", "readability"))),
+    ("Check it for what: typos and grammar, tone, or clarity?", ("Check it for what?", ("typos and grammar", "tone", "clarity"))),
+    ("Should I review it, explain it, or fix it?", ("Should I review it, explain it, or fix it?", ("review it", "explain it", "fix it"))),
+    #No comma list: "removed or fixed" is one answer, not two
+    ("Clean it how: what should be removed or fixed?", ("Clean it how: what should be removed or fixed?", ())),
+    ("Who is the blog post for?", ("Who is the blog post for?", ())),
+])
+def test_splitOptions(question, expected):
+    assert splitOptions(question) == expected
+
+#Each asked question is laid out as a blank on the words it's about, with its options, in the same order
+def test_clarificationsFor_places_blanks_on_the_words_asked_about():
+    prompt = "Make it better."
+    report = findVagueness(prompt)
+    clarifications = clarificationsFor(prompt, report, report.questions)
+
+    assert len(clarifications) == len(report.questions)
+    byLabel = {clarification.label: clarification for clarification in clarifications}
+    assert prompt[byLabel["it"].start:byLabel["it"].end] == "it" and byLabel["it"].options == ()
+    goal = byLabel["goal"]
+    assert prompt[goal.start:goal.end] == "better"
+    assert goal.question == 'What should "better" mean here?'
+    assert goal.options == ("shorter", "clearer", "faster")
+
+#A missing slot has no words in the prompt: it gets no place, and slot defaults when its question lists no options
+def test_clarificationsFor_missing_slots_get_defaults_and_no_place():
+    prompt = "Write a blog post about our launch."
+    report = findVagueness(prompt)
+    clarifications = clarificationsFor(prompt, report, report.questions)
+
+    assert {clarification.label for clarification in clarifications} == {"length", "for"}
+    assert all(clarification.start is None and clarification.end is None for clarification in clarifications)
+    assert next(c for c in clarifications if c.label == "for").options == SLOT_OPTIONS["audience"]
+
+#A length word with no number offers word counts
+def test_clarificationsFor_length_words_offer_word_counts():
+    prompt = "Write a short blog post about remote work for developers."
+    report = findVagueness(prompt)
+    clarification = next(c for c in clarificationsFor(prompt, report, report.questions) if c.label == "short")
+    assert clarification.options == LENGTH_WORD_OPTIONS
+    assert prompt[clarification.start:clarification.end] == "short"
+
+#The Optimizer's own wording isn't the report's: options it lists are kept, with no label or place
+def test_clarificationsFor_unknown_question():
+    assert clarificationsFor("Make it better.", VaguenessReport(), ["Which tone: casual, formal, or playful?"]) == [
+        Clarification("Which tone?", "", ("casual", "formal", "playful"))]
+
+#Two questions about overlapping words: only the first gets the blank
+def test_clarificationsFor_blanks_never_overlap():
+    report = VaguenessReport(signals=[VagueSignal("empty reference", "my essay", 2, "Which essay? Paste it or name it."),
+                                      VagueSignal("judgement word", "essay", 1, 'What would "essay" look like?')])
+    first, second = clarificationsFor("Fix my essay.", report, [signal.question for signal in report.signals])
+    assert (first.start, first.end) == (4, 12)
+    assert second.start is None and second.end is None
+
+#A learning request about a whole field ("I don't understand data structures and algorithms") asks which part and
+#what for: both are missing slots, so it's vague enough to ask about
+@pytest.mark.parametrize("prompt, field", [
+    ("I dont understand data structures and algorithms", "data structures and algorithms"),
+    ("I don't really get DSA", "data structures and algorithms"),
+    ("Explain machine learning", "machine learning"),
+    ("I'm struggling with calculus", "calculus"),
+])
+def test_broad_field_learning_requests_ask_which_part_and_what_for(prompt, field):
+    report = findVagueness(prompt)
+    assert report.level == "vague"
+    assert ("missing slot", f"which {field} topic") in signals(prompt)
+    assert ("missing slot", "what for") in signals(prompt)
+    assert report.questions[0].startswith(f"Which part of {field}")
+
+#Its questions come with the field's parts and purposes to tap, and the topic blank sits on the field's name
+def test_broad_field_clarifications():
+    prompt = "I dont understand data structures and algorithms"
+    report = findVagueness(prompt)
+    topic, purpose = clarificationsFor(prompt, report, report.questions)[:2]
+    assert topic.label == "topic" and prompt[topic.start:topic.end] == "data structures and algorithms"
+    assert "trees and graphs" in topic.options
+    assert purpose.label == "purpose" and purpose.question == "What do you need it for?"
+    assert purpose.options == ("a class or exam", "job interviews", "a project", "general understanding")
+
+#A part or a purpose the prompt already gives isn't asked about, and a task about the field isn't a learning request
+@pytest.mark.parametrize("prompt, absent", [
+    ("I dont understand data structures, especially linked lists, for my exam", ["which data structures topic", "what for"]),
+    ("I need to learn DSA for job interviews", ["what for"]),
+    ("Explain how trees work in data structures", ["which data structures topic"]),
+    ("I am learning programming. Write a Python function that reverses a string.", ["which programming topic", "what for"]),
+    ("Write a blog post about machine learning for beginners.", ["which machine learning topic", "what for"]),
+])
+def test_broad_field_not_asked_when_already_said(prompt, absent):
+    phrases = [phrase for _, phrase in signals(prompt)]
+    for phrase in absent:
+        assert phrase not in phrases

@@ -18,7 +18,7 @@ Labeling policy, for what the pipeline should do (not what it does today):
   "Translate this.", "Review my resume."). Vague beats filler: "Hi! Can you help with my essay? Thanks!" is ask.
 English instructions around foreign-language material are English: the instructions can be cut, the material can't.
 
-The bar is set here, not imported from agents/orchestrator.py, so tuning MIN_TOKENS_SAVED there can't move the
+The bar is set here, not imported from agents/pipeline/orchestrator.py, so tuning MIN_TOKENS_SAVED there can't move the
 labels that judge it.
 
 A hand-written case may give "direct", its shortest faithful rewrite. Its expect is then checked against the

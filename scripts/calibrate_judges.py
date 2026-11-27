@@ -58,12 +58,12 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 load_dotenv(REPO / ".env")
 
-from agents.llm_calls import LLMCall  # noqa: E402
-from agents.local_rewrite import isFillerOnlyEdit  # noqa: E402
-from agents.locks import CODE_BLOCK_RE, CONSTRAINT_RE, INLINE_CODE_RE, URL_RE, splitSentences  # noqa: E402
-from agents.optimizer import findRewriteProblems, REVIEWABLE_PROBLEMS  # noqa: E402
-from agents.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
-from agents.validator import VALIDATOR_MODEL, ValidatorReplyError, validatePrompt  # noqa: E402
+from agents.llm.calls import LLMCall  # noqa: E402
+from agents.rewrite.local import isFillerOnlyEdit  # noqa: E402
+from agents.analysis.locks import CODE_BLOCK_RE, CONSTRAINT_RE, INLINE_CODE_RE, URL_RE, splitSentences  # noqa: E402
+from agents.rewrite.optimizer import findRewriteProblems, REVIEWABLE_PROBLEMS  # noqa: E402
+from agents.analysis.prompt_types import combineProfiles, detectPromptTypes  # noqa: E402
+from agents.validate.validator import VALIDATOR_MODEL, ValidatorReplyError, validatePrompt  # noqa: E402
 from scripts import build_eval_set  # noqa: E402
 from scripts.embed_judge import EMBED_DEFAULT_MODEL, EmbedError, embedRewrite  # noqa: E402
 from scripts.embed_judge import makeModel as makeEmbedModel  # noqa: E402

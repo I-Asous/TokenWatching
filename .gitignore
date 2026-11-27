@@ -21,10 +21,10 @@ dist/
 # deepeval (eval-only) local state
 .deepeval/
 
-# Local trace store (agents/local_tracing.py), holds prompts in plain text
+# Local trace store (agents/observability/local.py), holds prompts in plain text
 evals/traces.sqlite*
 
-# The Overseer's verdict cache (scripts/oversee.py), holds prompts in plain text
+# The Overseer's verdict cache (scripts/overseer/oversee.py), holds prompts in plain text
 evals/validator_cache.sqlite*
 
 # An eval run's records while it runs (scripts/eval_baseline.py), moved to <label>.jsonl when it finishes
@@ -32,3 +32,14 @@ evals/results/*.jsonl.partial
 
 # DSPy's response cache (scripts/dspy_validator.py), holds prompts in plain text
 evals/dspy_cache/
+
+# Local caches (DSPy, trace store, verdict cache), hold prompts in plain text
+.cache/
+
+# Trained models (scripts/train_nli_lora.py), several hundred MB each
+models/
+
+# Samples of wop/just-user-prompts (scripts/eval_hf_sample.py), their runs and reports: third-party prompts, and the
+# dataset card names no license
+evals/hf/
+evals/results/hf-*

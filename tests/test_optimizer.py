@@ -1,6 +1,7 @@
 """
 Offline unit tests for second agent
 """
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -10,10 +11,11 @@ try:
 except ImportError:
     import httpx
 from anthropic import APIConnectionError
-from agents import optimizer
-from agents import tokens as optimizer_tokens, validator as optimizer_validator
-from agents.optimizer import OptimizationResult, Rewrite, RejectedAttempt
-from agents.edits import applyEdits, numberSentences, splitSentences
+from agents.rewrite import optimizer
+from agents.llm import tokens as optimizer_tokens
+from agents.validate import validator as optimizer_validator
+from agents.rewrite.optimizer import OptimizationResult, Rewrite, RejectedAttempt
+from agents.rewrite.edits import applyEdits, numberSentences, splitSentences
 
 #Heads the numbered prompt at the end of every Optimizer message
 HEADER = optimizer.PROMPT_HEADER
@@ -92,7 +94,7 @@ def test_countTokens_counts_nonempty_text():
 #With no issues, the message is just the delimited prompt
 def test_buildUserMessage_without_issues():
     message = optimizer.buildUserMessage("Write a poem.", [])
-    assert message == f"{HEADER}\n[1] Write a poem."
+    assert message == f"{HEADER}\n{numberSentences('Write a poem.', counts=True)}"
     assert "Known issues" not in message
 
 #Issues from Agent 1 are listed as bullets before the prompt
@@ -100,7 +102,7 @@ def test_buildUserMessage_with_issues():
     message = optimizer.buildUserMessage("Write a poem.", ["Filler words", "Blank lines"])
     assert message.startswith("Known issues found in prompt:\n")
     assert "- Filler words\n- Blank lines" in message
-    assert message.endswith(f"{HEADER}\n[1] Write a poem.")
+    assert message.endswith(f"{HEADER}\n{numberSentences('Write a poem.', counts=True)}")
 
 #Rejected rewrites are shown with their reasons, between the issues and the prompt
 #Attached files are named (never shown), so "this" isn't read as missing material; none, no section
@@ -117,7 +119,7 @@ def test_buildUserMessage_with_rejected_attempts():
     assert "<rejected_rewrite number=\"1\">\nWrite a story.\n</rejected_rewrite>" in message
     assert "Rejected because: Dropped the dragon." in message
     assert message.index("- Filler words") < message.index("<rejected_rewrite")
-    assert message.endswith(f"{HEADER}\n[1] Please write a dragon story.")
+    assert message.endswith(f"{HEADER}\n[1 · 6 tok] Please write a dragon story.")
 
 #With no rejected attempts, no rejection section is added
 def test_buildUserMessage_without_rejected_attempts():
@@ -142,7 +144,7 @@ def test_callOptimizerLLM_sends_system_prompt(fakeClient):
     assert messages.lastRequest["system"] == [{
         "type": "text",
         "text": optimizer.OPTIMIZER_SYSTEM_PROMPT,
-        "cache_control": {"type": "ephemeral", "ttl": optimizer.OPTIMIZER_CACHE_TTL},
+        "cache_control": {"type": "ephemeral", "ttl": optimizer.promptCacheTtl(False)},
     }]
     assert messages.lastRequest["tools"] is optimizer.OPTIMIZER_TOOLS
     assert messages.lastRequest["tool_choice"] == optimizer.OPTIMIZER_TOOL_CHOICE == {"type": "any"}
@@ -153,7 +155,7 @@ def test_callOptimizerLLM_sends_system_prompt(fakeClient):
     assert messages.lastRequest["model"] == optimizer.OPTIMIZER_MODEL
     userContent = messages.lastRequest["messages"][0]["content"]
     assert "- Filler words" in userContent
-    assert "[1] Please write a poem." in userContent
+    assert "[1 · 5 tok] Please write a poem." in userContent
 
 #Haiku 5.5 returns a 400 for disabled thinking above effort "high"
 def test_disabled_thinking_uses_an_accepted_effort():
@@ -280,6 +282,20 @@ def test_examples_are_consistent(prompt, submission, result):
         assert optimizer.countTokens(result) < optimizer.countTokens(prompt)
         assert optimizer.findRewriteProblems(prompt, result) == []
 
+#Each conversation example's edits produce its result, pass the local checks, and add no word that neither the prompt
+#nor what the person said has, so it teaches working their detail in without inventing one (the 11/23 version of this
+#example had no conversation and taught adding "React portfolio" from nowhere)
+@pytest.mark.parametrize("conversation, prompt, submission, reply, result", optimizer.OPTIMIZER_CONVERSATION_EXAMPLES)
+def test_conversation_examples_are_consistent(conversation, prompt, submission, reply, result):
+    applied = applyEdits(prompt, submission.edits)
+    assert applied.problems == [] and applied.text == result
+    assert optimizer.findRewriteProblems(prompt, result) == []
+    said = " ".join(optimizer.userMessages(conversation))
+    assert optimizer.addedWords(f"{prompt} {said}", submission.edits, result) == []
+    assert optimizer.addedWords(prompt, submission.edits, result) != []
+    assert reply and f'"reply": "{reply}"' in optimizer.OPTIMIZER_SYSTEM_PROMPT
+    assert optimizer.renderConversation(conversation) in optimizer.OPTIMIZER_SYSTEM_PROMPT
+
 #The examples teach both outcomes, so the model doesn't learn to always rewrite
 def test_examples_include_unchanged_cases():
     assert sum(not submission.edits for _, submission, _ in optimizer.OPTIMIZER_EXAMPLES) >= 2
@@ -295,7 +311,7 @@ def test_code_example_keeps_code_block():
 #Every example is rendered into the system prompt, its input numbered exactly as a real prompt is
 def test_system_prompt_contains_examples():
     for prompt, submission, result in optimizer.OPTIMIZER_EXAMPLES:
-        assert numberSentences(prompt) in optimizer.OPTIMIZER_SYSTEM_PROMPT
+        assert numberSentences(prompt, counts=True) in optimizer.OPTIMIZER_SYSTEM_PROMPT
         assert optimizer.renderSubmission(submission) in optimizer.OPTIMIZER_SYSTEM_PROMPT
         assert f"<result>\n{result}\n</result>" in optimizer.OPTIMIZER_SYSTEM_PROMPT
 
@@ -408,20 +424,24 @@ def test_submission_checked_against_answers():
     content, isError, submitted = optimizer.runTool(optimizer.SUBMIT_TOOL, editsTo(prompt, text), prompt, context)
     assert isError is False, content
 
-#The message lists the answers, the questions that may be asked and the local rewrite, before the prompt
+#The message shows the conversation, the questions that may be asked and the local rewrite, before the prompt,
+#which stays the person's own
 def test_buildUserMessage_with_offers():
     context = optimizer.ToolContext(localRewrite="Write a poem.", maxQuestions=2)
-    message = optimizer.buildUserMessage("Please write a poem.", [], answers=[optimizer.Answer("About what?", "rain")],
+    conversation = [optimizer.ChatMessage("assistant", "Quick one:", questions=["About what?"]),
+                    optimizer.ChatMessage("user", "rain")]
+    message = optimizer.buildUserMessage("Please write a poem.", [], conversation=conversation,
                                          questions=["How long?"], context=context, localSaved=3)
-    assert "- About what? -> rain" in message
+    assert "CONVERSATION" in message
+    assert "You: Quick one:\n  (asked: About what?)\nPerson: rain" in message
     assert "at most 2" in message and "- How long?" in message
     assert "<local_rewrite>\nWrite a poem.\n</local_rewrite>" in message and "saves 3 tokens" in message
-    assert message.endswith(f"{HEADER}\n[1] Please write a poem.")
+    assert message.endswith(f"{HEADER}\n[1 · 5 tok] Please write a poem.")
 
 #Without offers, none of those sections are added
 def test_buildUserMessage_without_offers():
     message = optimizer.buildUserMessage("Write a poem.", [], questions=["How long?"])
-    assert message == f"{HEADER}\n[1] Write a poem."
+    assert message == f"{HEADER}\n{numberSentences('Write a poem.', counts=True)}"
 
 #Every tool is strict, and submit_rewrite takes only edits, each one closed and with every field required
 def test_tools_are_strict():
@@ -429,7 +449,9 @@ def test_tools_are_strict():
         assert tool["strict"] is True
         assert tool["input_schema"]["additionalProperties"] is False
     submit = next(t for t in optimizer.OPTIMIZER_TOOLS if t["name"] == optimizer.SUBMIT_TOOL)
-    assert submit["input_schema"]["required"] == ["edits"]
+    assert submit["input_schema"]["required"] == ["edits", "reply"]
+    #Every tool carries the reply to the person for the chat
+    assert all("reply" in tool["input_schema"]["required"] for tool in optimizer.OPTIMIZER_TOOLS)
     item = submit["input_schema"]["properties"]["edits"]["items"]
     assert item["additionalProperties"] is False
     assert set(item["required"]) == set(item["properties"]) == {"sentence", "op", "find", "replaceWith"}
@@ -763,7 +785,7 @@ def test_clients_are_set_for_a_waiting_person():
 
 #The Auditor's findings are listed with the sentence numbers the prompt is shown with, in place of the plain issues
 def test_buildUserMessage_lists_findings_with_sentence_numbers():
-    from agents.auditor import AuditFinding, FindingSpan, FINDING_FILLER, FINDING_WORDY_PHRASES, FINDING_ADVERBS
+    from agents.audit.auditor import AuditFinding, FindingSpan, FINDING_FILLER, FINDING_WORDY_PHRASES, FINDING_ADVERBS
     findings = [
         AuditFinding(FINDING_FILLER, "About 6 of 20 tokens are filler: 'Hi!'", True, "About 6 of 20 tokens are filler",
                      (FindingSpan("Hi!", (1,)), FindingSpan("just", (2,)), FindingSpan("just", (2,)))),
@@ -780,7 +802,7 @@ def test_buildUserMessage_lists_findings_with_sentence_numbers():
 
 #Past MAX_SPANS_PER_FINDING the rest of a finding's spans are counted, not listed
 def test_renderFinding_caps_spans():
-    from agents.auditor import AuditFinding, FindingSpan, FINDING_FILLER
+    from agents.audit.auditor import AuditFinding, FindingSpan, FINDING_FILLER
     spans = tuple(FindingSpan(f"word{n}", (n,)) for n in range(1, optimizer.MAX_SPANS_PER_FINDING + 3))
     line = optimizer.renderFinding(AuditFinding(FINDING_FILLER, "m", True, "Filler", spans))
     assert line.endswith("; and 2 more")
@@ -788,11 +810,11 @@ def test_renderFinding_caps_spans():
 
 #A real audit's findings reach the LLM request, numbered like the prompt below them
 def test_optimizePrompt_sends_findings(monkeypatch):
-    from agents.auditor import auditPrompt
+    from agents.audit.auditor import auditPrompt
     prompt = "Hi there! Could you please write a short poem about the sea? Thanks so much!"
     captured = {}
     def fakeCall(*args, **kwargs):
-        captured["findings"] = args[-1] if len(args) > 10 else kwargs.get("findings")
+        captured["findings"] = args[10] if len(args) > 10 else kwargs.get("findings")
         return None
     monkeypatch.setattr(optimizer, "callOptimizerLLM", fakeCall)
     audit = auditPrompt(prompt)
@@ -800,3 +822,142 @@ def test_optimizePrompt_sends_findings(monkeypatch):
     assert captured["findings"] == audit.findings
     message = optimizer.buildUserMessage(prompt, audit.issues, findings=audit.findings)
     assert "[1] 'Hi there!'" in message and "[3] 'Thanks so much!'" in message
+
+#Questions the person has replied to are the answered ones, never asked again; an unanswered one isn't
+def test_answeredQuestions_from_conversation():
+    conversation = [optimizer.ChatMessage("assistant", "", questions=["Who is it for?"]),
+                    optimizer.ChatMessage("user", "My team"),
+                    optimizer.ChatMessage("assistant", "", questions=["How long?"])]
+    assert optimizer.answeredQuestions(conversation) == ["Who is it for?"]
+
+#Answers from a form become question/answer turns, blank ones dropped
+def test_conversationFromAnswers():
+    conversation = optimizer.conversationFromAnswers([("How long?", "4 lines"), ("Who for?", "  ")])
+    assert [(message.role, message.content) for message in conversation] == [("assistant", "How long?"),
+                                                                               ("user", "4 lines")]
+
+#Each tool's reply is carried on what it returns
+def test_runTool_carries_reply():
+    context = optimizer.ToolContext(maxQuestions=2, localRewrite="Write a poem.")
+    _, _, asked = optimizer.runTool(optimizer.ASK_TOOL, {"questions": ["About what?"], "reason": "vague",
+                                                         "reply": "One thing first."}, "Write a poem.", context)
+    assert asked.reply == "One thing first."
+    _, _, local = optimizer.runTool(optimizer.LOCAL_TOOL, {"reason": "enough", "reply": "Trimmed it."},
+                                    "Please write a poem.", context)
+    assert local.reply == "Trimmed it."
+    _, _, kept = optimizer.runTool(optimizer.SUBMIT_TOOL, {"edits": [], "reply": "It's already direct."},
+                                   "Write a poem.", context)
+    assert kept.reply == "It's already direct." and kept.unchanged
+
+#A rewrite that works in a detail the person gave may be longer than the prompt, but not longer than the prompt
+#plus what they said
+def test_saving_measured_against_guided_prompt():
+    prompt = "Write a function that reverses a list."
+    guided = prompt + "\n\nPython"
+    context = optimizer.ToolContext(checkAgainst=guided, savingAgainst=guided, minTokensSaved=0)
+    rewrite = optimizer.Rewrite("Write a Python function that reverses a list.")
+    assert optimizer.findSubmissionProblems(rewrite, prompt, context) is None
+    padded = optimizer.Rewrite("Write a Python function that reverses a list, written very carefully and clearly please.")
+    assert "Refused" in optimizer.findSubmissionProblems(padded, prompt, context)
+
+#Only the latest rewrite shown is repeated in the conversation: each earlier one was a full copy of the prompt
+def test_renderConversation_shows_only_the_latest_rewrite():
+    conversation = [optimizer.ChatMessage("assistant", "Trimmed it.", prompt="Write a poem."),
+                    optimizer.ChatMessage("user", "about rain"),
+                    optimizer.ChatMessage("assistant", "Added rain.", prompt="Write a poem about rain."),
+                    optimizer.ChatMessage("user", "make it short"),
+                    optimizer.ChatMessage("assistant", "Quick one:", questions=["How short?"])]
+    rendered = optimizer.renderConversation(conversation)
+    assert rendered.count("(rewrite shown:") == 1
+    assert "You: Added rain.\n  (rewrite shown: Write a poem about rain.)" in rendered
+    assert "You: Trimmed it.\nPerson: about rain" in rendered
+
+#Each turn has room for a submission and no more; in a conversation the prompt is cached for an hour
+def test_callOptimizerLLM_max_tokens_and_cache_ttl(fakeClient):
+    messages = fakeClient({"edits": [{"sentence": 1, "op": "delete", "find": "Please", "replaceWith": ""}]})
+    optimizer.callOptimizerLLM("Please write a poem.", [],
+                               conversation=[optimizer.ChatMessage("user", "about rain")])
+    assert messages.lastRequest["max_tokens"] == optimizer.OPTIMIZER_MAX_TOKENS == 2048
+    assert messages.lastRequest["system"][0]["cache_control"]["ttl"] == optimizer.promptCacheTtl(True)
+
+#A draft is counted with local estimates (no API call); a result that may be shown is counted with the target's own
+#counts, and recount puts those on a local rewrite
+def test_rewriteResult_counts_drafts_locally(monkeypatch):
+    calls = []
+    monkeypatch.setattr(optimizer, "savingCounts",
+                        lambda original, rewritten, target, exact=True: calls.append(exact) or (10, 8, 2, 20.0))
+    draft = optimizer.rewriteResult(POLITE, makeRewrite(STORY), "claude", exact=False)
+    shown = optimizer.rewriteResult(POLITE, makeRewrite(STORY), "claude")
+    recounted = optimizer.recount(replace(shown, tokensSaved=99), "claude")
+    assert calls == [False, True, True]
+    assert (draft.tokensSaved, shown.tokensSaved, recounted.tokensSaved) == (2, 2, 2)
+
+
+#Words a replacement wrote are added only when the prompt doesn't have them and they're nouns, adjectives or numbers:
+#none of the worked examples adds one ("Suggest", "Create" and "cozy-sounding" are all fine), "formal" does
+def test_addedWords_finds_new_nouns_and_adjectives_only():
+    for prompt, submission, result in optimizer.OPTIMIZER_EXAMPLES:
+        assert optimizer.addedWords(prompt, submission.edits, result) == [], result
+    prompt = "Could you please write an email to my landlord about the broken heater?"
+    edits = [optimizer.Edit(sentence=1, op="replace", find="Could you please write an email",
+                            replaceWith="Write a formal email")]
+    assert optimizer.addedWords(prompt, edits, "Write a formal email to my landlord about the broken heater.") == ["formal"]
+
+#With a Validator, an added word makes the rewrite a warning (so it's always reviewed) and is kept on it for the
+#Validator's message; without one it's only recorded
+def test_added_words_send_the_rewrite_to_the_validator():
+    prompt = "Could you please write an email to my landlord about the broken heater?"
+    edits = {"edits": [{"sentence": 1, "op": "replace", "find": "Could you please write an email",
+                        "replaceWith": "Write a formal email"}]}
+    validate = FakeValidate(True)
+    _, isError, submitted = optimizer.runTool(optimizer.SUBMIT_TOOL, edits, prompt,
+                                              optimizer.ToolContext(minTokensSaved=0, validate=validate))
+    assert isError is False and submitted.added == ["formal"]
+    assert any(warning.startswith(optimizer.ADDED_WARNING) for warning in submitted.warnings)
+    _, _, unchecked = optimizer.runTool(optimizer.SUBMIT_TOOL, edits, prompt, optimizer.ToolContext(minTokensSaved=0))
+    assert unchecked.added == ["formal"] and unchecked.warnings == []
+
+REPAIRABLE = ("Hi! I hope you're doing well. Could you please write a product description for our steel water bottle? "
+              "It should be under 150 words. Make it friendly. Use 3 bullet points. No emojis please. Thanks so much!")
+#Good cuts in sentences 1, 2, 3 and 8, and one in sentence 4 that drops the 150-word limit
+REPAIRABLE_EDITS = {"edits": [
+    {"sentence": 1, "op": "delete", "find": "", "replaceWith": ""},
+    {"sentence": 2, "op": "delete", "find": "", "replaceWith": ""},
+    {"sentence": 3, "op": "replace", "find": "Could you please write", "replaceWith": "Write"},
+    {"sentence": 4, "op": "replace", "find": "It should be under 150 words.", "replaceWith": "Keep it short."},
+    {"sentence": 8, "op": "delete", "find": "", "replaceWith": ""},
+]}
+REPAIRED = ("Write a product description for our steel water bottle. It should be under 150 words. Make it friendly. "
+            "Use 3 bullet points. No emojis please.")
+
+#A submission refused for a broken lock is accepted with only the edits that broke it dropped, reviewed like any
+#other, with no refusal sent back and no extra turn
+def test_runTool_repairs_a_refused_submission():
+    validate = FakeValidate(True)
+    context = optimizer.ToolContext(minTokensSaved=5, minPercentSaved=2.0, validate=validate)
+    content, isError, submitted = optimizer.runTool(optimizer.SUBMIT_TOOL, REPAIRABLE_EDITS, REPAIRABLE, context)
+    assert (content, isError) == ("Submitted.", False)
+    assert submitted.optimizedPrompt == REPAIRED
+    assert validate.rewrites == [REPAIRED]
+    assert context.refusals == {}
+
+#When the repaired version is reviewed and refused, the refusal sent back says it was tried, so the next turn
+#doesn't submit it again
+def test_runTool_says_when_a_repair_was_refused():
+    validate = FakeValidate(False)
+    context = optimizer.ToolContext(minTokensSaved=5, minPercentSaved=2.0, validate=validate)
+    content, isError, submitted = optimizer.runTool(optimizer.SUBMIT_TOOL, REPAIRABLE_EDITS, REPAIRABLE, context)
+    assert isError is True and submitted is None
+    assert content.startswith("Refused.") and '"150"' in content
+    assert "Dropping your edits to sentence(s) 4 fixed those" in content and "Dropped the dragon." in content
+    assert validate.rewrites == [REPAIRED]
+
+#A repair that would keep less than REPAIR_MIN_SHARE_OF_SAVING of what the model cut isn't made: the model's next
+#turn ("Write a bio in under 300 words.") saves far more than deleting "Thanks!" alone
+def test_runTool_leaves_a_poor_repair_to_the_model():
+    validate = FakeValidate(True)
+    prompt = "Could you please write a bio in under 300 words? Thanks!"
+    content, isError, _ = optimizer.runTool(optimizer.SUBMIT_TOOL, editsTo(prompt, "Write a bio."), prompt,
+                                            optimizer.ToolContext(minTokensSaved=0, validate=validate))
+    assert isError is True and content.startswith("Refused.") and "Dropping" not in content
+    assert validate.rewrites == []

@@ -1,5 +1,5 @@
 """
-Offline tests for the LLM call records the agents report (agents/llm_calls.py)
+Offline tests for the LLM call records the agents report (agents/llm/calls.py)
 """
 from types import SimpleNamespace
 import pytest
@@ -9,8 +9,10 @@ try:
 except ImportError:
     import httpx
 from anthropic import APIConnectionError
-from agents import optimizer, validator
-from agents.llm_calls import createMessage, loadPrices, runApiKey, tokenPrices
+from agents.rewrite import optimizer
+from agents.validate import validator
+from agents.llm.calls import (createMessage, loadPrices, runApiKey, tokenPrices, RunBudget, runBudget, BudgetExhausted,
+                              MIN_SECONDS_FOR_A_CALL)
 
 MODEL = "claude-haiku-5-5"
 
@@ -163,3 +165,54 @@ def test_createMessage_uses_the_runs_api_key():
 
     assert keys == ["sk-ant-user"]
     assert len(userRequests) == 1 and len(serverRequests) == 1
+
+
+#A request the run's budget can't cover is never sent: past the deadline, or once the call or cost cap is reached
+def test_budget_stops_a_request_before_it_is_sent():
+    response = SimpleNamespace(stop_reason="end_turn", usage=usage(100, 20))
+    client, requests = fakeClient(response)
+    with runBudget(RunBudget.start(MIN_SECONDS_FOR_A_CALL / 2)):
+        with pytest.raises(BudgetExhausted):
+            createMessage(client, "optimizer", None, model=MODEL, max_tokens=10)
+    assert requests == []
+
+    with runBudget(RunBudget.start(None, maxCalls=1)) as budget:
+        createMessage(client, "optimizer", None, model=MODEL, max_tokens=10)
+        with pytest.raises(BudgetExhausted):
+            createMessage(client, "validator", None, model=MODEL, max_tokens=10)
+    assert len(requests) == 1 and budget.calls == 1 and budget.costUsd > 0
+
+    with runBudget(RunBudget.start(None, maxCostUsd=budget.costUsd / 2)):
+        createMessage(client, "optimizer", None, model=MODEL, max_tokens=10)
+        with pytest.raises(BudgetExhausted):
+            createMessage(client, "optimizer", None, model=MODEL, max_tokens=10)
+
+#A failed request still counts toward the budget's calls
+def test_budget_counts_failed_requests():
+    client, _ = fakeClient(error=APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com")))
+    with runBudget(RunBudget.start(None, maxCalls=5)) as budget:
+        with pytest.raises(APIConnectionError):
+            createMessage(client, "optimizer", None, model=MODEL, max_tokens=10)
+    assert budget.calls == 1 and budget.costUsd == 0
+
+#A request's timeout never runs past the deadline, and the SDK's retries are off when they could
+def test_budget_caps_the_request_timeout():
+    response = SimpleNamespace(stop_reason="end_turn", usage=usage(1, 1))
+    options = []
+    class Client:
+        timeout, max_retries = 15.0, 1
+        messages = SimpleNamespace(create=lambda **kwargs: response)
+        def with_options(self, **kwargs):
+            options.append(kwargs)
+            return self
+    with runBudget(RunBudget.start(6.0)):
+        createMessage(Client(), "optimizer", None, model=MODEL, max_tokens=10)
+    [chosen] = options
+    assert 5.0 < chosen["timeout"] <= 6.0 and chosen["max_retries"] == 0
+    options.clear()
+    with runBudget(RunBudget.start(60.0)):
+        createMessage(Client(), "optimizer", None, model=MODEL, max_tokens=10)
+    assert options == [{"timeout": 15.0, "max_retries": 1}]
+    #Without a budget nothing changes
+    createMessage(Client(), "optimizer", None, model=MODEL, max_tokens=10)
+    assert len(options) == 1

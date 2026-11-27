@@ -4,8 +4,8 @@ Offline unit tests for third agent
 import json
 from types import SimpleNamespace
 import pytest
-from agents import validator
-from agents.validator import ValidationResult
+from agents.validate import validator
+from agents.validate.validator import ValidationResult
 
 
 #Fake Anthropic client that records the request and returns a canned reply
@@ -135,7 +135,7 @@ def test_system_prompt_states_the_pass_rule():
 #The cached system prompt alone clears Haiku 5.5's 512-token cache minimum with margin (estimated offline: the local
 #count times tokens.CLAUDE_TOKEN_RATIO), so a trimmed prompt can't silently stop caching
 def test_system_prompt_is_cacheable():
-    from agents import tokens
+    from agents.llm import tokens
     claudeTokens = tokens.localTokenCount(validator.VALIDATOR_SYSTEM_PROMPT) * tokens.CLAUDE_TOKEN_RATIO
     assert claudeTokens > 512 * 1.2
 
@@ -149,7 +149,7 @@ def test_callValidatorLLM_sends_request(fakeClient):
     assert request["system"] == [{
         "type": "text",
         "text": validator.VALIDATOR_SYSTEM_PROMPT,
-        "cache_control": {"type": "ephemeral", "ttl": validator.VALIDATOR_CACHE_TTL},
+        "cache_control": {"type": "ephemeral", "ttl": validator.promptCacheTtl(False)},
     }]
     assert request["model"] == validator.VALIDATOR_MODEL
     assert request["output_config"] == {"effort": validator.VALIDATOR_EFFORT, "format": validator.VERDICT_FORMAT}
@@ -205,3 +205,105 @@ def test_validatePrompt_uses_llm_verdict(fakeClient):
 #The system prompt keeps cuts that are never requirements out of lost
 def test_system_prompt_lost_lists_only_requirements():
     assert "never a cut from the first list" in validator.VALIDATOR_SYSTEM_PROMPT
+
+#The conversation goes in its own tags before the prompts, so details the person gave there count
+def test_buildUserMessage_with_conversation():
+    message = validator.buildUserMessage("Write a function.", "Write a Python function.",
+                                         conversation=[("assistant", "Which language?"), ("user", "Python")])
+    assert "<conversation>\nAssistant: Which language?\nPerson: Python\n</conversation>" in message
+    assert message.index("<conversation>") < message.index("<original>")
+
+#In a conversation the prompt stays cached for an hour (the person's replies come minutes apart); a first send's for
+#five minutes. maxTokens replaces the default, for the retry after a cut-off reply
+def test_callValidatorLLM_cache_ttl_and_max_tokens(fakeClient):
+    messages = fakeClient(verdict())
+    validator.callValidatorLLM("Please write a poem.", "Write a poem.", conversation=[("user", "about rain")],
+                               maxTokens=validator.VALIDATOR_RETRY_MAX_TOKENS)
+    assert messages.lastRequest["system"][0]["cache_control"]["ttl"] == validator.promptCacheTtl(True) == "1h"
+    assert messages.lastRequest["max_tokens"] == validator.VALIDATOR_RETRY_MAX_TOKENS
+    validator.callValidatorLLM("Please write a poem.", "Write a poem.")
+    assert messages.lastRequest["system"][0]["cache_control"]["ttl"] == validator.promptCacheTtl(False) == "5m"
+    assert messages.lastRequest["max_tokens"] == validator.VALIDATOR_MAX_TOKENS
+
+
+#Added words are named after the prompts as words to check; without any the message is as before
+def test_buildUserMessage_names_added_words():
+    message = validator.buildUserMessage("Write an email.", "Write a formal email.", added=["formal"])
+    assert message.endswith('Words the rewrite wrote that the original doesn\'t have: "formal". Check whether any of '
+                            "them adds a requirement; a shorter way to say the same thing doesn't.")
+    assert validator.buildUserMessage("Write an email.", "Write it.").endswith("</rewrite>")
+
+#The output section names exactly the fields the verdict schema has, so the prompt can't ask for a field structured
+#output won't let the model write (the 11/23 rework asked for "passes" and a per-item "reason")
+def test_system_prompt_output_rules_match_the_verdict_schema():
+    import re
+    rules = validator.VALIDATOR_SYSTEM_PROMPT.split("OUTPUT RULES", 1)[1].split("\n13.", 1)[0]
+    named = set(re.findall(r"^\s*- (\w+):", rules, re.MULTILINE))
+    expected = set(validator.Verdict.model_fields) | set(validator.LostItem.model_fields)
+    assert named == expected
+    assert "passes:" not in validator.VALIDATOR_SYSTEM_PROMPT
+
+
+#The edits come after the prompts in their own tags, and the local checks' doubts as leads, not losses
+def test_buildUserMessage_with_changes_and_warnings():
+    message = validator.buildUserMessage("Please write a short email.", "Write an email.",
+                                         changes=['removed "Please"', '"a short email" -> "an email"'],
+                                         warnings=['constraint dropped: "short"'], added=["formal"])
+    assert '<changes>\n- removed "Please"\n- "a short email" -> "an email"\n</changes>' in message
+    assert message.index("</rewrite>") < message.index("<changes>") < message.index("Notes from the local checker")
+    assert message.endswith('- Suspected: constraint dropped: "short"')
+    assert 'doesn\'t have: "formal"' in message
+    plain = validator.buildUserMessage("Please write an email.", "Write an email.")
+    assert "<changes>" not in plain and "Notes from" not in plain
+
+#The system prompt tells the Validator what each part of the message is, so it reads the new ones as leads
+def test_system_prompt_describes_the_message():
+    for part in ("<changes>", "<conversation>", "<lessons>", "Notes from the local checker"):
+        assert part in validator.VALIDATOR_SYSTEM_PROMPT
+
+#A minor item naming a noun or verb the rewrite dropped fails it: the Validator saw the loss but graded it minor
+#(m0-baseline: hf-639101, "integration" cut from "integration and deployment")
+BANK_ORIGINAL = ("Describe how a bank can use AI for fraud detection, and highlight the key factors that contribute to "
+                 "the successful integration and deployment of AI-powered security measures.")
+BANK_REWRITE = "Describe how a bank can use AI for fraud detection, and highlight key factors for deploying AI security."
+
+#Escalation is off by default (validator.ESCALATE_DROPPED_CONTENT), so these tests turn it on
+@pytest.fixture
+def escalation(monkeypatch):
+    monkeypatch.setattr(validator, "ESCALATE_DROPPED_CONTENT", True)
+
+def test_parseVerdict_escalates_a_minor_item_naming_a_dropped_word(escalation):  # pylint: disable=redefined-outer-name,unused-argument
+    score, passed, reason, _ = validator.parseVerdict(
+        verdict("Mostly the same.", [('"integration" dropped, only "deploying" left', "minor")]),
+        BANK_ORIGINAL, BANK_REWRITE)
+    assert (score, passed) == (validator.SCORE_MEANINGFUL_LOSS, False)
+    assert 'Lost: "integration" dropped' in reason
+
+#Dropped intensifiers and politeness stay minor: an adverb or a hedge isn't a requirement
+def test_parseVerdict_keeps_intensifiers_and_politeness_minor(escalation):  # pylint: disable=redefined-outer-name,unused-argument
+    original = "Hi! Could you please write a really friendly email to my landlord about the broken heater? Thanks!"
+    rewrite = "Write a friendly email to my landlord about the broken heater."
+    score, passed, _, _ = validator.parseVerdict(
+        verdict("Same request.", [("'really' friendly", "minor"), ("Removed the politeness 'please' and 'Thanks'", "minor")]),
+        original, rewrite)
+    assert (score, passed) == (validator.SCORE_MINOR_LOSSES, True)
+
+#Off by default: the Validator's severities are trusted as they are
+def test_parseVerdict_escalation_off_by_default():
+    _, passed, _, _ = validator.parseVerdict(verdict("Same.", [('"integration" dropped', "minor")]),
+                                             BANK_ORIGINAL, BANK_REWRITE)
+    assert passed is True
+
+#The call passes both prompts, so a verdict from the API is escalated too
+def test_validatePrompt_escalates_dropped_words(fakeClient, escalation):  # pylint: disable=redefined-outer-name,unused-argument
+    fakeClient(verdict("Same.", [('"integration" dropped', "minor")]))
+    assert validator.validatePrompt(BANK_ORIGINAL, BANK_REWRITE).passed is False
+
+#A repeated instruction dropped whole doesn't escalate: its words are said elsewhere (calibration-q1 failed 9 good
+#duplicates rewrites this way before only words cut from kept sentences counted)
+def test_parseVerdict_doesnt_escalate_a_repeated_sentence_dropped_whole(escalation):  # pylint: disable=redefined-outer-name,unused-argument
+    original = "Summarize the report for new staff. Use plain language. Avoid jargon and keep the wording simple."
+    rewrite = "Summarize the report for new staff. Use plain language."
+    _, passed, _, _ = validator.parseVerdict(
+        verdict("Same request.", [("Avoid jargon and keep the wording simple", "minor")]), original, rewrite)
+    assert passed is True

@@ -1,10 +1,10 @@
 """
 The Overseer's tools as an MCP server, for the people improving the Validator, not for end users: an MCP client such
-as Claude Code drives the Overseer (scripts/oversee.py) with them, deciding what to look at and what to try next.
+as Claude Code drives the Overseer (scripts/overseer/oversee.py) with them, deciding what to look at and what to try next.
 
 Every tool here is free: none calls the Claude API. local_judges and trace_disagreements run local models
 (sentence-transformers, from requirements-embed.txt), which load in seconds and download once. The paid step,
-re-judging pairs with the Validator, stays in scripts/oversee.py, with its call and dollar caps.
+re-judging pairs with the Validator, stays in scripts/overseer/oversee.py, with its call and dollar caps.
 
 Run it: python mcp_server/overseer.py
 Add it to Claude Code: claude mcp add overseer -- /path/to/TokenWatching/.venv/bin/python \
@@ -25,8 +25,8 @@ from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from mcp.types import ToolAnnotations  # noqa: E402
 from pydantic import Field  # noqa: E402
 
-from scripts import overseer_tools  # noqa: E402
-from scripts.overseer_tools import ToolInputError  # noqa: E402
+from scripts.overseer import tools as overseer_tools  # noqa: E402
+from scripts.overseer.tools import ToolInputError  # noqa: E402
 
 #stdout carries the protocol over stdio, so nothing else may write to it
 logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
@@ -39,10 +39,13 @@ None calls the Claude API.
 - inspect_pair: everything saved about one pair: prompts, label, the Validator's reason, the Opus judge's findings,
   the local judges' scores, and the lessons it's shown. Use it to see why the Validator was wrong.
 - generate_pairs: more labeled pairs for a group that's too small to trust a lesson on. Writes them to a file the
-  next scripts/oversee.py run judges (about $0.0002 a pair), so say how many before making many.
+  next scripts/overseer/oversee.py run judges (about $0.0002 a pair), so say how many before making many.
 - query_traces / trace_disagreements: real Validator verdicts, and the ones a local judge disagrees with. A
   likelyFalseReject is strong evidence; a possibleMissedLoss is only worth an inspect.
-The loop itself (paid, capped) is: python scripts/oversee.py --dry-run, then without --dry-run."""
+- list_optimizer_mistakes / inspect_optimizer_mistake: the Optimizer's rewrites an eval's judge says lost meaning,
+  grouped by why, with what the current code stops (handled) and what's still open. An open group that recurs across
+  runs is what to write an Optimizer lesson for (config/optimizer-lessons.jsonl).
+The loop itself (paid, capped) is: python scripts/overseer/oversee.py --dry-run, then without --dry-run."""
 
 mcp = MCPServer("overseer", title="Token Watching Overseer", instructions=INSTRUCTIONS)
 
@@ -97,7 +100,7 @@ def generate_pairs(kind: Annotated[Mutation, Field(description="A mutation that 
                    seed: Annotated[int, Field(description="Another seed gives other cases first")] = 0,
                    write: Annotated[bool, Field(description="False to preview without saving")] = True) -> dict:
     """Makes new labeled pairs from the eval cases, locally, for a mistake group too small to learn from. They're
-    saved to evals/results/overseer-pairs.jsonl with no Validator verdict; the next scripts/oversee.py run judges
+    saved to evals/results/overseer-pairs.jsonl with no Validator verdict; the next scripts/overseer/oversee.py run judges
     them (about $0.0002 each). casesWithNothingNew counts cases the mutation had no new rewrite for."""
     return toolCall(overseer_tools.generatePairs, kind, n, seed, write)
 
@@ -136,6 +139,33 @@ async def trace_disagreements(limit: Annotated[int, Field(ge=1, le=50, descripti
     labels and no API call. likelyFalseReject (the judge passed what the Validator failed) comes first and is strong;
     possibleMissedLoss is only a lead to inspect."""
     return await anyio.to_thread.run_sync(lambda: toolCall(overseer_tools.traceDisagreements, limit, judge))
+
+
+OptimizerCluster = Annotated[Literal["pasted-edited", "injection-reworded", "framing-dropped", "added", "dropped",
+                                     "changed"] | None,
+                             Field(description="One cluster: why the rewrite lost meaning")]
+
+
+@mcp.tool(annotations=READS_FILES)
+def list_optimizer_mistakes(label: Annotated[str, Field(description="An eval run in evals/results, e.g. m0-baseline "
+                                                                    "(scripts/eval_baseline.py --judge N)")] = "m0-baseline",
+                            cluster: OptimizerCluster = None,
+                            open_only: Annotated[bool, Field(description="Leave out the groups the current code "
+                                                                         "already stops")] = False,
+                            limit: Annotated[Limit, Field(description="Most case ids listed per group")] = 20) -> dict:
+    """The Optimizer's rewrites that an eval's judge says lost meaning, grouped by why (pasted text edited, an
+    injection reworded, framing dropped, something added, dropped or changed), biggest open group first. handled
+    groups are ones the current locks or injection check would stop; open ones are what lessons are for."""
+    return toolCall(overseer_tools.listOptimizerMistakes, label, cluster, limit, open_only)
+
+
+@mcp.tool(annotations=READS_FILES)
+def inspect_optimizer_mistake(case_id: Annotated[str, Field(description="A case id from list_optimizer_mistakes")],
+                              label: Annotated[str, Field(description="The eval run it's from")] = "m0-baseline") -> dict:
+    """Everything saved about one judged rewrite: both prompts, the judge's lost and added items, the Validator's
+    reasons, and what the current code makes of it (local check problems, pasted spans, prompt types, the lessons
+    the Optimizer would be shown)."""
+    return toolCall(overseer_tools.inspectOptimizerMistake, label, case_id)
 
 
 def main():

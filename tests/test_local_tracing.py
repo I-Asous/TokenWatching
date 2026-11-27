@@ -1,5 +1,5 @@
 """
-Offline tests for local tracing (agents/local_tracing.py, dispatched from agents/tracing.py) and its viewer
+Offline tests for local tracing (agents/observability/local.py, dispatched from agents/observability/tracing.py) and its viewer
 (scripts/traces.py). Every test writes to its own temporary trace file.
 """
 import json
@@ -11,9 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents import local_tracing, optimizer, tracing
-from agents.llm_calls import createMessage
-from agents.orchestrator import runPipeline
+from agents.observability import local as local_tracing
+
+from agents.rewrite import optimizer
+
+from agents.observability import tracing
+from agents.llm.calls import createMessage
+from agents.pipeline.orchestrator import runPipeline
 from scripts import eval_baseline, traces
 
 
@@ -182,7 +186,7 @@ def test_optimizer_turn_and_tool_are_traced(localTraces, monkeypatch):
 
 #An eval case is one trace, and its record gets the trace's id
 def test_eval_case_records_its_trace_id(localTraces, monkeypatch):
-    monkeypatch.setattr(eval_baseline, "runPipeline", lambda prompt, target, hook=None: outer(1))
+    monkeypatch.setattr(eval_baseline, "runPipeline", lambda prompt, target, hook=None, llm=True: outer(1))
     record = {}
     eval_baseline.runTracedCase("Write a poem.", "chatgpt", None, record, optInFlow=False)
     spans = byName(localTraces)
@@ -193,7 +197,7 @@ def test_eval_case_records_its_trace_id(localTraces, monkeypatch):
 def test_eval_case_without_tracing(monkeypatch):
     monkeypatch.delenv("LOCAL_TRACING", raising=False)
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
-    monkeypatch.setattr(eval_baseline, "runPipeline", lambda prompt, target, hook=None: "done")
+    monkeypatch.setattr(eval_baseline, "runPipeline", lambda prompt, target, hook=None, llm=True: "done")
     record = {}
     assert eval_baseline.runTracedCase("Write a poem.", "chatgpt", None, record, optInFlow=False) == "done"
     assert record == {}

@@ -1,0 +1,46 @@
+{
+  "pairs": 310,
+  "trainPairs": 233,
+  "heldOutPairs": 77,
+  "goals": {
+    "catchRate": 0.95,
+    "falseAlarmRate": 0.03
+  },
+  "savedBaseline": {
+    "catchRate": 0.875,
+    "falseAlarmRate": 0.029,
+    "badPairs": 40,
+    "goodPairs": 35,
+    "errors": 2
+  },
+  "activeLessonsAtStart": 1,
+  "iterations": [],
+  "startHeldOut": {
+    "catchRate": 0.875,
+    "falseAlarmRate": 0.029,
+    "badPairs": 40,
+    "goodPairs": 35,
+    "errors": 2
+  },
+  "stopReason": "budget: can't judge the pairs under the active lessons",
+  "finalHeldOut": {
+    "catchRate": 0.875,
+    "falseAlarmRate": 0.029,
+    "badPairs": 40,
+    "goodPairs": 35,
+    "errors": 2
+  },
+  "lessonsKept": 0,
+  "lessonsRetired": 0,
+  "lessonsRetiredByAudit": 0,
+  "activeLessons": 1,
+  "liveCalls": 0,
+  "cachedCalls": 0,
+  "failedCalls": 0,
+  "costUsd": 0.0,
+  "guards": [
+    "2 held-out pairs have no verdict",
+    "the budget didn't cover judging the pairs under the active lessons"
+  ],
+  "autoMergeOk": false
+}

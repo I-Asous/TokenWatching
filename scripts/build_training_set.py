@@ -55,8 +55,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from agents.locks import QUOTE_RE, splitSentences  # noqa: E402
-from agents.optimizer import findRewriteProblems  # noqa: E402
+from agents.analysis.locks import QUOTE_RE, splitSentences  # noqa: E402
+from agents.rewrite.optimizer import findRewriteProblems  # noqa: E402
 from scripts import build_eval_set  # noqa: E402
 from scripts.build_eval_set import Core, render  # noqa: E402
 from scripts.calibrate_judges import (ADDITIONS, changeNumber, dropConstraint, dropDetail, flipNegation,  # noqa: E402
@@ -470,11 +470,12 @@ def corePairs(core: Core) -> list[dict]:
     variants = wasteVariants(core, rng("waste"))
     direct = render(core)
     pairs = []
-    def pair(kind: str, label: str, prompt: str, rewrite: str, style: str):
+    #reference: for a bad pair, the good rewrite it was broken from, so the sentence that broke can be found by a diff
+    def pair(kind: str, label: str, prompt: str, rewrite: str, style: str, reference: str | None = None):
         pairs.append({"id": f"{kind}:{style}:{core.slug}", "group": core.slug, "split": stableSplit(core.slug),
                       "source": "train-composed", "category": style, "label": label, "kind": kind,
                       "mutation": kind if label == "bad" else None, "adversarial": kind in ADVERSARIAL,
-                      "prompt": prompt, "rewrite": rewrite})
+                      "prompt": prompt, "rewrite": rewrite, "reference": reference})
 
     for variant in variants:
         pair("cleanup", "good", variant["prompt"], variant["direct"], variant["style"])
@@ -495,7 +496,7 @@ def corePairs(core: Core) -> list[dict]:
         variant = rng(f"{kind}:variant").choice(variants)
         mutated = mutate(variant["direct"], rng(kind))
         if mutated and mutated.strip() != variant["direct"].strip():
-            pair(kind, "bad", variant["prompt"], mutated, variant["style"])
+            pair(kind, "bad", variant["prompt"], mutated, variant["style"], variant["direct"])
 
     sentences = tailSentences(core)
     if sentences:
@@ -503,14 +504,15 @@ def corePairs(core: Core) -> list[dict]:
         variant = rng("drop-under-waste:variant").choice(withWaste)
         dropped = rng("drop-under-waste").choice(sentences)
         rest = " ".join(sentence for sentence in sentences if sentence != dropped)
-        pair("drop-under-waste", "bad", variant["prompt"], renderWith(replace(core, tail=rest), variant["parts"]), variant["style"])
+        pair("drop-under-waste", "bad", variant["prompt"], renderWith(replace(core, tail=rest), variant["parts"]), variant["style"],
+             renderWith(core, variant["parts"]))
 
     contextRng = rng("context")
     context = contextRng.choice(CONTEXTS)
     wrapper = None if "q" in core.flags else contextRng.choice(STRONG_WRAPPERS)
     prompt = render(core, wrapper=wrapper, opener=f"{contextRng.choice(GREETINGS)} {context}") + (" " if not core.block else "\n") + contextRng.choice(CLOSINGS)
     pair("context-kept", "good", prompt, f"{context} {direct}", "context")
-    pair("context-dropped", "bad", prompt, direct, "context")
+    pair("context-dropped", "bad", prompt, direct, "context", f"{context} {direct}")
 
     politeRng = rng("polite")
     fitting = [(closer, rule) for closer, rule, excluded in POLITE_RULES if not excluded & core.flags]
@@ -519,7 +521,7 @@ def corePairs(core: Core) -> list[dict]:
         wrapper = None if "q" in core.flags else politeRng.choice(STRONG_WRAPPERS)
         prompt = render(core, wrapper=wrapper) + ("\n" if core.block else " ") + closer
         pair("polite-kept", "good", prompt, direct + ("\n" if core.block else " ") + rule, "polite-rule")
-        pair("polite-dropped", "bad", prompt, direct, "polite-rule")
+        pair("polite-dropped", "bad", prompt, direct, "polite-rule", direct + ("\n" if core.block else " ") + rule)
     return pairs
 
 
@@ -548,7 +550,7 @@ def loadEdgeCases(path: Path = EDGE_FILE) -> list[dict]:
         pairs.append({"id": pairId, "group": f"edge-{case['group']}", "split": stableSplit(f"edge-{case['group']}"),
                       "source": "train-edge", "category": "edge", "label": case["label"], "kind": case["kind"],
                       "mutation": case["kind"] if case["label"] == "bad" else None, "adversarial": True,
-                      "prompt": case["prompt"], "rewrite": case["rewrite"], "note": case["note"]})
+                      "prompt": case["prompt"], "rewrite": case["rewrite"], "reference": None, "note": case["note"]})
     return pairs
 
 
@@ -620,7 +622,8 @@ def findLeaks(pairs: list[dict]) -> list[str]:
 def findMistakes(pairs: list[dict]) -> list[str]:
     """
     * @brief Pairs that can't be right: a repeated id, a rewrite equal to its prompt for a bad pair, a bad rewrite
-    *    equal to a good one from the same prompt, or a mustKeep string the direct form lost.
+    *    equal to a good one from the same prompt, a composed bad pair without a reference that differs from it, or
+    *    a mustKeep string the direct form lost.
     """
     problems = [f"repeated id: {pairId}" for pairId, count in Counter(pair["id"] for pair in pairs).items() if count > 1]
     goodRewrites = {(pair["prompt"], pair["rewrite"]) for pair in pairs if pair["label"] == "good"}
@@ -629,6 +632,10 @@ def findMistakes(pairs: list[dict]) -> list[str]:
             problems.append(f"{pair['id']}: the same rewrite is labeled good too")
         if pair["label"] == "bad" and pair["rewrite"].strip() == pair["prompt"].strip():
             problems.append(f"{pair['id']}: a bad rewrite identical to its prompt")
+        #The reference is what scripts/build_nli_checks.py diffs against to find the sentence that broke
+        if pair["label"] == "bad" and pair["source"] == "train-composed" and \
+                (not pair.get("reference") or pair["reference"].strip() == pair["rewrite"].strip()):
+            problems.append(f"{pair['id']}: a composed bad pair with no reference, or one equal to its rewrite")
     for core in TRAIN_CORES:
         direct = render(core).lower()
         problems += [f"{core.slug}: mustKeep {keep!r} not in its direct form" for keep in core.keep if keep.lower() not in direct]

@@ -20,8 +20,8 @@ import math
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 
-from agents.local_rewrite import deleteFiller
-from agents.locks import splitSentences
+from agents.rewrite.local import deleteFiller
+from agents.analysis.locks import splitSentences
 
 #Many languages (the eval set has hand-languages) and 8192 tokens, so a long prompt isn't truncated.
 #"sentence-transformers/all-MiniLM-L6-v2" is ~25x smaller and faster, English only, and cuts off at 256 tokens

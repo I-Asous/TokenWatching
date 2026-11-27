@@ -1,6 +1,6 @@
 name: Overseer (daily)
 
-# Once a day, the Overseer (scripts/oversee.py) teaches the Validator from its mistakes on labeled pairs, then opens
+# Once a day, the Overseer (scripts/overseer/oversee.py) teaches the Validator from its mistakes on labeled pairs, then opens
 # a PR with the new lessons and merges it on its own when every guard passes. Nobody needs to look at it.
 #
 # Spends at most --budget-usd a day (default $0.10) from the ANTHROPIC_API_KEY repository secret. The Validator
@@ -87,7 +87,7 @@ jobs:
         run: |
           stamp=$(date -u +%Y-%m-%dT%H%M%S)
           echo "SUMMARY=evals/results/oversee-$stamp.summary.json" >> "$GITHUB_ENV"
-          python scripts/oversee.py \
+          python scripts/overseer/oversee.py \
             --generate "$GENERATE" --confirm --audit --max-active 8 \
             --max-calls "$MAX_CALLS" --budget-usd "$BUDGET_USD" \
             --summary "evals/results/oversee-$stamp.summary.json" --markdown overseer-report.md

@@ -1,11 +1,11 @@
 """
-Offline tests for the Overseer's loop (scripts/oversee.py). The Validator is faked, so no API calls are made.
+Offline tests for the Overseer's loop (scripts/overseer/oversee.py). The Validator is faked, so no API calls are made.
 """
 from anthropic import APIConnectionError
 import httpx
 import pytest
-from scripts import oversee
-from scripts.oversee import Evaluator, VerdictCache, runLoop, splitPairs, mistakeGroups, draftLesson
+from scripts.overseer import oversee
+from scripts.overseer.oversee import Evaluator, VerdictCache, runLoop, splitPairs, mistakeGroups, draftLesson
 
 
 def pair(pairId, label, rejected, mutation=None, category="filler", prompt=None):
@@ -267,7 +267,7 @@ def test_markdown_report_says_whether_it_merges():
 
 
 def test_generateDaily_shares_the_pairs_across_kinds(monkeypatch, tmp_path):
-    from scripts import overseer_tools  # pylint: disable=import-outside-toplevel
+    from scripts.overseer import tools as overseer_tools  # pylint: disable=import-outside-toplevel
     calls = []
     def fake(kind, n, seed, out, records):
         calls.append((kind, n))
