@@ -14,6 +14,7 @@ from agents.pipeline.orchestrator import runPipeline
 from agents.pipeline.results import OrchestrationResult
 from agents.rewrite.optimizer import ChatMessage
 from agents.validate.validator import ValidationResult
+from repository.clarifying_question import answer_question, create_questions, get_run_questions
 from repository.client import get_supabase
 from repository.context import create_contexts
 from repository.llm_call import create_llm_call
@@ -40,7 +41,6 @@ from schema.validation import ValidationInsert
 MAX_ATTACHMENT_NAME = 255
 
 logger = logging.getLogger(__name__)
-
 
 @dataclass
 class RunOrchestrator(OrchestrationHooks):
@@ -83,7 +83,6 @@ class RunOrchestrator(OrchestrationHooks):
     def execute(self) -> OrchestrationResult:
         if self.prompt_id:
             self.loadPrompt()
-            self.saveAnswers()
         else:
             # for our context, we make sure that it is legit context and not fake!
             # TODO: make this into another function perhaps
@@ -108,6 +107,7 @@ class RunOrchestrator(OrchestrationHooks):
                     raise Exception("this file doesn't even exist!")
 
         self.saveRun()
+        self.later(lambda: self.trySave("answers", self.saveAnswers))
 
         keyToken = runApiKey.set(self.api_key)
         try:
@@ -277,6 +277,26 @@ class RunOrchestrator(OrchestrationHooks):
         # the stage the run ended in, as it was now: with defer_saves the save runs later
         stage = self.status
         self.later(lambda: self.writeFinishedJob(result, stage))
+        if result.needsClarification:
+            self.later(lambda: self.trySave("questions", lambda: self.saveQuestions(result.questions)))
+
+    def saveQuestions(self, questions: list[str]):
+        rows = [ClarifyingQuestionInsert(user_id=self.user_id, run_id=self.run_id, question=q.strip())
+                for q in questions if q.strip()]
+        if rows:
+            create_questions(self.db, rows)
+
+    def saveAnswers(self):
+        if len(self.conversation) < 2:
+            return
+        asked, reply = self.conversation[-2], self.conversation[-1]
+        if reply.role != "user" or not reply.content.strip() or not asked.questions:
+            return
+        wanted = {q.strip().lower() for q in asked.questions}
+        runIds = [run["run_id"] for run in get_prompt_orchestrations(self.db, self.prompt_id)]
+        for row in get_run_questions(self.db, runIds):
+            if row["answer"] is None and row["question"].strip().lower() in wanted:
+                answer_question(self.db, row["question_id"], reply.content.strip())
 
     def writeFinishedJob(self, result: OrchestrationResult, stage: str):
         def save():
