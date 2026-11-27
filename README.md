@@ -112,9 +112,8 @@ The extension's default response (`agents/rewrite/local.py`). It deletes the gre
 - **ChatGPT:** counted locally with `o200k_base` (`tiktoken`).
 - **Claude:** counted with Anthropic's free `count_tokens` endpoint, falling back to a local estimate (the `o200k_base` count times 1.48, measured with `scripts/calibrate_claude_tokens.py`) if that call fails.
 - **Decisions use the local count for both targets.** Every threshold (the rule checks, severity, which prompts reach the Optimizer) was tuned on `o200k_base`, so a Claude prompt is judged exactly like the same ChatGPT prompt. The target's own count is what the person is shown.
-- **What a prompt costs** is shown in the popup at the input price the person sets in Settings.
 - **What the pipeline costs** is recorded per Claude call, priced from `config/prices.yaml` (`agents/llm/calls.py`).
-- **The audit's saved cost** (`estimatedCost`) is at the person's own rate, which the extension sends with each request (`inputTokenRate`), so it matches what the popup shows. Without one it's priced at `prices.yaml`'s `saved_token_model`, the same price the eval values saved tokens at.
+- **The audit's saved cost** (`estimatedCost`) is priced at `prices.yaml`'s `saved_token_model`, the same price the eval values saved tokens at.
 
 ### The Orchestrator
 
