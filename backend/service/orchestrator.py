@@ -22,7 +22,6 @@ from repository.orchestration import create_orchestration, get_prompt_orchestrat
 from repository.prompts import create_prompt, get_user_input_prompt
 from repository.optimized_prompts import create_optimized_prompt
 
-from repository.storage import context_file_exists
 from repository.validation import create_validation
 from schema.clarifying_question import ClarifyingQuestionInsert
 from schema.context import ContextCreate, ContextInsert
@@ -30,6 +29,7 @@ from schema.optimized_prompts import OptimizedPromptInsert
 from schema.orchestration import OrchestrationInsert, OrchestrationUpdate
 from schema.prompts import PromptInsert
 from service.audit import save_audit
+from service.context import checkContext
 from service.structure_response import structure_response
 
 from agents.audit.auditor import AuditResult
@@ -58,8 +58,7 @@ class RunOrchestrator(OrchestrationHooks):
     on_draft: Callable[[OrchestrationResult], None] | None = None
     # true: the run's history (audit, drafts, verdicts, llm calls, final status) is kept in memory and only written
     # by flush(), which the routes call after the person has their result, so they never wait on the database for
-    # it. the prompt and run rows are still written first, since the reply carries prompt_id. false: each row is
-    # written as it happens, as before
+    # it. the prompt and run rows are still written first, since the reply carries prompt_id. false: each row is written as it happens, as before
     defer_saves: bool = False
     # the user's Anthropic key for this run's Optimizer and Validator requests
     api_key: str | None = None
@@ -79,30 +78,14 @@ class RunOrchestrator(OrchestrationHooks):
 
     # before we can run the pipeline, we save anything necessary beforehand and then we can continue (and actually run it!)
     def execute(self) -> OrchestrationResult:
+        # the agentic loop is written so that sometimes it starts with a fresh new prompt, or
+        # sometimes it continues with the same prompt and the chat/questions about it
+        # so here, we either load the prompt from the database (if the user is asking questions and we start a new run), 
+        # or check that the context is legit (if it's a new prompt)
         if self.prompt_id:
             self.loadPrompt()
         else:
-            # for our context, we make sure that it is legit context and not fake!
-            # TODO: make this into another function perhaps
-            # TODO: PART 2, change the exception bc it's generic right now
-            for i in self.context:
-                # checking to make sure that the file is actually the user's file
-                curr = i.file_link
-                folder = curr.split("/")
-
-                # since files should be in the "user_id/id.ext" format
-                if len(folder) != 2:
-                    raise Exception("this is not a valid file link")
-
-                # check to make sure the file is theirs
-                # we check [-2] in the case that people upload a file like "attacker/../victim/whatever.ext"
-                # in this case the .. collapses and supabase gets "victim/whatever.ext" that is bad security!!
-                if folder[-2] != self.user_id:
-                    raise Exception("this is not your file")
-
-                # checking to make sure the file actually exists
-                if not context_file_exists(db=get_supabase(),path=curr):
-                    raise Exception("this file doesn't even exist!")
+            checkContext(self.db, self.user_id, self.context)
 
         self.saveRun()
         self.later(lambda: self.trySave("answers", self.saveAnswers))
