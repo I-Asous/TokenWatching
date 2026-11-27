@@ -152,7 +152,7 @@ def test_attachmentNames(run):
     runner.context = [ContextCreate(type="file", file_link="user_me/1.py", metadata={"name": " app.py "}),
                       ContextCreate(type="file", file_link="user_me/2.txt"),
                       ContextCreate(type="file", file_link="user_me/3.md", metadata={"name": 7})]
-    assert runner.attachmentNames() == ["app.py", "2.txt", "3.md"]
+    assert service._attachmentNames(runner.context) == ["app.py", "2.txt", "3.md"]
 
 #The user's key is in place while the pipeline runs and cleared afterwards, even when the run fails
 @pytest.mark.parametrize("fails", [False, True])

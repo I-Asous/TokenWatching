@@ -48,18 +48,23 @@ class RunOrchestrator(OrchestrationHooks):
     prompt: str
     target: str
     context: list[ContextCreate] = field(default_factory=list)
+
     # the chat about this prompt so far; it guides the rewrite and is never pasted into the prompt
     conversation: list[ChatMessage] = field(default_factory=list)
+    
     # false runs only the free local cleanup; true runs the Optimizer and Validator too
     llm: bool = False
+    
     # optional: called with each new stage (ex. to tell the user over a websocket)
     on_stage: Callable[[str], None] | None = None
     # optional: called with the free result while the LLM pass still runs (ex. the websocket's "draft" message)
     on_draft: Callable[[OrchestrationResult], None] | None = None
+    
     # true: the run's history (audit, drafts, verdicts, llm calls, final status) is kept in memory and only written
     # by flush(), which the routes call after the person has their result, so they never wait on the database for
     # it. the prompt and run rows are still written first, since the reply carries prompt_id. false: each row is written as it happens, as before
     defer_saves: bool = False
+    
     # the user's Anthropic key for this run's Optimizer and Validator requests
     api_key: str | None = None
     prompt_id: int | None = None
@@ -69,10 +74,13 @@ class RunOrchestrator(OrchestrationHooks):
     last_optimized_prompt_id: int | None = field(default=None, init=False)
     last_rejected_validation_id: int | None = field(default=None, init=False)
     final_optimized_prompt_id: int | None = field(default=None, init=False)
+   
     # the validator call made since the last saved optimization, so the validation saved next links to it
     last_validator_call_id: int | None = field(default=None, init=False)
+   
     # rows this run couldn't save (see trySave)
     failed_saves: int = field(default=0, init=False)
+    
     # with defer_saves, the saves waiting for flush(), in the order they happened
     pending: list[Callable[[], None]] = field(default_factory=list, init=False)
 
@@ -92,9 +100,8 @@ class RunOrchestrator(OrchestrationHooks):
 
         keyToken = runApiKey.set(self.api_key)
         try:
-            # the pipeline decides whether the person has seen the free result: only when showDraft reached them
             result = runPipeline(self.prompt, self.target, hook=self, conversation=self.conversation, llm=self.llm,
-                                 attachments=self.attachmentNames())
+                                 attachments=_attachmentNames(self.context))
             if not result.wasOptimized:
                 result.finalPrompt = self.prompt
             return result
@@ -110,16 +117,6 @@ class RunOrchestrator(OrchestrationHooks):
         finally:
             # the key only applies to this run
             runApiKey.reset(keyToken)
-
-    # the names the pipeline is told about: the uploaded name the extension sent, or the stored file's name
-    def attachmentNames(self) -> list[str]:
-        names = []
-        for item in self.context:
-            name = (item.metadata or {}).get("name")
-            if not isinstance(name, str) or not name.strip():
-                name = item.file_link.rsplit("/", 1)[-1]
-            names.append(name.strip()[:MAX_ATTACHMENT_NAME])
-        return names
 
     # saves the prompt, context, and creates the run. if this fails the run still goes on (the person still gets
     # their prompt back), but with no run row there's nothing for the rest of the history to hang off, so
@@ -138,6 +135,7 @@ class RunOrchestrator(OrchestrationHooks):
                                                        user_id=self.user_id, prompt_id=self.prompt_id)
                                          for i in self.context]
                     create_contexts(self.db, context_formatted)
+
 
             last = self.conversation[-1] if self.conversation else None
             reply = last.content.strip() if last and last.role == "user" and last.content.strip() else None
@@ -301,3 +299,16 @@ class RunOrchestrator(OrchestrationHooks):
             raise Exception("this is not your prompt")
         self.prompt = prompt["txt_prompt"]
         self.target = prompt["target"]
+
+### HELPER FUNCTIONS
+
+# gets a display name for each attached file so the Optimizer knows what's attached.
+# uses the original filename if the extension sent one, otherwise the last part of the storage path
+def _attachmentNames(context: list[ContextCreate]) -> list[str]:
+    names = []
+    for item in context:
+        name = (item.metadata or {}).get("name")
+        if not isinstance(name, str) or not name.strip():
+            name = item.file_link.rsplit("/", 1)[-1]
+        names.append(name.strip()[:MAX_ATTACHMENT_NAME])
+    return names
