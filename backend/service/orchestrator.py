@@ -158,7 +158,9 @@ class RunOrchestrator(OrchestrationHooks):
                                          for i in self.context]
                     create_contexts(self.db, context_formatted)
 
-            savedRun = create_orchestration(self.db, OrchestrationInsert(user_id=self.user_id, prompt_id=self.prompt_id))
+            last = self.conversation[-1] if self.conversation else None
+            reply = last.content.strip() if last and last.role == "user" and last.content.strip() else None
+            savedRun = create_orchestration(self.db, OrchestrationInsert(user_id=self.user_id, prompt_id=self.prompt_id, reply=reply))
             self.run_id = savedRun[0]["run_id"]
         except Exception:  # pylint: disable=broad-except
             self.failed_saves += 1
