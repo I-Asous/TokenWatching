@@ -14,6 +14,7 @@ class Orchestration(BaseModel):
     final_optimized_prompt_id: int | None = None
     error_stage: str | None = None
     error_message: str | None = None
+    reply: str | None = None
     started_at: datetime
     finished_at: datetime | None = None
     updated_at: datetime
@@ -30,6 +31,7 @@ class OrchestrationUpdate(BaseModel):
 
 class OrchestrationInsert(OrchestrationCreate):
     user_id: str
+    reply: str | None = None
 
 MAX_PROMPT_LENGTH = 20000
 # most messages in the chat about one prompt (the agent's and the person's together)
@@ -52,9 +54,6 @@ class OrchestrationRequest(BaseModel):
     # false (default): only the free local cleanup runs and the answer comes back at once, with canOptimizeFurther
     # set when the LLM pass could do more. true: the full pass (Optimizer + Validator), e.g. from "Optimize further"
     optimizeFurther: bool = False
-    # the person's input price in USD per 1,000 tokens for this target (extension Settings), so the audit's saved
-    # cost is the one they're shown. None (not set) prices it from config/prices.yaml instead
-    inputTokenRate: float | None = Field(default=None, ge=0)
     context: list[ContextCreate] = Field(default_factory=list, max_length=5)
     # Anthropic key
     apiKey: SecretStr | None = Field(default=None, max_length=200)

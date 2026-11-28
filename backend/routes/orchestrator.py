@@ -41,7 +41,7 @@ def orchestrator(body: OrchestrationRequest, user_id: Annotated[str, Depends(cur
     # the run's history is written after the response is sent (RunOrchestrator.defer_saves)
     run = RunOrchestrator(user_id=user_id, prompt=body.prompt, target=body.target, context=body.context,
                           conversation=to_conversation(body), llm=body.optimizeFurther, api_key=api_key(body),
-                          input_token_rate=body.inputTokenRate, prompt_id=body.prompt_id, defer_saves=True)
+                          prompt_id=body.prompt_id, defer_saves=True)
     try:
         result = run.execute()
     except RuntimeError as e:
@@ -83,7 +83,7 @@ async def orchestrator_ws(websocket: WebSocket):
     run = RunOrchestrator(user_id=user_id, prompt=body.prompt, target=body.target,
                           context=body.context, conversation=to_conversation(body), llm=body.optimizeFurther,
                           api_key=api_key(body), prompt_id=body.prompt_id, on_stage=send_stage,
-                          on_draft=send_draft, input_token_rate=body.inputTokenRate, defer_saves=True)
+                          on_draft=send_draft, defer_saves=True)
     try:
         result = await to_thread.run_sync(run.execute)
         reply = {"stage": "done", "result": {**jsonable_encoder(result), "prompt_id": run.prompt_id}}
