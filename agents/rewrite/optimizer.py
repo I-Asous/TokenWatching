@@ -37,7 +37,9 @@ logger = logging.getLogger(__name__)
 
 #Haiku 5.5 is 20x cheaper than Sonnet 5.5 ($0.10/$0.50 vs $2/$10 per million tokens) and faster. Rewriting a
 #short prompt is a small task, and every submission is still checked locally and by the Validator.
-#Go back to "claude-sonnet-5-5" if the eval shows worse rewrites
+#Moving to another model is more than this line: OPTIMIZER_THINKING and OPTIMIZER_TOOL_CHOICE below are Haiku 5.5
+#settings that Sonnet 5.5 and Opus 5.5 reject with a 400 on every call (see those two constants).
+#tests/test_optimizer.py's test_model_accepts_thinking_and_tool_choice fails for a combination the API rejects
 OPTIMIZER_MODEL = "claude-haiku-5-5"
 #The system prompt and tools (3,960 tokens on the local count, ~5,900 Claude tokens estimated, 11/24/2026: 4,900 local
 #before the M3 consolidation) are the same on every run and cached, for how long by
@@ -75,13 +77,17 @@ OPTIMIZER_EFFORT = "low"
 #mostly thinking, for a rewrite of ~20 tokens: the largest single cost in the pipeline. Since 11/10/2026 the model
 #submits edits (edits.py) and no longer writes its own preservedConstraints list first; what to keep comes in the
 #message instead (the orchestrator's buildMustPreserve). Haiku 5.5 accepts "disabled" only at effort "high" or
-#below. Go back to {"type": "adaptive"} if the eval shows worse rewrites
+#below. Go back to {"type": "adaptive"} if the eval shows worse rewrites. Sonnet 5.5 and Opus 5.5 reject "disabled" at
+#every effort: on Sonnet 5.5 thinking is turned off with {"type": "between_tools"} (effort "high" or below, no other
+#field), and on Opus 5.5 it can't be turned off (leave it adaptive and keep effort "low")
 OPTIMIZER_THINKING = {"type": "disabled"}
 #Every reply must be a tool call (11/15/2026). With thinking off, the model wrote its reasoning as a visible text block
 #before the call instead: 142-306 output tokens a turn on six phase8 prompts, where the tool input is 30-150, and
 #~150 of them just to accept the local rewrite. Haiku 5.5 accepts a forced tool_choice (forced calls skip thinking,
 #which is off here anyway) and the reply then starts with the tool call. Back to {"type": "auto"} if the eval shows
-#worse rewrites without that text; with "auto" a reply without a tool call ends the run (callOptimizerLLM)
+#worse rewrites without that text; with "auto" a reply without a tool call ends the run (callOptimizerLLM).
+#Sonnet 5.5 and Opus 5.5 reject a forced tool_choice ("any" or "tool") with a 400: on those, use {"type": "auto"}
+#(every tool is already strict) and have the system prompt say to call a tool
 OPTIMIZER_TOOL_CHOICE = {"type": "any"}
 
  
@@ -174,12 +180,19 @@ class ToolContext:
     #Most API calls this run may make, at most MAX_TOOL_TURNS. The orchestrator lowers it for a prompt it sends only
     #for the Optimizer's own look (orchestrator.MAX_TURNS_FOR_A_LOOK)
     maxTurns: int = MAX_TOOL_TURNS
-    #Refusals this run, by kind (REFUSAL_KINDS). The run ends once one kind reaches MAX_REFUSALS_OF_A_KIND
+    #Refusals this run, by kind (REFUSAL_KINDS). The run ends once one kind reaches its limit (refusalLimit)
     refusals: dict[str, int] = field(default_factory=dict)
+    #Refusals of a kind that end the run, where it's not MAX_REFUSALS_OF_A_KIND (the orchestrator's
+    #LOOK_REFUSAL_LIMITS ends a look on its first too-small saving)
+    refusalLimits: dict[str, int] = field(default_factory=dict)
 
-    #The refusal kind that has reached MAX_REFUSALS_OF_A_KIND, or None
+    #How many refusals of this kind end the run
+    def refusalLimit(self, kind: str) -> int:
+        return self.refusalLimits.get(kind, MAX_REFUSALS_OF_A_KIND)
+
+    #The refusal kind that has reached its limit (refusalLimit), or None
     def repeatedRefusal(self) -> str | None:
-        return next((kind for kind, count in self.refusals.items() if count >= MAX_REFUSALS_OF_A_KIND), None)
+        return next((kind for kind, count in self.refusals.items() if count >= self.refusalLimit(kind)), None)
 
 #Counts a refusal of this kind on the run's context and returns its message, so every refusal is counted where it's made
 def refuse(context: ToolContext, kind: str, message: str) -> str:
@@ -1118,8 +1131,8 @@ def callOptimizerLLM(prompt: str, issues: list[str],
             return None
         repeated = context.repeatedRefusal()
         if repeated:
-            logger.warning("Optimizer refused %s times for the same reason (%s) after %s turns, stopping",
-                           MAX_REFUSALS_OF_A_KIND, repeated, turn)
+            logger.warning("Optimizer refused %s time(s) for the same reason (%s) after %s turns, stopping",
+                           context.refusals[repeated], repeated, turn)
             return None
         messages.append({"role": "user", "content": results})
 
@@ -1142,6 +1155,8 @@ def callOptimizerLLM(prompt: str, issues: list[str],
 *    submission is accepted only once validate passes it (see findSubmissionProblems).
 * 3c. With onCall, each Optimizer API request is reported to it (validate reports the Validator's own).
 * 3d. With maxTurns, the run makes at most that many API calls (never more than MAX_TOOL_TURNS).
+* 3d'. With refusalLimits ({refusal kind: count}), that many refusals of a kind end the run instead of
+*    MAX_REFUSALS_OF_A_KIND (ToolContext.refusalLimit).
 * 3e. With findings (the Auditor's structured issues for this prompt), the message lists them with their sentence
 *    numbers instead of the plain issues (buildUserMessage).
 * 3f. With lessons (rewrite/lessons.selectOptimizerLessons), the message lists them (buildUserMessage 3b).
@@ -1167,7 +1182,7 @@ def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_
                    validate: Callable[[Rewrite], ValidationResult] | None = None,
                    onCall: OnCall | None = None, attachments: list[str] = None,
                    maxTurns: int = MAX_TOOL_TURNS, findings: list[AuditFinding] = None,
-                   lessons=()) -> OptimizationResult:
+                   lessons=(), refusalLimits: dict[str, int] | None = None) -> OptimizationResult:
     issues = issues or []
     #Only an ask_user result uses it, and nobody is shown its count: the local estimate, with no API call
     originalTokens = estimateTokens(prompt, target)
@@ -1178,7 +1193,8 @@ def optimizePrompt(prompt: str, issues: list[str] = None, target: str = DEFAULT_
                           answered=answeredQuestions(conversation),
                           target=target, minTokensSaved=minTokensSaved, minPercentSaved=minPercentSaved,
                           validate=validate, mustPreserve=mustPreserve or [],
-                          attachments=attachments or [], maxTurns=maxTurns)
+                          attachments=attachments or [], maxTurns=maxTurns,
+                          refusalLimits=dict(refusalLimits or {}))
 
     #The local rewrite's saving on the local count, like the minimum saving the message gives next to it
     localSaved = localSaving(localResult.originalPrompt, localResult.optimizedPrompt)[0] if localResult else 0
