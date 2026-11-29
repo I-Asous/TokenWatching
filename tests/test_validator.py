@@ -204,7 +204,8 @@ def test_validatePrompt_uses_llm_verdict(fakeClient):
 
 #The system prompt keeps cuts that are never requirements out of lost
 def test_system_prompt_lost_lists_only_requirements():
-    assert "never a cut from the first list" in validator.VALIDATOR_SYSTEM_PROMPT
+    #The prompt is hard-wrapped, so a phrase can break across lines
+    assert "never a cut from the first list" in " ".join(validator.VALIDATOR_SYSTEM_PROMPT.split())
 
 #The conversation goes in its own tags before the prompts, so details the person gave there count
 def test_buildUserMessage_with_conversation():
