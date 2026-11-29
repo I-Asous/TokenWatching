@@ -24,8 +24,18 @@ jobs:
           cache-dependency-path: extension/package-lock.json
       - run: npm ci
         working-directory: extension
+      # Vite bakes these into the build: without them the panel loads blank and calls localhost.
+      # Set them under Settings > Secrets and variables > Actions > Variables (both are public values).
       - name: Build extension
-        run: npm run build
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_CLERK_PUBLISHABLE_KEY: ${{ vars.VITE_CLERK_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$VITE_API_URL" ] || [ -z "$VITE_CLERK_PUBLISHABLE_KEY" ]; then
+            echo "::error::Set the VITE_API_URL and VITE_CLERK_PUBLISHABLE_KEY repository variables before releasing"
+            exit 1
+          fi
+          npm run build
         working-directory: extension
       - name: Validate tag matches manifest and package
         run: python scripts/package_extension.py --check-version "${{ github.ref_name }}" --src extension/dist --out extension/dist
