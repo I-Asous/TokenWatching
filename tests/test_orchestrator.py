@@ -71,7 +71,8 @@ class FakeAgents:
         self.offers.append(offers)
         self.optimizerCalls.append(list(issues))
         context = ToolContext(checkAgainst=offers.get("checkAgainst"), validate=offers.get("validate"), target=target,
-                              maxTurns=offers.get("maxTurns", MAX_TOOL_TURNS))
+                              maxTurns=offers.get("maxTurns", MAX_TOOL_TURNS),
+                              refusalLimits=dict(offers.get("refusalLimits") or {}))
         for _ in range(context.maxTurns):
             if self.submissions == len(self.rewrites):
                 break
@@ -1184,6 +1185,31 @@ def test_runPipeline_turn_budget_for_a_look(fakeAgents, monkeypatch, issues, con
 
     assert [offers["maxTurns"] for offers in fake.offers] == [maxTurns]
     assert orchestrator.MAX_TURNS_FOR_A_LOOK < MAX_TOOL_TURNS
+    #Only a look ends on its first too-small saving
+    look = maxTurns == orchestrator.MAX_TURNS_FOR_A_LOOK
+    assert [offers["refusalLimits"] for offers in fake.offers] == [orchestrator.LOOK_REFUSAL_LIMITS if look else None]
+
+#A look whose first submission saves too little ends there (LOOK_REFUSAL_LIMITS), without the second turn it has
+#left; the same submission on a prompt with a cuttable issue gets another turn, which here passes
+@pytest.mark.parametrize("issues, submissions, optimized", [
+    pytest.param([], 1, False, id="look"),
+    pytest.param(["About 6 of 120 tokens are politeness"], 2, True, id="cuttable"),
+])
+def test_runPipeline_look_ends_on_first_small_saving(fakeAgents, monkeypatch, issues, submissions, optimized):
+    longTokens = orchestrator.MIN_TOKENS_TO_LET_OPTIMIZER_LOOK
+    prompt = "Write a product description in under 150 words for a steel water bottle, please."
+    fake = fakeAgents(issues=issues, rewrites=[("Write a product description in under 150 words for a steel water bottle.", 1),
+                                               ("Write a product description in under 150 words for a steel bottle.", 8)],
+                      verdicts=[(True, "Same request.")])
+    monkeypatch.setattr(fake, "auditPrompt", lambda prompt, target, skipChecks=frozenset(), inputTokenRate=None: AuditResult(
+        token_count=longTokens, localTokenCount=longTokens, estimatedCost=0.0, issues=issues, severity="Medium"))
+    monkeypatch.setattr(orchestrator, "auditPrompt", fake.auditPrompt)
+    monkeypatch.setattr(orchestrator, "localRewrite", lambda *args, **kwargs: None)
+    result = orchestrator.runPipeline(prompt)
+
+    assert fake.submissions == submissions
+    assert "saves 1 tokens" in fake.refusals[0][1]
+    assert result.wasOptimized is optimized
 
 #Out of its look's turns, the run returns the prompt unchanged: here the first submission drops the word limit (local
 #checks) and the second saves too little, two different refusals, so it's the budget that ends the run before the
@@ -1240,6 +1266,20 @@ def test_runPipeline_says_the_local_rewrite_finished_it(fakeAgents, monkeypatch)
     assert fake.optimizerCalls == []
     assert result.optimizerSkipped == orchestrator.SKIP_LOCAL_FINISHED
     assert result.finalPrompt == REWRITE
+
+#A prompt whose only issue is a requirement asked twice is finished by the real local rewrite, with no Optimizer call
+def test_runPipeline_finishes_a_repeated_requirement_locally(fakeAgents, monkeypatch):
+    realAudit, realLocal = orchestrator.auditPrompt, orchestrator.localRewrite
+    fake = fakeAgents(issues=[])
+    monkeypatch.setattr(orchestrator, "auditPrompt", realAudit)
+    monkeypatch.setattr(orchestrator, "localRewrite", realLocal)
+    result = orchestrator.runPipeline("Write a Python script that removes duplicate rows from a CSV file by the email "
+                                      "column. Keep it short. It shouldn't be long.")
+
+    assert fake.optimizerCalls == []
+    assert result.optimizerSkipped == orchestrator.SKIP_LOCAL_FINISHED
+    assert result.finalPrompt == ("Write a Python script that removes duplicate rows from a CSV file by the email "
+                                  "column. Keep it short.")
 
 #A short prompt the gate would keep from the Optimizer still gets the local rewrite, and the skip names the gate
 def test_runPipeline_gate_skip_with_a_local_rewrite(fakeAgents, monkeypatch):

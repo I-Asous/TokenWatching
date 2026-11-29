@@ -16,6 +16,7 @@ from agents.llm import tokens as optimizer_tokens
 from agents.validate import validator as optimizer_validator
 from agents.rewrite.optimizer import OptimizationResult, Rewrite, RejectedAttempt
 from agents.rewrite.edits import applyEdits, numberSentences, splitSentences
+from agents.rewrite.local import localEdits
 
 #Heads the numbered prompt at the end of every Optimizer message
 HEADER = optimizer.PROMPT_HEADER
@@ -157,10 +158,26 @@ def test_callOptimizerLLM_sends_system_prompt(fakeClient):
     assert "- Filler words" in userContent
     assert "[1 · 5 tok] Please write a poem." in userContent
 
-#Haiku 5.5 returns a 400 for disabled thinking above effort "high"
-def test_disabled_thinking_uses_an_accepted_effort():
-    if optimizer.OPTIMIZER_THINKING["type"] == "disabled":
-        assert optimizer.OPTIMIZER_EFFORT in ("low", "medium", "high")
+#What each model accepts of the settings that turn the Optimizer's reasoning off (claude-api skill, 11/27/2026): the
+#efforts it takes thinking "disabled" or "between_tools" at, and whether it takes a forced tool_choice. Every other
+#request with these settings returns a 400 on every call, which the orchestrator only sees as a failed run
+THINKING_OFF_EFFORTS = ("low", "medium", "high")
+MODEL_ACCEPTS = {
+    "claude-haiku-5-5": {"disabled": THINKING_OFF_EFFORTS, "between_tools": (), "forcedToolChoice": True},
+    "claude-sonnet-5-5": {"disabled": (), "between_tools": THINKING_OFF_EFFORTS, "forcedToolChoice": False},
+    "claude-opus-5-5": {"disabled": (), "between_tools": (), "forcedToolChoice": False},
+}
+
+#A model swap that keeps settings the new model rejects fails every Optimizer call (e.g. Sonnet 5.5 with "disabled"
+#thinking and tool_choice "any"). A model missing from MODEL_ACCEPTS fails too, so its rules are looked up first
+def test_model_accepts_thinking_and_tool_choice():
+    accepts = MODEL_ACCEPTS.get(optimizer.OPTIMIZER_MODEL)
+    assert accepts is not None, f"add {optimizer.OPTIMIZER_MODEL}'s thinking and tool_choice rules to MODEL_ACCEPTS"
+    thinking = optimizer.OPTIMIZER_THINKING["type"]
+    if thinking in ("disabled", "between_tools"):
+        assert optimizer.OPTIMIZER_EFFORT in accepts[thinking]
+    if optimizer.OPTIMIZER_TOOL_CHOICE["type"] in ("any", "tool"):
+        assert accepts["forcedToolChoice"]
 
 #A shorter rewrite produces correct token savings and percent
 def test_optimizePrompt_computes_savings(fakeClient):
@@ -299,6 +316,17 @@ def test_conversation_examples_are_consistent(conversation, prompt, submission, 
 #The examples teach both outcomes, so the model doesn't learn to always rewrite
 def test_examples_include_unchanged_cases():
     assert sum(not submission.edits for _, submission, _ in optimizer.OPTIMIZER_EXAMPLES) >= 2
+
+#One example is a long prompt, where the Optimizer earns most of its saving, with a whole sentence deleted that the
+#free pass can't touch: a request repeated sentences later in other words, which no local rule finds
+def test_examples_include_a_long_prompt_with_a_distant_repeat():
+    long = [(prompt, submission) for prompt, submission, _ in optimizer.OPTIMIZER_EXAMPLES
+            if optimizer.countTokens(prompt) >= 70]
+    assert long
+    prompt, submission = long[0]
+    assert localEdits(prompt)[0] == prompt.strip()
+    wholeDeletes = [edit.sentence for edit in submission.edits if edit.op == "delete" and not edit.find]
+    assert wholeDeletes and max(wholeDeletes) >= 3
 
 #Code in an example survives the edits character for character
 def test_code_example_keeps_code_block():
@@ -494,6 +522,25 @@ def test_callOptimizerLLM_stops_after_repeated_refusal(fakeClient):
     assert optimizer.callOptimizerLLM(original, [], context=context) is None
     assert len(messages.requests) == optimizer.MAX_REFUSALS_OF_A_KIND < optimizer.MAX_TOOL_TURNS
     assert context.refusals == {optimizer.REFUSAL_CHECKS: optimizer.MAX_REFUSALS_OF_A_KIND}
+
+#A refusal limit for a kind (ToolContext.refusalLimits) ends the run sooner than MAX_REFUSALS_OF_A_KIND: here the first
+#too-small saving. Other kinds keep the default
+def test_callOptimizerLLM_stops_at_a_kinds_refusal_limit(fakeClient):
+    original = "Could you please write a bio in under 300 words? Thanks!"
+    messages = fakeClient(editsTo(original, "Could you write a bio in under 300 words? Thanks!"))
+    context = optimizer.ToolContext(minTokensSaved=5, refusalLimits={optimizer.REFUSAL_SAVING: 1})
+    assert optimizer.callOptimizerLLM(original, [], context=context) is None
+    assert len(messages.requests) == 1
+    assert context.refusals == {optimizer.REFUSAL_SAVING: 1}
+    assert context.refusalLimit(optimizer.REFUSAL_CHECKS) == optimizer.MAX_REFUSALS_OF_A_KIND
+
+#optimizePrompt passes refusalLimits on to the run's ToolContext
+def test_optimizePrompt_passes_refusal_limits(fakeClient):
+    original = "Could you please write a bio in under 300 words? Thanks!"
+    messages = fakeClient(editsTo(original, "Could you write a bio in under 300 words? Thanks!"))
+    result = optimizer.optimizePrompt(original, minTokensSaved=5, refusalLimits={optimizer.REFUSAL_SAVING: 1})
+    assert len(messages.requests) == 1
+    assert result.optimizedPrompt == original
 
 #Refusals for the same reason count whether they come in a row or not
 def test_callOptimizerLLM_counts_refusals_not_in_a_row(fakeClient):

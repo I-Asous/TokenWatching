@@ -2,7 +2,8 @@
 Offline unit tests for the local (no LLM) rewrite and the filler-only edit check
 """
 import pytest
-from agents.rewrite.local import deleteFiller, localEdits, localRewrite, isFillerOnlyEdit, tidyWhitespace
+from agents.rewrite.local import (deleteFiller, localEdits, localRewrite, isFillerOnlyEdit, tidyWhitespace,
+                                  consolidateRepeatedRequirements)
 
 #Politeness, filler and the thanks are deleted, and the leftover question becomes a direct instruction
 def test_deleteFiller_removes_politeness_and_fixes_punctuation():
@@ -330,6 +331,54 @@ def test_localRewrite_removes_word_for_word_repeats():
     assert result.optimizedPrompt == "Write a summary of the report for the team. Keep it under 200 words."
     assert result.changes == ["removed repeated sentences: 'Keep it under 200 words.'"]
 
+@pytest.mark.parametrize("prompt, expected", [
+    pytest.param("What causes ocean tides? Keep it short. It shouldn't be long.",
+                 "What causes ocean tides? Keep it short.", id="length"),
+    pytest.param("Why is the sky blue? Use bullet points. Format it as a bulleted list.",
+                 "Why is the sky blue? Use bullet points.", id="format"),
+    pytest.param("Explain how a mortgage works. Make it easy to follow. It should be clear and easy to understand.",
+                 "Explain how a mortgage works. It should be clear and easy to understand.", id="wording"),
+    pytest.param("Write a cover letter for a marketing role. Keep the tone professional. Make sure it sounds "
+                 "polished and businesslike. Don't be too casual.",
+                 "Write a cover letter for a marketing role. Make sure it sounds polished and businesslike. "
+                 "Don't be too casual.", id="tone"),
+    pytest.param("Summarize this quarterly report. Keep it quick. Make it short too.",
+                 "Summarize this quarterly report. Keep it quick.", id="the-one-saying-too-goes"),
+    pytest.param("Make it short. Keep it brief and concise.", "Make it short.", id="never-the-first-sentence"),
+    pytest.param("Write a pitch deck outline. Keep the tone professional. Keep the tone professional for investors.",
+                 "Write a pitch deck outline. Keep the tone professional for investors.", id="the-one-saying-less-goes"),
+])
+#A sentence that only repeats a tone, wording, length or format requirement another sentence states is deleted
+#locally, and the sentence kept isn't touched
+def test_localEdits_consolidate_a_requirement_asked_twice(prompt, expected):
+    text, changes = localEdits(prompt)
+    assert text == expected
+    assert any(change.startswith("removed a requirement asked twice:") for change in changes)
+
+@pytest.mark.parametrize("prompt", [
+    pytest.param("Write a blog post with a short intro. Give it a detailed conclusion.", id="different-groups"),
+    pytest.param("Write a pitch deck outline. Keep the tone professional for investors. Make sure it sounds polished "
+                 "for the board.", id="each-says-more"),
+    pytest.param("Write a product blurb. Keep it short. Keep it under 3 short lines.", id="a-number"),
+    pytest.param("Explain GDP. Keep it brief. Don't make it too long either.", id="either-points-back"),
+    pytest.param("Explain tides. Double-check that it's accurate. Make sure everything in it is correct.",
+                 id="not-a-style-requirement"),
+    pytest.param('Translate "Keep it short. Keep it brief." into French.', id="quoted"),
+    pytest.param("Summarize this review:\nIt was short. Too short, honestly, and brief.", id="pasted"),
+    pytest.param("Écris un poème. Garde-le court. Il ne doit pas être long.", id="not-english"),
+])
+#Two different requirements, a sentence that says more, the "either" that would be left pointing at nothing, and
+#the person's material are left alone
+def test_consolidateRepeatedRequirements_leaves_these_alone(prompt):
+    assert consolidateRepeatedRequirements(prompt) == (prompt, [])
+
+#A prompt only its repeats made worth a rewrite is finished locally: the change is a deletion of words still asked for
+def test_localRewrite_consolidates_a_repeat():
+    result = localRewrite("Write an HTML signup form with email and password fields. Keep it short. It shouldn't be long.")
+    assert result is not None
+    assert result.optimizedPrompt == "Write an HTML signup form with email and password fields. Keep it short."
+    assert result.changes == ["removed a requirement asked twice: 'It shouldn't be long.'"]
+
 #Wordy phrases get their shorter form, keeping a capital at the start of a sentence
 def test_localRewrite_shortens_wordy_phrases():
     result = localRewrite("Due to the fact that the API is able to time out, add retries prior to the release. "
@@ -341,7 +390,7 @@ def test_localRewrite_shortens_wordy_phrases():
     "Translate 'in order to' into French. Translate 'in order to' into French.",       #quoted material
     "Summarize this: due to the fact that sales fell in order to cut costs we closed two stores.",  #pasted material
     "Frontend:\n- Run the unit tests.\nBackend:\n- Run the unit tests.",                #same item under two headings
-    "Make it short. Keep it brief and concise.",                                        #near-repeat, not word for word
+    "Write tests for the parser. Test the parser well.",                                #near-repeat of a task
     "Fix this:\n```python\nx = 1  # in order to test\n```\nFix this:\n```python\nx = 1  # in order to test\n```",
 ])
 #The person's material, list items and near-repeats are left for the Optimizer

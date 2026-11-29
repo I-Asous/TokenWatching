@@ -10,7 +10,7 @@ from agents.audit.auditor import (auditPrompt, runRuleCheck, cuttableIssues, est
                             MIN_REMOVABLE_TOKENS, MIN_REMOVABLE_SHARE, MIN_REMOVABLE_FOR_SHARE)
 from agents.rewrite.optimizer import (optimizePrompt, rewriteResult, recount, OptimizationResult, ChatMessage,
                                       Rewrite, MAX_TOOL_TURNS, MAX_ASKED_QUESTIONS, MAX_VALIDATIONS, userMessages,
-                                      ADDED_WARNING)
+                                      ADDED_WARNING, REFUSAL_SAVING)
 from agents.validate.validator import (validatePrompt, ValidationResult, ValidatorReplyError,
                                        VALIDATOR_RETRY_MAX_TOKENS)
 from agents.validate.lessons import selectLessons
@@ -59,6 +59,12 @@ MIN_TOKENS_TO_LET_OPTIMIZER_LOOK = 100
 #1.26 for prompts with a flagged issue) for 120 of the 1,318 tokens the Optimizer saved. One revision is still
 #allowed after a refusal. Tune on real runs
 MAX_TURNS_FOR_A_LOOK = 2
+#A look ends on its first too-small saving (optimizer.ToolContext.refusalLimits) instead of the second one. On a long
+#prompt with nothing flagged, a first submission under MIN_TOKENS_SAVED means the model found little to cut: in a replay
+#of phase11's 17 look runs (11/27/2026), 5 were refused on turn 1 for saving 1-3 tokens, and the second turn submitted
+#no edits in 3, fell short again in 1, and reached exactly the 5-token minimum in 1. The second turns that paid off
+#followed a reviewer refusal (hlg-spec-repeats, 32 tokens), which this leaves alone. Tune on real runs
+LOOK_REFUSAL_LIMITS = {REFUSAL_SAVING: 1}
 #A rewrite must save at least this many tokens and this share of the prompt to be worth a Validator call or a retry.
 #The share stays low because a long code block with a polite wrapper can save many tokens but few percent. Tune on real runs
 MIN_TOKENS_SAVED = 5
@@ -416,8 +422,8 @@ def acceptLocal(prompt: str, localResult: OptimizationResult, auditResult: Audit
 *    Validator with the type's rules. A refusal goes back into the same conversation with
 *    every problem listed, so the Optimizer revises there (up to optimizer.MAX_TOOL_TURNS turns, or
 *    MAX_TURNS_FOR_A_LOOK for a prompt sent only for the Optimizer's own look (1c), and MAX_VALIDATIONS reviews;
-*    two refusals for the same reason end it too, optimizer.MAX_REFUSALS_OF_A_KIND). There is no second Optimizer
-*    call from here.
+*    two refusals for the same reason end it too, optimizer.MAX_REFUSALS_OF_A_KIND, and for a look one too-small
+*    saving does, LOOK_REFUSAL_LIMITS). There is no second Optimizer call from here.
 * 2b. The Optimizer may instead choose one of two other tools:
 *    - use_local_rewrite, offered when the local edits save enough but leave other issues, and never in a
 *      conversation, since it can't work in anything the person said. Otherwise offered when it saves enough but leaves other
@@ -515,9 +521,9 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
         hook.finishJob(orchestrationResult)
         return orchestrationResult
 
-    #The local edits (politeness and filler, repeated sentences, wordy phrases) are free and can't change the request.
-    #They're tried even when the audit found nothing, so a lone "Please" or a word-for-word repeat too short for the
-    #audit's checks is still cut. In a conversation it's only the fallback, since it can't work in what the person said
+    #The local edits (politeness and filler, repeated sentences, a requirement asked twice, wordy phrases) are free and
+    #can't change the request. They're tried even when the audit found nothing, so a lone "Please" or a word-for-word
+    #repeat too short for the audit's checks is still cut. In a conversation it's only the fallback, since it can't work in what the person said
     localResult = localRewrite(prompt, target, profile.skipChecks, requireClean=False)
     #Offered to the Optimizer as use_local_rewrite only when it saves enough, so a lone "Please" cut doesn't
     #talk it out of looking for more
@@ -630,6 +636,7 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
                                             onCall=hook.saveLLMCall,
                                             attachments=attachments,
                                             maxTurns=MAX_TURNS_FOR_A_LOOK if onlyForALook else MAX_TOOL_TURNS,
+                                            refusalLimits=LOOK_REFUSAL_LIMITS if onlyForALook else None,
                                             findings=auditResult.findings,
                                             lessons=selectOptimizerLessons(prompt, promptTypes))
     except (APIError, ValidatorReplyError, BudgetExhausted) as apiError:
