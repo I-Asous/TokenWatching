@@ -274,9 +274,10 @@ OPTIMIZER_TOOLS = [
     {
         "name": LOCAL_TOOL,
         "description": ("Accepts the local rewrite shown in the message as the final answer and ends the task. "
-                        "It only deletes politeness, filler, word-for-word repeated sentences, extra blank lines "
-                        "and repeated punctuation, and shortens fixed wordy phrases (\"in order to\" -> \"to\"), so "
-                        "it can't change the request and needs no further check. Only available when the message "
+                        "It only deletes politeness, filler, word-for-word repeated sentences, sentences that only "
+                        "repeat a tone, wording, length or format another sentence asks for, extra blank lines and "
+                        "repeated punctuation, and shortens fixed wordy phrases (\"in order to\" -> \"to\"), so it "
+                        "can't change the request and needs no further check. Only available when the message "
                         "shows a local rewrite."),
         "input_schema": {
             "type": "object",
@@ -407,11 +408,20 @@ OPTIMIZER_EXAMPLES = [
         "List 5 common causes of a slow laptop and how to fix each."
     ),
 
-    # Only "please" could go: not worth a rewrite
+    # A long prompt: backstory goes except what shapes the answer, a request repeated sentences later in other words
+    # goes, and the thanks that are the request stay
     (
-        "Please explain the difference between TCP and UDP.",
-        EditSubmission(edits=[]),
-        "Please explain the difference between TCP and UDP."
+        "I run a small bookshop and I've been meaning to start a newsletter for ages but keep putting it off. "
+        "Write a welcome email for new newsletter subscribers. It should thank them for signing up and tell them "
+        "they'll get one email a month with new arrivals and events. Mention the code WELCOME10 for 10% off their "
+        "first order. Keep it under 150 words. Let them know the newsletter comes out monthly.",
+        EditSubmission(edits=[
+            delete(1, "and I've been meaning to start a newsletter for ages but keep putting it off"),
+            delete(6)
+        ]),
+        "I run a small bookshop. Write a welcome email for new newsletter subscribers. It should thank them for "
+        "signing up and tell them they'll get one email a month with new arrivals and events. Mention the code "
+        "WELCOME10 for 10% off their first order. Keep it under 150 words."
     ),
 
     # Repeated instructions are consolidated: the one that says less goes, every detail of the other stays
@@ -544,15 +554,12 @@ kind of phrase in the prompt's own language. Never swap in an abbreviation or a 
 
 WHAT TO KEEP EXACTLY
 - Code, URLs, file paths, quoted text, numbers and units, names, placeholders and template variables.
-- Material the person pasted for the model to work on (an article, an email, a transcript, an FAQ, data), even its \
-filler and typos: editing it does the task yourself. It's shown as "[n] (pasted text, locked)". Shorten only the \
-request around it, and keep the words that tie the answer to it ("Based on the passage above", "Answer according \
-to:", "The answer is:").
+- Pasted material ("[n] (pasted text, locked)"), even its filler and typos, and the words that tie the answer to it \
+("Based on the passage above", "Answer according to:").
 - Negations and prohibitions ("do NOT", "no", "never", "avoid"). Losing one reverses the request.
 - How strong each instruction is: must vs. should, always vs. sometimes, only vs. preferably, at least vs. exactly, \
 and vs. or, before vs. after. "Do not use recursion" -> "Avoid recursion" weakens a rule.
-- Options ("maybe add tests", "if possible, use TypeScript"). Here "maybe" isn't hedging: cutting it turns an option \
-into a requirement. Never make an option required or a requirement optional.
+- Options ("maybe add tests"): here "maybe" isn't hedging. Never make an option required or a requirement optional.
 - Words that narrow the request, even when they look like filler: "just the code" means only the code.
 - What shapes the output: the task, subject, audience, tone, format, length and language, and any role the person \
 assigns ("act as a tax lawyer"). Never translate.

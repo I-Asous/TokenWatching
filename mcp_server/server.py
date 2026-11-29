@@ -109,7 +109,7 @@ class Cleanup(BaseModel):
 
     finalPrompt: str
     changed: bool
-    tokensSaved: int
+    tokensSaved: int = Field(description="Tokens cut from the prompt itself; the answer to it may be longer or shorter")
     percentSaved: float
     changes: list[str]
     canOptimizeFurther: bool = Field(description="True when clarify_prompt could do more for this prompt")
@@ -184,7 +184,7 @@ def audit_prompt(prompt: PromptText, target: Target = DEFAULT_TARGET) -> Audit:
 @mcp.tool(annotations=LOCAL_ONLY)
 def clean_prompt(prompt: PromptText, target: Target = DEFAULT_TARGET) -> Cleanup:
     """Returns the prompt with its filler cut (greetings, request wrappers, closing thanks, wordy phrases, repeated
-    sentences) by local edits that can't change what it asks for. Free, no LLM call. canOptimizeFurther says whether
+    sentences, a tone, length, wording or format asked twice) by local edits that can't change what it asks for. Free, no LLM call. canOptimizeFurther says whether
     clarify_prompt could do more."""
     with traceContext(tags=TRACE_TAGS):
         result = runPipeline(prompt, target, llm=False)
@@ -217,8 +217,9 @@ async def clarify_prompt(prompt: PromptText, ctx: Context, target: Target = DEFA
                                             Field(max_length=10, description="Answers to questions from an earlier "
                                                   "call, sent with the same prompt")] | None = None) -> Clarified:
     """Rewrites the prompt with Claude for a clearer, more direct prompt, then checks the rewrite still asks for the
-    same thing (local checks, then a second model). Makes paid Claude API calls (usually a fraction of a cent), so
-    offer it to the user rather than calling it unasked. If needsClarification is true, ask the user the questions
+    same thing (local checks, then a second model). It's for clarity, not to save money: answers to rewritten prompts
+    tend to run longer, so it rarely lowers what a conversation costs. Makes paid Claude API calls (usually a fraction
+    of a cent), so offer it to the user rather than calling it unasked. If needsClarification is true, ask the user the questions
     and call again with the same prompt and their answers. If nothing passes the checks, the free cleanup is returned."""
     if not os.getenv("ANTHROPIC_API_KEY"):
         raise ToolError("clarify_prompt needs ANTHROPIC_API_KEY: put it in the repo's .env, or in the env of this "

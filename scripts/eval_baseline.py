@@ -22,8 +22,10 @@ on one send, the net of the two, and how many sends each saved prompt needs to p
 savedValueUsd assumes the answer costs the same whichever prompt is sent. --answers N checks that on N rewritten
 prompts: each rewrite, its original, and the original again are sent to the answering model (the saved-token
 model), and the summary reports how the answer's length and the cost of a send changed, next to how much two
-answers to the same original differ. These are extra API calls, made after the pipeline runs and not counted as
-pipeline cost. With --summarize, they're added to a saved run instead.
+answers to the same original differ, overall and for each outcome (answerByOutcome). It doesn't hold for the
+Optimizer's rewrites: in phase12 their answers grew 84 tokens, so a send of one cost more than the original's, and
+savedValueUsd and breakEvenSends count the input only. These are extra API calls, made after the pipeline runs and
+not counted as pipeline cost. With --summarize, they're added to a saved run instead.
 
 --judge N asks an independent judge (scripts/judge.py, a stronger model than the Validator that never sees its
 verdict) whether N of the rewritten prompts still ask for everything their original did. The summary reports the
@@ -637,6 +639,12 @@ def bootstrapInterval(values: list[float], digits: int = 2) -> list[float]:
     return [round(means[int(0.025 * BOOTSTRAP_RESAMPLES)], digits), round(means[int(0.975 * BOOTSTRAP_RESAMPLES)], digits)]
 
 
+#The answer keys summarizeAnswers reports, overall and for each outcome
+ANSWER_KEYS = ("answerCases", "answerErrors", "answerModel", "answerInputSavedMean", "answerOutputOriginalMean",
+               "answerOutputChangeMean", "answerOutputChangeCI95", "answerOutputNoiseMean", "answerInputSavedPerSendUsd",
+               "answerOutputCostChangePerSendUsd", "answerCostChangePerSendUsd", "answerCostChangePerSendCI95",
+               "answerInputShareOfCost")
+
 """
 * @brief Summarizes the answers measured with --answers, the change a rewrite makes to what a send costs.
 * @post
@@ -644,26 +652,38 @@ def bootstrapInterval(values: list[float], digits: int = 2) -> list[float]:
 * 2. Changes are the rewrite's answer minus the mean of the two answers to the original. answerOutputNoiseMean is
 *    how far apart those two were on average: a change inside the noise isn't a change.
 * 3. Costs use the answering model's input and output prices; None if the model has no price.
-*    answerInputShareOfCost is the share of an original send's cost that is the prompt itself.
+*    answerCostChangePerSendUsd is the whole change, the input saved (answerInputSavedPerSendUsd, a saving, so
+*    positive) taken off the answer's change (answerOutputCostChangePerSendUsd). answerInputShareOfCost is the share
+*    of an original send's cost that is the prompt itself.
+* 4. answerByOutcome has the same keys for each record outcome (fillerOnly, optimized). In phase12 they differed:
+*    filler-only rewrites' answers stayed within noise (+11 tokens), the Optimizer's grew +84 (95% CI +15 to +175), so
+*    a send of an Optimizer rewrite cost more than its original. savedValueUsd and breakEvenSends count input only.
 """
 def summarizeAnswers(records: list[dict], prices: dict[str, dict[str, float]]) -> dict:
-    withAnswers = [record["answers"] for record in records if "answers" in record]
+    summary = answerStats([record["answers"] for record in records if "answers" in record], prices)
+    outcomes = sorted({record.get("outcome") for record in records if "answers" in record} - {None})
+    summary["answerByOutcome"] = {outcome: answerStats([record["answers"] for record in records
+                                                        if "answers" in record and record.get("outcome") == outcome],
+                                                       prices)
+                                  for outcome in outcomes} if summary["answerCases"] else None
+    return summary
+
+#summarizeAnswers' keys for one set of answers
+def answerStats(withAnswers: list[dict], prices: dict[str, dict[str, float]]) -> dict:
     measured = [answers for answers in withAnswers if "error" not in answers]
-    summary = dict.fromkeys(("answerCases", "answerErrors", "answerModel", "answerInputSavedMean",
-                             "answerOutputOriginalMean", "answerOutputChangeMean", "answerOutputChangeCI95",
-                             "answerOutputNoiseMean", "answerCostChangePerSendUsd", "answerCostChangePerSendCI95",
-                             "answerInputShareOfCost"))
+    summary = dict.fromkeys(ANSWER_KEYS)
     if not measured:
         return summary
     def tokens(answers: dict, arm: str, kind: str) -> int:
         return answers[arm][f"{kind}Tokens"]
     originalOutput = [(tokens(a, "original", "output") + tokens(a, "repeat", "output")) / 2 for a in measured]
     outputChange = [tokens(a, "rewrite", "output") - original for a, original in zip(measured, originalOutput)]
+    inputSaved = [tokens(a, "original", "input") - tokens(a, "rewrite", "input") for a in measured]
     summary.update({
         "answerCases": len(measured),
         "answerErrors": len(withAnswers) - len(measured),
         "answerModel": measured[0]["model"],
-        "answerInputSavedMean": mean([tokens(a, "original", "input") - tokens(a, "rewrite", "input") for a in measured]),
+        "answerInputSavedMean": mean(inputSaved),
         "answerOutputOriginalMean": mean(originalOutput),
         "answerOutputChangeMean": mean(outputChange),
         "answerOutputChangeCI95": bootstrapInterval(outputChange),
@@ -676,6 +696,8 @@ def summarizeAnswers(records: list[dict], prices: dict[str, dict[str, float]]) -
             return (tokens(answers, arm, "input") * price["input_tokens"]
                     + tokens(answers, arm, "output") * price["output_tokens"])
         costChange = [sendCost(a, "rewrite") - (sendCost(a, "original") + sendCost(a, "repeat")) / 2 for a in measured]
+        summary["answerInputSavedPerSendUsd"] = usd(statistics.fmean(inputSaved) * price["input_tokens"])
+        summary["answerOutputCostChangePerSendUsd"] = usd(statistics.fmean(outputChange) * price["output_tokens"])
         summary["answerCostChangePerSendUsd"] = usd(statistics.fmean(costChange))
         summary["answerCostChangePerSendCI95"] = bootstrapInterval(costChange, digits=6)
         summary["answerInputShareOfCost"] = rate(sum(tokens(a, "original", "input") * price["input_tokens"] for a in measured),
@@ -716,6 +738,8 @@ def usd(amount: float) -> float:
 * 3. netSavingsUsd is savedValueUsd minus pipelineCostUsd, and breakEvenSends how many times each
 *    optimized prompt would have to be sent for the savings to cover the pipeline (None if nothing was saved).
 * 4. The answer keys (summarizeAnswers) check savedValueUsd's assumption that the answer costs the same either way.
+*    It didn't hold in phase12 for the Optimizer's rewrites, whose answers grew, so savedValueUsd, netSavingsUsd and
+*    breakEvenSends count the input only: answerByOutcome has what a send of each kind of rewrite really cost.
 * 5. The *Cold keys price the same runs as if no prefix was cached when each run started (coldCacheUsage). The eval
 *    shares one key, so pipelineCostUsd reads prefixes production mostly has to write; the truth is in between,
 *    closer to cold for people who send one prompt and leave.

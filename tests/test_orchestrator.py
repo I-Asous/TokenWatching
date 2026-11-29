@@ -1267,6 +1267,20 @@ def test_runPipeline_says_the_local_rewrite_finished_it(fakeAgents, monkeypatch)
     assert result.optimizerSkipped == orchestrator.SKIP_LOCAL_FINISHED
     assert result.finalPrompt == REWRITE
 
+#A prompt whose only issue is a requirement asked twice is finished by the real local rewrite, with no Optimizer call
+def test_runPipeline_finishes_a_repeated_requirement_locally(fakeAgents, monkeypatch):
+    realAudit, realLocal = orchestrator.auditPrompt, orchestrator.localRewrite
+    fake = fakeAgents(issues=[])
+    monkeypatch.setattr(orchestrator, "auditPrompt", realAudit)
+    monkeypatch.setattr(orchestrator, "localRewrite", realLocal)
+    result = orchestrator.runPipeline("Write a Python script that removes duplicate rows from a CSV file by the email "
+                                      "column. Keep it short. It shouldn't be long.")
+
+    assert fake.optimizerCalls == []
+    assert result.optimizerSkipped == orchestrator.SKIP_LOCAL_FINISHED
+    assert result.finalPrompt == ("Write a Python script that removes duplicate rows from a CSV file by the email "
+                                  "column. Keep it short.")
+
 #A short prompt the gate would keep from the Optimizer still gets the local rewrite, and the skip names the gate
 def test_runPipeline_gate_skip_with_a_local_rewrite(fakeAgents, monkeypatch):
     fakeAgents(issues=["filler"])

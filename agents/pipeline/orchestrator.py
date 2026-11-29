@@ -521,9 +521,9 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
         hook.finishJob(orchestrationResult)
         return orchestrationResult
 
-    #The local edits (politeness and filler, repeated sentences, wordy phrases) are free and can't change the request.
-    #They're tried even when the audit found nothing, so a lone "Please" or a word-for-word repeat too short for the
-    #audit's checks is still cut. In a conversation it's only the fallback, since it can't work in what the person said
+    #The local edits (politeness and filler, repeated sentences, a requirement asked twice, wordy phrases) are free and
+    #can't change the request. They're tried even when the audit found nothing, so a lone "Please" or a word-for-word
+    #repeat too short for the audit's checks is still cut. In a conversation it's only the fallback, since it can't work in what the person said
     localResult = localRewrite(prompt, target, profile.skipChecks, requireClean=False)
     #Offered to the Optimizer as use_local_rewrite only when it saves enough, so a lone "Please" cut doesn't
     #talk it out of looking for more

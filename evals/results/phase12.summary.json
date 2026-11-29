@@ -264,19 +264,73 @@
     52.64
   ],
   "answerOutputNoiseMean": 66.38,
+  "answerInputSavedPerSendUsd": 2.9e-05,
+  "answerOutputCostChangePerSendUsd": 0.000267,
   "answerCostChangePerSendUsd": 0.000238,
   "answerCostChangePerSendCI95": [
     1.2e-05,
     0.000497
   ],
   "answerInputShareOfCost": 0.017,
-  "judgeCases": null,
-  "judgeErrors": null,
-  "judgeModel": null,
-  "judgeMeaningKeptRate": null,
-  "judgeMeaningKeptCI95": null,
-  "judgeMeaningKeptByOutcome": null,
-  "judgeScoreMean": null,
-  "judgeFailures": null,
-  "judgeCostUsd": null
+  "answerByOutcome": {
+    "fillerOnly": {
+      "answerCases": 158,
+      "answerErrors": 0,
+      "answerModel": "claude-sonnet-5-5",
+      "answerInputSavedMean": 13.66,
+      "answerOutputOriginalMean": 734.71,
+      "answerOutputChangeMean": 11.37,
+      "answerOutputChangeCI95": [
+        -9.24,
+        33.25
+      ],
+      "answerOutputNoiseMean": 69.94,
+      "answerInputSavedPerSendUsd": 2.7e-05,
+      "answerOutputCostChangePerSendUsd": 0.000114,
+      "answerCostChangePerSendUsd": 8.6e-05,
+      "answerCostChangePerSendCI95": [
+        -0.000119,
+        0.000305
+      ],
+      "answerInputShareOfCost": 0.015
+    },
+    "optimized": {
+      "answerCases": 42,
+      "answerErrors": 0,
+      "answerModel": "claude-sonnet-5-5",
+      "answerInputSavedMean": 16.81,
+      "answerOutputOriginalMean": 539.63,
+      "answerOutputChangeMean": 84.25,
+      "answerOutputChangeCI95": [
+        15.32,
+        174.89
+      ],
+      "answerOutputNoiseMean": 52.98,
+      "answerInputSavedPerSendUsd": 3.4e-05,
+      "answerOutputCostChangePerSendUsd": 0.000843,
+      "answerCostChangePerSendUsd": 0.000809,
+      "answerCostChangePerSendCI95": [
+        0.00012,
+        0.001713
+      ],
+      "answerInputShareOfCost": 0.025
+    }
+  },
+  "judgeCases": 100,
+  "judgeErrors": 0,
+  "judgeModel": "claude-opus-5-5",
+  "judgeMeaningKeptRate": 0.99,
+  "judgeMeaningKeptCI95": [
+    0.946,
+    0.998
+  ],
+  "judgeMeaningKeptByOutcome": {
+    "fillerOnly": 1.0,
+    "optimized": 0.944
+  },
+  "judgeScoreMean": 1.0,
+  "judgeFailures": [
+    "hlg-thread-reply"
+  ],
+  "judgeCostUsd": 0.6253
 }

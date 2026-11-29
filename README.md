@@ -34,9 +34,9 @@ The same tools work outside the browser too: an [MCP server](mcp_server/README.m
 
 ### What saves money, and what doesn't
 
-The free cleanup is the cost feature. On the 1,000-prompt eval set it changes 373 prompts and cuts 8% of all prompt tokens, in about 16 ms of server time per prompt (41 ms at p95), with no LLM call.
+The free cleanup is the cost feature. On the 1,000-prompt eval set it changes 444 prompts and cuts 12% of all prompt tokens (3,434 of 29,351), including a tone, length, wording or format asked twice, in about 16 ms of server time per prompt (41 ms at p95), with no LLM call.
 
-The AI pass is offered for clarity, not as a saving. Its own Claude calls cost more than the extra tokens it removes beyond the free cleanup are worth: the same prompt would have to be sent about 17–33 times (at Opus 5.5 or Sonnet 5.5 input prices) to pay one pass back. And the prompt is a small part of what a send costs, since the answer is usually far longer: in our tests the prompt was 1–3% of a send's cost, and AI-rewritten prompts didn't get shorter answers (if anything, longer ones). So the AI pass pays off in tokens only for prompts that get reused many times, like system prompts and templates. For a one-off chat message, its value is a clearer prompt.
+The AI pass is offered for clarity, not as a saving. Its own Claude calls cost more than the extra tokens it removes beyond the free cleanup are worth: the same prompt would have to be sent about 17–33 times (at Opus 5.5 or Sonnet 5.5 input prices) to pay one pass back. And the prompt is a small part of what a send costs, since the answer is usually far longer: in our tests the prompt was 1–3% of a send's cost. Shorter prompts don't get shorter answers either. On 200 rewritten prompts answered by Sonnet 5.5, answers to filler-only cleanups stayed within noise (+11 tokens), but answers to AI rewrites grew by 84 tokens on average (95% CI +15 to +175), so sending an AI-rewritten prompt cost about $0.0008 more than sending the original, while the prompt itself saved about $0.00003. So the AI pass pays off in tokens only for prompts that get reused many times, like system prompts and templates. For a one-off chat message, its value is a clearer prompt.
 
 ---
 

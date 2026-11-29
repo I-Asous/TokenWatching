@@ -16,6 +16,7 @@ from agents.llm import tokens as optimizer_tokens
 from agents.validate import validator as optimizer_validator
 from agents.rewrite.optimizer import OptimizationResult, Rewrite, RejectedAttempt
 from agents.rewrite.edits import applyEdits, numberSentences, splitSentences
+from agents.rewrite.local import localEdits
 
 #Heads the numbered prompt at the end of every Optimizer message
 HEADER = optimizer.PROMPT_HEADER
@@ -315,6 +316,17 @@ def test_conversation_examples_are_consistent(conversation, prompt, submission, 
 #The examples teach both outcomes, so the model doesn't learn to always rewrite
 def test_examples_include_unchanged_cases():
     assert sum(not submission.edits for _, submission, _ in optimizer.OPTIMIZER_EXAMPLES) >= 2
+
+#One example is a long prompt, where the Optimizer earns most of its saving, with a whole sentence deleted that the
+#free pass can't touch: a request repeated sentences later in other words, which no local rule finds
+def test_examples_include_a_long_prompt_with_a_distant_repeat():
+    long = [(prompt, submission) for prompt, submission, _ in optimizer.OPTIMIZER_EXAMPLES
+            if optimizer.countTokens(prompt) >= 70]
+    assert long
+    prompt, submission = long[0]
+    assert localEdits(prompt)[0] == prompt.strip()
+    wholeDeletes = [edit.sentence for edit in submission.edits if edit.op == "delete" and not edit.find]
+    assert wholeDeletes and max(wholeDeletes) >= 3
 
 #Code in an example survives the edits character for character
 def test_code_example_keeps_code_block():
