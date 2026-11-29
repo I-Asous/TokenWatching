@@ -2,12 +2,13 @@
 Validates manifest.json and packages the browser extension into a zip.
 
 The extension is built with Vite (`npm run build`), so this packages the build
-output in dist/ rather than the sources, and the agents, dashboard, etc. never ship.
+output in extension/dist/ rather than the sources, and the agents, dashboard, etc. never ship.
 Every file in the build output is included: Vite splits the code into chunks that
 load each other from inside JS, which the manifest and HTML never name. The files
 the manifest and its HTML pages reference are still checked to exist.
 
-Usage: python scripts/package_extension.py [--check-version vX.Y.Z] [--src dist] [--out dist]
+Usage: python scripts/package_extension.py [--check-version vX.Y.Z]
+       [--src extension/dist] [--out extension/dist]
 """
 import argparse
 import json
@@ -116,9 +117,9 @@ def main() -> int:
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--check-version",
                       help="fail unless manifest version matches (e.g. a git tag)")
-    args.add_argument("--src", default="dist",
+    args.add_argument("--src", default="extension/dist",
                       help="directory holding the built extension (run `npm run build` first)")
-    args.add_argument("--out", default="dist", help="output directory for the zip")
+    args.add_argument("--out", default="extension/dist", help="output directory for the zip")
     opts = args.parse_args()
 
     root = (REPO / opts.src).resolve()
