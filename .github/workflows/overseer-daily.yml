@@ -74,7 +74,7 @@ jobs:
 
       - name: Restore the verdict cache
         if: env.HAS_ANTHROPIC_KEY == 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: evals/validator_cache.sqlite
           key: overseer-verdicts-${{ github.run_id }}
@@ -95,7 +95,7 @@ jobs:
 
       - name: Save the verdict cache
         if: always() && env.HAS_ANTHROPIC_KEY == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: evals/validator_cache.sqlite
           key: overseer-verdicts-${{ github.run_id }}
