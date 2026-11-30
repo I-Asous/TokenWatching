@@ -645,7 +645,7 @@ test("result shortcuts work on the finished run and ignore modified or repeated 
   await app.send();
   assert.deepEqual(app.buttons().filter((label) => /^(Copy|Reoptimize|▸ View details)$/.test(label)),
     ["Copy", "Reoptimize", "▸ View details"]);
-  assert.deepEqual(app.resultHeaderActions(), ["Copy", "Reoptimize", "Clear this result"]);
+  assert.deepEqual(app.resultHeaderActions(), ["Clear this result"]);
   assert.equal(app.keyDown({ key: "w", ctrlKey: true }), false);
   assert.equal(app.keyDown({ key: "w" }), true);
   assert.ok(app.auditorComparison());

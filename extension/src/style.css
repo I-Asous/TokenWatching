@@ -219,7 +219,6 @@ textarea.field { resize: vertical; min-height: 96px; display: block; }
 }
 .optimize-workspace .composer-textarea:focus { outline-color: #23683c; }
 .optimize-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.result-header-actions { margin-inline-start: auto; justify-content: flex-end; }
 .optimize-workspace .compact-control {
   display: inline-flex;
   align-items: center;
@@ -1262,7 +1261,7 @@ textarea.field { resize: vertical; min-height: 96px; display: block; }
   color: #59636d;
 }
 
-.history-item[open] > .history-item-summary .history-prompt-preview {
+.history-item[open] .history-prompt-preview {
   display: block;
   overflow: visible;
   white-space: pre-wrap;
@@ -1282,6 +1281,7 @@ textarea.field { resize: vertical; min-height: 96px; display: block; }
   background: #f5f9ff;
   border-radius: 12px 12px 0 0;
 }
+.history-item-optimized[open] > .history-item-summary .history-item-header { margin-bottom: 0; }
 
 .history-item-optimized[open] {
   border-color: #aac7ec;

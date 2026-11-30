@@ -666,18 +666,11 @@ function Chatbox({ active, historyPrompt, onHistoryPromptStarted, resultsActionT
             <div className="row home-result" id={resultAnchor}>
               <div className="split">
                 <span className="message-label">Results</span>
-                {tokenSummary && <span className="b num">{tokenSummary}</span>}
-                {!processing && <div className="optimize-controls result-header-actions" role="group" aria-label="Result actions">
-                  {turn.status === "complete" && <>
-                    <button type="button" className="compact-control result-quick-action result-copy" disabled={!turn.result?.trim()}
-                      onClick={() => void copy(turn)}>{copiedId === turn.id ? "✓ Copied" : "Copy"}</button>
-                    <button type="button" className="compact-control result-quick-action result-reoptimize" disabled={isSending || !turn.result?.trim()}
-                      title={turn.pass === "ai" ? "Make this result clearer again" : "Clean this result again"}
-                      onClick={() => void sendPrompt(turn.pass, { kind: "result", turn })}>Reoptimize</button>
-                  </>}
+                {!processing && <span className="split">
+                  {tokenSummary && <span className="b num">{tokenSummary}</span>}
                   <button type="button" className="icon-btn" aria-label="Clear this result" title="Clear this result (X)"
                     onClick={() => clearTurns([turn.id])}>×</button>
-                </div>}
+                </span>}
               </div>
               {!processing && turn.result !== null && !originalKept && <div data-result={turn.result}>
                 {turn.status === "complete" && view === "diff" && turn.submittedPrompt !== turn.result
@@ -717,12 +710,17 @@ function Chatbox({ active, historyPrompt, onHistoryPromptStarted, resultsActionT
                   </section>;
                 })()}
                 {turn.applyMessage && <p role="status" className="note">{turn.applyMessage}</p>}
-                {turn.details && <div className="optimize-controls">
-                  <button type="button" className="compact-control result-details-toggle" aria-label="View details" aria-expanded={whyId === turn.id}
+                <div className="optimize-controls" role="group" aria-label="Result actions">
+                  <button type="button" className="compact-control result-quick-action result-copy" disabled={!turn.result?.trim()}
+                    onClick={() => void copy(turn)}>{copiedId === turn.id ? "✓ Copied" : "Copy"}</button>
+                  <button type="button" className="compact-control result-quick-action result-reoptimize" disabled={isSending || !turn.result?.trim()}
+                    title={turn.pass === "ai" ? "Make this result clearer again" : "Clean this result again"}
+                    onClick={() => void sendPrompt(turn.pass, { kind: "result", turn })}>Reoptimize</button>
+                  {turn.details && <button type="button" className="compact-control result-details-toggle" aria-label="View details" aria-expanded={whyId === turn.id}
                     onClick={() => setWhyId((current) => current === turn.id ? null : turn.id)}>
                     {whyId === turn.id ? "▾" : "▸"} View details
-                  </button>
-                </div>}
+                  </button>}
+                </div>
               </>}
               {whyDetails && <>
                 {renderDetails(turn, whyDetails)}

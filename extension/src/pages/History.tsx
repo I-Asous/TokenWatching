@@ -363,6 +363,12 @@ export default function History({ userId, history, onReoptimize }: {
                   }
                   const item = entry.item;
                   const result = item.optimized_prompt_txt ?? item.org_prompt_txt;
+                  const promptPreview = <>
+                    <p className={`history-preview history-prompt-preview ${hasRewrite ? "history-optimized-preview" : "history-unoptimized-preview"}`}>
+                      {isOpen ? result : promptSummary(item)}
+                    </p>
+                    <span className="history-token-count">{formatSavings(item)}</span>
+                  </>;
                   return (
                   <details
                     className={itemClass}
@@ -375,16 +381,9 @@ export default function History({ userId, history, onReoptimize }: {
                         {badge}
                         <span className="history-entry-time"><time dateTime={item.org_prompt_input_time} title={formatDate(item.org_prompt_input_time)}>{formatTime(item.org_prompt_input_time)}</time><span className="history-entry-chevron" aria-hidden="true">⌄</span></span>
                       </div>
-                      <p className={`history-preview history-prompt-preview ${hasRewrite ? "history-optimized-preview" : "history-unoptimized-preview"}`}>
-                        {isOpen ? result : promptSummary(item)}
-                      </p>
-                      <span className="history-token-count">{formatSavings(item)}</span>
+                      {(!isOpen || !hasRewrite) && promptPreview}
                     </summary>
                     {isOpen && <div className="history-expanded-content">
-                      {hasRewrite && <details className="history-original-prompt">
-                        <summary>Original prompt <span>{item.org_prompt_tokens ?? 0} tokens</span></summary>
-                        <p>{item.org_prompt_txt}</p>
-                      </details>}
                       <div className="history-actions">
                         <button type="button" className="history-action-button" onClick={() => void copyText(result, `result-${item.org_prompt_id}`)}>
                           Copy result
@@ -399,9 +398,16 @@ export default function History({ userId, history, onReoptimize }: {
                           Reoptimize
                         </button>
                       </div>
-                      <HistoryPromptDetails item={item} hasRewrite={hasRewrite} />
                       {copiedText === `result-${item.org_prompt_id}` && <small role="status">Result copied.</small>}
                       {copiedText === `failed-result-${item.org_prompt_id}` && <small role="alert">Copy failed. Allow clipboard access and try again.</small>}
+                      {hasRewrite && <>
+                        <div>{promptPreview}</div>
+                        <details className="history-original-prompt">
+                          <summary>Original prompt <span>{item.org_prompt_tokens ?? 0} tokens</span></summary>
+                          <p>{item.org_prompt_txt}</p>
+                        </details>
+                      </>}
+                      <HistoryPromptDetails item={item} hasRewrite={hasRewrite} />
                     </div>}
                   </details>
                 );})}

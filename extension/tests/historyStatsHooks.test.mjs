@@ -239,7 +239,7 @@ test("opening a History card expands the preview in place and shows inline detai
   const hasFullPrompt = (node) => node.type === "p" && node.props.children === item.optimized_prompt_txt;
   const card = (tree) => nodes(tree).find((node) => node.props?.className === "history-item history-item-optimized");
   const summary = (tree) => nodes(card(tree)).find((node) => node.type === "summary");
-  const preview = (tree) => nodes(summary(tree)).find((node) => node.props?.className?.includes("history-prompt-preview"));
+  const preview = (tree) => nodes(card(tree)).find((node) => node.props?.className?.includes("history-prompt-preview"));
   let tree = render();
   assert.equal(preview(tree).props.children, optimization.optimized_prompt_txt);
   assert.equal(nodes(tree).filter(hasFullPrompt).length, 0);
@@ -250,6 +250,12 @@ test("opening a History card expands the preview in place and shows inline detai
   tree = render();
   assert.equal(nodes(tree).filter(hasFullPrompt).length, 1);
   assert.equal(preview(tree).props.children, item.optimized_prompt_txt);
+  assert.equal(nodes(summary(tree)).some(hasFullPrompt), false);
+  const cardNodes = nodes(card(tree));
+  const actions = cardNodes.find((node) => node.props?.className === "history-actions");
+  assert.deepEqual(nodes(actions).filter((node) => node.type === "button").map((node) => node.props.children),
+    ["Copy result", "Reoptimize"]);
+  assert.ok(cardNodes.indexOf(actions) < cardNodes.indexOf(preview(tree)));
   assert.equal(nodes(card(tree)).some((node) => node.type === Details && node.props.item === item), true);
   assert.equal(nodes(tree).some((node) => node.type === "button" && node.props.children === "View details"), false);
   nodes(card(tree)).find((node) => node.type === "button" && node.props.children === "Reoptimize").props.onClick();
