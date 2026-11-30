@@ -276,6 +276,30 @@ test("History shows crossed-out removed text without the Auditor findings list",
   assert.doesNotMatch(render({ ...item, optimized_prompt_txt: null }, false), /<h3>Auditor<\/h3>|<del/);
 });
 
+test("History delete selection keeps the three entry labels and color classes", () => {
+  const app = runtime();
+  const History = load(historyPageCode, {
+    react: app.react, "../api": { useApi: () => async () => [] }, "../components/HistoryPromptDetails": () => null,
+  }).default;
+  const original = { ...optimization, org_prompt_id: 2, optimized_prompt_txt: optimization.org_prompt_txt };
+  const history = { records: [optimization, original], auditRecords: [audit("saved")], isHistoryLoading: false };
+  const nodes = (node) => !node || typeof node !== "object" ? [] : Array.isArray(node)
+    ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
+  const render = () => nodes(app.render(() => History({ userId: "account-a", history })));
+  render().find((node) => node.type === "button" && node.props.children === "Delete").props.onClick();
+  const row = (tree, type) => tree.find((node) => node.type === "label"
+    && node.props.className === `history-item history-item-${type} history-select-entry`);
+  const checkbox = (item) => nodes(item).find((node) => node.type === "input" && node.props.type === "checkbox");
+  checkbox(row(render(), "optimized")).props.onChange({ target: { checked: true } });
+
+  const tree = render();
+  for (const [type, label] of [["optimized", "Optimized"], ["audit", "Audited"], ["original", "Original kept"]]) {
+    assert.ok(nodes(row(tree, type)).some((node) =>
+      node.props?.className?.includes("history-entry-type") && node.props.children === label));
+    assert.equal(checkbox(row(tree, type)).props.checked, type === "optimized");
+  }
+});
+
 test("History search matches full prompt text and narrows the current filters", () => {
   const app = runtime();
   const History = load(historyPageCode, {
@@ -441,7 +465,9 @@ test("Home Today stats count saved prompts and audit findings from the local day
   assert.match(html, /Today prompt count.*>1<\/strong>/);
   assert.match(html, /20\.0%/);
   assert.match(html, /20<\/strong> tokens saved/);
+  assert.match(html, /<h3[^>]*>Flagged issues<\/h3>/);
   assert.match(html, /2 audited entries/);
+  assert.doesNotMatch(html, /Most common:|Today ·/);
 });
 
 test("Stats forwards its actual saved API History rows and refreshes after deletion", async () => {

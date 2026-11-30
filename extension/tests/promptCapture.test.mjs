@@ -79,6 +79,61 @@ test("content script handles both the generic and legacy capture actions", async
   assert.equal(responded, false);
 });
 
+test("the token chip follows saved visibility and counts even short drafts on an open chat", async () => {
+  const elements = new Map([".wrap", ".chip", ".count", ".clean", ".toast", ".toast-text", ".undo", ".panel"]
+    .map((selector) => [selector, Object.assign(new EventTarget(), {
+      hidden: true, style: {}, offsetWidth: 200, offsetHeight: 36, classList: { toggle() {} },
+    })]));
+  const box = editor("", {
+    isConnected: true, contains: () => false,
+    getBoundingClientRect: () => ({ top: 24, right: 350, bottom: 84, left: 20, width: 330, height: 60 }),
+  });
+  let onStorageChange;
+  let finishLoad;
+  let mounted = false;
+  globalThis.chrome = {
+    runtime: { onMessage: { addListener() {} } },
+    storage: {
+      local: { get: () => new Promise((resolve) => { finishLoad = resolve; }) },
+      onChanged: { addListener: (callback) => { onStorageChange = callback; } },
+    },
+  };
+  globalThis.window = Object.assign(new EventTarget(), {
+    location: { href: "https://chatgpt.com/" }, innerWidth: 400, innerHeight: 600,
+  });
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.document = Object.assign(new EventTarget(), page({ "#prompt-textarea": [box] }), {
+    documentElement: { appendChild: () => { mounted = true; } },
+    createElement: () => ({
+      setAttribute() {}, attachShadow: () => ({ querySelector: (selector) => elements.get(selector) }),
+      remove: () => { mounted = false; },
+    }),
+  });
+  const setVisible = (visible) => onStorageChange({ showTokenChip: { newValue: visible } }, "local");
+  try {
+    await import(`${bundle("../src/content.ts")}#token-chip`);
+    setVisible(false);
+    finishLoad({ showTokenChip: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(mounted, false, "a stale startup read cannot undo a saved switch change");
+
+    setVisible(true);
+    assert.equal(mounted, true);
+    assert.equal(elements.get(".wrap").hidden, false);
+    assert.equal(elements.get(".wrap").style.top, "90px", "the chip fits below an editor near the top");
+    assert.equal(elements.get(".count").textContent, "≈ 0 tokens");
+    assert.equal(elements.get(".clean").disabled, true);
+
+    box.innerText = "Hi";
+    document.dispatchEvent(new Event("focusin"));
+    assert.equal(elements.get(".count").textContent, "≈ 1 token");
+    assert.equal(elements.get(".clean").disabled, false);
+  } finally {
+    setVisible(false);
+  }
+  assert.equal(mounted, false);
+});
+
 test("insertion is rejected when auto-fill is disabled or the conversation changed", async () => {
   let listener;
   let enabled = false;

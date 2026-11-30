@@ -9,6 +9,7 @@ type AuditIssueChartProps = {
   missingOptimizationCount?: number;
   historyEntryCount?: number;
   periodLabel: string;
+  compact?: boolean;
   loading: boolean;
   error: string;
 };
@@ -18,6 +19,7 @@ export default function AuditIssueChart({
   auditCount,
   missingOptimizationCount = 0,
   periodLabel,
+  compact = false,
   loading,
   error,
 }: AuditIssueChartProps) {
@@ -29,24 +31,27 @@ export default function AuditIssueChart({
   const topIssue = flaggedCounts[0];
   const auditedEntries = Math.max(auditCount, topIssue?.count ?? 0);
   const auditedCount = auditedEntries.toLocaleString();
+  const entryLabel = `${auditedCount} audited ${auditedEntries === 1 ? "entry" : "entries"}`;
+  const headingDetail = compact
+    ? entryLabel
+    : auditedEntries > 0 ? `${periodLabel} · ${entryLabel}` : periodLabel;
+  const summaryIssue = compact ? undefined : topIssue;
 
   return (
     <section
       className="audit-issue-chart"
       aria-labelledby={headingId}
-      aria-describedby={topIssue ? summaryId : undefined}
+      aria-describedby={summaryIssue ? summaryId : undefined}
       aria-busy={loading}
     >
       <div className="audit-issue-chart-heading">
-        <h4 id={headingId}>Most Flagged Issues</h4>
-        <span className="audit-issue-chart-period">
-          {periodLabel}{auditedEntries > 0 && ` · ${auditedCount} audited ${auditedEntries === 1 ? "entry" : "entries"}`}
-        </span>
+        {compact ? <h3 id={headingId}>Flagged issues</h3> : <h4 id={headingId}>Most Flagged Issues</h4>}
+        <span className="audit-issue-chart-period">{headingDetail}</span>
       </div>
 
-      {topIssue && (
+      {summaryIssue && (
         <p className="audit-issue-chart-summary" id={summaryId}>
-          Most common: <strong>{topIssue.label}</strong>. Select an issue to see what it means.
+          Most common: <strong>{summaryIssue.label}</strong>. Select an issue to see what it means.
         </p>
       )}
 

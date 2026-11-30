@@ -13,6 +13,7 @@ type HistoryEntry =
   | { kind: "prompt"; id: string; createdAt: string; item: PromptActivity }
   | { kind: "audit"; id: string; createdAt: string; audit: SavedAudit };
 
+const ENTRY_LABELS = { optimized: "Optimized", audit: "Audited", original: "Original kept" };
 
 function formatDate(value: string): string {
   const date = new Date(value);
@@ -317,14 +318,20 @@ export default function History({ userId, history, onReoptimize }: {
                 <h5 className="history-day-heading">{day.date ? formatDay(day.date) : "Date unavailable"}</h5>
                 {day.entries.map((entry) => {
                   const isOpen = openHistoryId === entry.id;
+                  const hasRewrite = entry.kind === "prompt"
+                    && Boolean(entry.item.optimized_prompt_txt && entry.item.optimized_prompt_txt !== entry.item.org_prompt_txt);
+                  const entryType = entry.kind === "audit" ? "audit" : hasRewrite ? "optimized" : "original";
+                  const itemClass = `history-item history-item-${entryType}`;
+                  const badgeClass = entryType === "audit" ? "history-entry-type history-audit-status" : "history-entry-type";
+                  const badge = <span className={badgeClass}>{ENTRY_LABELS[entryType]}</span>;
                   if (selectedEntryIds) {
                     const summary = entry.kind === "audit" ? summarizePrompt(entry.audit.prompt) : promptSummary(entry.item);
-                    return <label className="history-item history-select-entry" key={entry.id}>
+                    return <label className={`${itemClass} history-select-entry`} key={entry.id}>
                       <input type="checkbox" checked={selectedEntryIds.has(entry.id)} disabled={isDeleting}
                         onChange={(event) => toggleEntrySelection(entry.id, event.target.checked)} />
                       <span className="history-select-preview">
                         <span className="history-item-header">
-                          <span>{entry.kind === "audit" ? "Audit" : "Optimization"}</span>
+                          {badge}
                           <time dateTime={entry.createdAt} title={formatDate(entry.createdAt)}>{formatTime(entry.createdAt)}</time>
                         </span>
                         <span className="history-preview">{summary}</span>
@@ -333,12 +340,12 @@ export default function History({ userId, history, onReoptimize }: {
                   }
                   if (entry.kind === "audit") {
                     const audit = entry.audit;
-                    return <details className="history-item history-item-audit" key={entry.id}
+                    return <details className={itemClass} key={entry.id}
                       open={isOpen}
                       onToggle={(event) => toggleHistoryEntry(entry.id, event)}>
                       <summary className="history-item-summary">
                         <div className="history-item-header">
-                          <span className="history-entry-type history-audit-status">Audit</span>
+                          {badge}
                           <span className="history-entry-time"><time dateTime={audit.createdAt} title={formatDate(audit.createdAt)}>{formatTime(audit.createdAt)}</time><span className="history-entry-chevron" aria-hidden="true">⌄</span></span>
                         </div>
                         {isOpen && <span className="history-audit-label">Your prompt</span>}
@@ -356,17 +363,16 @@ export default function History({ userId, history, onReoptimize }: {
                   }
                   const item = entry.item;
                   const result = item.optimized_prompt_txt ?? item.org_prompt_txt;
-                  const hasRewrite = Boolean(item.optimized_prompt_txt && item.optimized_prompt_txt !== item.org_prompt_txt);
                   return (
                   <details
-                    className={hasRewrite ? "history-item history-item-optimized" : "history-item history-item-original"}
+                    className={itemClass}
                     key={entry.id}
                     open={isOpen}
                     onToggle={(event) => toggleHistoryEntry(entry.id, event)}
                   >
                     <summary className="history-item-summary">
                       <div className="history-item-header">
-                        <span className="history-entry-type">{hasRewrite ? "Optimized" : "Original kept"}</span>
+                        {badge}
                         <span className="history-entry-time"><time dateTime={item.org_prompt_input_time} title={formatDate(item.org_prompt_input_time)}>{formatTime(item.org_prompt_input_time)}</time><span className="history-entry-chevron" aria-hidden="true">⌄</span></span>
                       </div>
                       <p className={`history-preview history-prompt-preview ${hasRewrite ? "history-optimized-preview" : "history-unoptimized-preview"}`}>

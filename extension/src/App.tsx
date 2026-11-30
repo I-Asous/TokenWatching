@@ -68,7 +68,7 @@ function Workspace({ userId, view, setView, shortcutsOpen, setShortcutsOpen }: {
       {view === 'home' && <TodayStats userId={userId} history={history} />}
     </Chatbox></div>
     {view === 'activity' && <Activity userId={userId} history={history} onReoptimize={reoptimizeInHome} />}
-    {view === 'settings' && <Settings />}
+    <div className="view" hidden={view !== 'settings'}><Settings /></div>
     {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
   </>;
 }

@@ -147,7 +147,7 @@ function Chatbox({ active, historyPrompt, onHistoryPromptStarted, resultsActionT
   const [typingReply, setTypingReply] = useState<number | null>(null);
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const cleanPopover = useRef<HTMLDivElement>(null);
-  // set once the person types in the panel: the chat draft stops overwriting the box until they re-pull
+  // Keep incoming chat drafts from overwriting work in the panel.
   const edited = useRef(false);
   const cancels = useRef(new Map<number, AbortController>());
   const restored = useRef(false);
@@ -229,27 +229,6 @@ function Chatbox({ active, historyPrompt, onHistoryPromptStarted, resultsActionT
     setFiles(result.files);
     setFileNotices(result.notices);
     setFileErrors({});
-  }
-
-  // Replaces the panel's text with whatever is typed in the chat right now, and follows the chat again
-  async function pullFromChat() {
-    if (isSending) return;
-    setSendError("");
-    setSendMessage("");
-    edited.current = false;
-    const draft = await pullChatDraft();
-    const site = draft.status !== "unsupported" && draft.target === "claude" ? "Claude" : "ChatGPT";
-    if (draft.status === "pulled") {
-      setTarget(draft.target);
-      setPromptValue(draft.promptText);
-    } else if (draft.status === "empty") {
-      setSendMessage(`The ${site} chat box is empty. Type your prompt there first.`);
-    } else if (draft.status === "unreachable") {
-      setSendError(`Couldn't read the ${site} chat box. Refresh the page and try again.`);
-    } else {
-      setChatTarget(null);
-      setSendError("Open ChatGPT or Claude to link your draft.");
-    }
   }
 
   // Enter follows the Optimize button. Shift+Enter and IME composition keep their normal behavior.
@@ -639,10 +618,9 @@ function Chatbox({ active, historyPrompt, onHistoryPromptStarted, resultsActionT
         </button>,
         resultsActionTarget,
       )}
-      {!hasConversation && !historyPrompt && !promptValue.trim() && children}
       {!hasConversation && <header className="optimize-header">
         <h1>Optimize your prompt</h1>
-        <p>Make your prompt shorter while keeping its meaning.</p>
+        <p>Use fewer tokens while keeping your meaning.</p>
       </header>}
 
       {offline && <div className="box" role="alert">
@@ -688,11 +666,18 @@ function Chatbox({ active, historyPrompt, onHistoryPromptStarted, resultsActionT
             <div className="row home-result" id={resultAnchor}>
               <div className="split">
                 <span className="message-label">Results</span>
-                {!processing && <span className="split">
-                  {tokenSummary && <span className="b num">{tokenSummary}</span>}
+                {tokenSummary && <span className="b num">{tokenSummary}</span>}
+                {!processing && <div className="optimize-controls result-header-actions" role="group" aria-label="Result actions">
+                  {turn.status === "complete" && <>
+                    <button type="button" className="compact-control result-quick-action result-copy" disabled={!turn.result?.trim()}
+                      onClick={() => void copy(turn)}>{copiedId === turn.id ? "✓ Copied" : "Copy"}</button>
+                    <button type="button" className="compact-control result-quick-action result-reoptimize" disabled={isSending || !turn.result?.trim()}
+                      title={turn.pass === "ai" ? "Make this result clearer again" : "Clean this result again"}
+                      onClick={() => void sendPrompt(turn.pass, { kind: "result", turn })}>Reoptimize</button>
+                  </>}
                   <button type="button" className="icon-btn" aria-label="Clear this result" title="Clear this result (X)"
                     onClick={() => clearTurns([turn.id])}>×</button>
-                </span>}
+                </div>}
               </div>
               {!processing && turn.result !== null && !originalKept && <div data-result={turn.result}>
                 {turn.status === "complete" && view === "diff" && turn.submittedPrompt !== turn.result
@@ -732,17 +717,12 @@ function Chatbox({ active, historyPrompt, onHistoryPromptStarted, resultsActionT
                   </section>;
                 })()}
                 {turn.applyMessage && <p role="status" className="note">{turn.applyMessage}</p>}
-                <div className="optimize-controls" role="group" aria-label="Result actions">
-                  <button type="button" className="compact-control result-quick-action result-copy" disabled={!turn.result?.trim()}
-                    onClick={() => void copy(turn)}>{copiedId === turn.id ? "✓ Copied" : "Copy"}</button>
-                  <button type="button" className="compact-control result-quick-action result-reoptimize" disabled={isSending || !turn.result?.trim()}
-                    title={turn.pass === "ai" ? "Make this result clearer again" : "Clean this result again"}
-                    onClick={() => void sendPrompt(turn.pass, { kind: "result", turn })}>Reoptimize</button>
-                  {turn.details && <button type="button" className="compact-control result-details-toggle" aria-label="View details" aria-expanded={whyId === turn.id}
+                {turn.details && <div className="optimize-controls">
+                  <button type="button" className="compact-control result-details-toggle" aria-label="View details" aria-expanded={whyId === turn.id}
                     onClick={() => setWhyId((current) => current === turn.id ? null : turn.id)}>
                     {whyId === turn.id ? "▾" : "▸"} View details
-                  </button>}
-                </div>
+                  </button>
+                </div>}
               </>}
               {whyDetails && <>
                 {renderDetails(turn, whyDetails)}
@@ -763,7 +743,9 @@ function Chatbox({ active, historyPrompt, onHistoryPromptStarted, resultsActionT
       </section>}
 
       <section className="prompt-editor-section" aria-labelledby="prompt-editor-heading">
-        <h2 id="prompt-editor-heading">{hasConversation ? "Next prompt" : "Your prompt"}</h2>
+        <h2 id="prompt-editor-heading" className={hasConversation ? undefined : "sr-only"}>
+          {hasConversation ? "Next prompt" : "Your prompt"}
+        </h2>
         {historyPrompt && isSending && <p className="meta" role="status">The saved prompt will run after the current request.</p>}
         <AttachmentChips files={files} errors={fileErrors} disabled={isSending} onRemove={removeFile} />
         <textarea
@@ -771,16 +753,13 @@ function Chatbox({ active, historyPrompt, onHistoryPromptStarted, resultsActionT
           className="composer-textarea"
           value={promptValue}
           aria-label="Enter a prompt"
-          placeholder="Paste or type a prompt…"
+          placeholder="Type or paste here…"
           title="Enter to optimize · Shift+Enter for a new line"
           onChange={(event) => { edited.current = true; setPromptValue(event.target.value); }}
           onKeyDown={sendOnEnter}
         />
         <div className="optimize-controls composer-actions">
           <AttachButton disabled={isSending} onPick={attachFiles} />
-          {chatTarget && <button type="button" className="compact-control" disabled={isSending}
-            title={`Replace this text with what you've typed in ${siteName(chatTarget)}`}
-            onClick={() => void pullFromChat()}>Pull from chat</button>}
           <div className="optimize-controls composer-secondary">
             <button type="button" className="compact-control audit-action" aria-label="Audit only" disabled={!canSubmit}
               onClick={() => void sendAuditOnly()}>Audit only</button>
@@ -823,6 +802,7 @@ function Chatbox({ active, historyPrompt, onHistoryPromptStarted, resultsActionT
         {fileNotices.map((notice) => <p key={notice} className="b" role="alert">{notice}</p>)}
         {sendError && <p className="b" role="alert">{sendError}</p>}
       </section>
+      {!hasConversation && !historyPrompt && !promptValue.trim() && children}
     </main>
   );
 }

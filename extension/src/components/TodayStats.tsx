@@ -14,13 +14,13 @@ export default function TodayStats({ userId, history }: { userId: string; histor
   });
   const auditStats = aggregateHistoryAuditIssues(userId, todayRecords, auditRecords, start, end);
 
-  return <section className="stats-page home-today-stats" aria-label="Today's stats">
-    <h2>Today</h2>
+  return <section className="stats-page home-today-stats" aria-labelledby="home-today-heading">
+    <h2 id="home-today-heading">Today’s stats</h2>
     <StatsPeriodMetrics records={todayRecords} periodName="Today" />
     {promptsPending && <p role="status">Loading today’s stats…</p>}
     {loadError && <p role="alert">
       {records.length ? "Could not refresh today’s stats. Showing cached data." : `Could not load today’s stats: ${loadError}`}
     </p>}
-    <AuditIssueChart {...auditStats} periodLabel="Today" loading={isHistoryLoading} error={auditHistoryError} />
+    <AuditIssueChart {...auditStats} periodLabel="Today" compact loading={isHistoryLoading} error={auditHistoryError} />
   </section>;
 }

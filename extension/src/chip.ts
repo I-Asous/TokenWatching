@@ -8,14 +8,16 @@ type CleanResult =
   | { ok: true; finalPrompt: string; wasOptimized: boolean; originalTokens: number | null; tokensSaved: number | null; percentSaved: number | null }
   | { ok: false; reason: "signed-out" | "unreachable" | "failed"; message?: string };
 
-const MIN_TOKENS = 5;
 const UNDO_MS = 5000;
+const VIEWPORT_MARGIN = 8;
+const EDITOR_GAP = 6;
 
 const STYLE = `
 :host { all: initial; }
 [hidden] { display: none !important; }
 .wrap { position: fixed; z-index: 2147483000; display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
-  font: 14px/1.35 "Helvetica Neue", Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; pointer-events: none; }
+  width: max-content; max-width: calc(100vw - 16px); font: 14px/1.35 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased; pointer-events: none; }
 .chip, .toast { pointer-events: auto; }
 .chip { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 14px; background: #FFFFFF; color: #0A0A0A;
   border: 1px solid #0A0A0A; border-radius: 999px; opacity: .6; transition: opacity .12s; font-variant-numeric: tabular-nums; }
@@ -38,7 +40,7 @@ export function mountChip(target: PromptTarget, visible = true): Chip {
       <div class="toast" role="status" hidden><span class="toast-text"></span><button type="button" class="undo">undo ⌘Z</button></div>
       <div class="chip" role="group" aria-label="Token Watching">
         <span class="count" aria-live="polite"></span>
-        <button type="button" class="clean" title="Clean this draft for free (⌥⇧K)">clean</button>
+        <button type="button" class="clean" title="Clean this draft for free (⌥⇧K)" disabled>clean</button>
         <button type="button" class="panel" title="Open Token Watching (⌥⇧O)" aria-label="Open Token Watching">✦</button>
       </div>
     </div>`;
@@ -59,16 +61,26 @@ export function mountChip(target: PromptTarget, visible = true): Chip {
 
   function place() {
     if (!editor || !editor.isConnected) { wrap.hidden = true; return; }
+    const rect = editor.getBoundingClientRect();
+    const { innerWidth, innerHeight } = window;
+    if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.top >= innerHeight
+      || rect.right <= 0 || rect.left >= innerWidth) { wrap.hidden = true; return; }
+
     const tokens = estimateTokens(readPromptText(document, target));
-    const showChip = busy || (visible && tokens >= MIN_TOKENS);
+    const showChip = busy || visible;
     chip.hidden = !showChip;
     wrap.hidden = !showChip && toast.hidden;
     if (wrap.hidden) return;
-    count.textContent = busy ? "cleaning…" : `≈ ${formatTokens(tokens)} tokens`;
-    const rect = editor.getBoundingClientRect();
-    wrap.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
-    wrap.style.bottom = `${Math.max(8, window.innerHeight - rect.top + 6)}px`;
-    chip.classList.toggle("focused", editor.contains(document.activeElement) || editor === document.activeElement);
+    count.textContent = busy ? "cleaning…" : `≈ ${formatTokens(tokens)} ${tokens === 1 ? "token" : "tokens"}`;
+    cleanButton.disabled = busy || tokens === 0;
+    const above = rect.top - EDITOR_GAP - wrap.offsetHeight;
+    const below = rect.bottom + EDITOR_GAP;
+    const maxTop = innerHeight - wrap.offsetHeight - VIEWPORT_MARGIN;
+    const top = above >= VIEWPORT_MARGIN ? above : Math.min(below, maxTop);
+    wrap.style.top = `${Math.max(VIEWPORT_MARGIN, top)}px`;
+    wrap.style.right = `${Math.max(VIEWPORT_MARGIN, Math.min(innerWidth - rect.right,
+      innerWidth - wrap.offsetWidth - VIEWPORT_MARGIN))}px`;
+    chip.classList.toggle("focused", editor.contains(document.activeElement));
   }
 
   // The chat box is replaced as the site navigates between chats, so look for it again regularly
@@ -110,7 +122,6 @@ export function mountChip(target: PromptTarget, visible = true): Chip {
     const original = readPromptText(document, target);
     if (busy || !original.trim()) return;
     busy = true;
-    cleanButton.disabled = true;
     place();
     try {
       const result = await chrome.runtime.sendMessage({ action: "chip_clean", prompt: original.trim(), target }) as CleanResult | undefined;
@@ -135,7 +146,6 @@ export function mountChip(target: PromptTarget, visible = true): Chip {
       showToast("Token Watching was updated. Reload the page.", false);
     } finally {
       busy = false;
-      cleanButton.disabled = false;
       place();
     }
   }

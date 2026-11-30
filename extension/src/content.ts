@@ -1,4 +1,4 @@
-import { getPromptTarget, readPromptText, replacePromptText } from "./promptCapture";
+import { getPromptTarget, readPromptText, replacePromptText, type PromptTarget } from "./promptCapture";
 import { loadPreferences } from "./settings";
 import { mountChip, type Chip } from "./chip";
 
@@ -54,22 +54,25 @@ let chip: Chip | null = null;
 
 // Only on a real page (a stripped-down test document has no events or storage)
 if (pageTarget && typeof document.addEventListener === "function" && chrome.storage?.onChanged) {
-  void loadPreferences().then((preferences) => {
-    if (preferences.showTokenChip) {
-      chip ??= mountChip(pageTarget);
-      chip.setVisible(true);
-    }
-  }).catch(() => {});
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || !("showTokenChip" in changes)) return;
-    if (changes.showTokenChip?.newValue === false) {
+  function setTokenChipVisible(target: PromptTarget, visible: boolean) {
+    if (!visible) {
       chip?.destroy();
       chip = null;
     } else {
-      chip ??= mountChip(pageTarget);
+      chip ??= mountChip(target);
       chip.setVisible(true);
     }
+  }
+
+  let tokenChipSettingChanged = false;
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !("showTokenChip" in changes)) return;
+    tokenChipSettingChanged = true;
+    setTokenChipVisible(pageTarget, changes.showTokenChip?.newValue !== false);
   });
+  void loadPreferences().then((preferences) => {
+    if (!tokenChipSettingChanged) setTokenChipVisible(pageTarget, preferences.showTokenChip);
+  }).catch(() => {});
 
   // The side panel follows what's typed here, so it opens on the same draft without "pull from chat"
   let lastSent = "";

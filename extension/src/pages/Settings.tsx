@@ -50,7 +50,9 @@ export default function Settings() {
         savedPreferences.current = next;
         if (version === changeVersion.current) {
           setSave({ field, status: "saved" });
-          setTimeout(() => setSave((current) => current?.field === field && current.status === "saved" ? null : current), 1200);
+          setTimeout(() => {
+            if (version === changeVersion.current) setSave(null);
+          }, 1200);
         }
       } catch {
         if (version === changeVersion.current) {
@@ -90,7 +92,7 @@ export default function Settings() {
           <div className="settings-switch-row">
             <div>
               <h3 id="token-chip-label">Token chip</h3>
-              <p>Show a token count and Clean button next to the chat input.</p>
+              <p>Show a live token count and Clean button beside the input on ChatGPT and Claude.</p>
               {mark("showTokenChip")}
             </div>
             <PreferenceSwitch label="token-chip-label" value={preferences.showTokenChip}

@@ -215,12 +215,17 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] },
     followUps: () => nodes(tree).filter((node) => node.props?.className === "follow-up-prompt").map(text),
     resultOrder: () => nodes(tree).filter((node) => ["row home-audit", "row home-result"].includes(node.props?.className))
       .map((node) => node.props.className),
+    resultHeaderActions: () => nodes(nodes(tree).find((node) => node.props?.className === "row home-result")?.props.children[0])
+      .filter((node) => node.type === "button").map((node) => node.props["aria-label"] ?? node.props.children),
     scrollToNewestResult() {
       scrollEffect();
       update();
       return scrolledTo;
     },
     showsTodayStats: () => nodes(tree).some((node) => node.props?.["data-today-stats"]),
+    homeSectionOrder: () => React.Children.toArray(tree.props.children)
+      .filter((node) => node.props?.className === "prompt-editor-section" || node.props?.["data-today-stats"])
+      .map((node) => node.props.className ?? "today-stats"),
     conversationLayout: () => ({
       panels: nodes(tree).filter((node) => node.type === "section"
         && ["prompt-results-section", "prompt-editor-section"].includes(node.props.className)).map((node) => node.props.className),
@@ -539,6 +544,7 @@ test("successive prompts keep earlier turns above the cleared next-prompt compos
 test("Home shows Today stats only when the composer and conversation are empty", async () => {
   const app = chatbox([firstResult]);
   assert.equal(app.showsTodayStats(), true);
+  assert.deepEqual(app.homeSectionOrder(), ["prompt-editor-section", "today-stats"]);
   app.setDraft("A draft prompt");
   assert.equal(app.showsTodayStats(), false);
   app.setDraft("");
@@ -639,6 +645,7 @@ test("result shortcuts work on the finished run and ignore modified or repeated 
   await app.send();
   assert.deepEqual(app.buttons().filter((label) => /^(Copy|Reoptimize|▸ View details)$/.test(label)),
     ["Copy", "Reoptimize", "▸ View details"]);
+  assert.deepEqual(app.resultHeaderActions(), ["Copy", "Reoptimize", "Clear this result"]);
   assert.equal(app.keyDown({ key: "w", ctrlKey: true }), false);
   assert.equal(app.keyDown({ key: "w" }), true);
   assert.ok(app.auditorComparison());
