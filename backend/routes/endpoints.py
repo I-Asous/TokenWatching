@@ -11,6 +11,7 @@ from routes.stats import router as users_router
 from routes.prompt_w_optimized import router as prompt_w_optimized_router
 from routes.orchestrator import router as ochestrator_router, ws_router as orchestrator_ws_router
 from routes.audit import router as audit_router
+from routes.audit_only import router as audit_only_router
 from routes.context import router as context_router
 from routes.validation import router as validation_router
 
@@ -25,6 +26,7 @@ router.include_router(ochestrator_router, prefix="/orchestrator", tags=["orchest
 # the websocket checks the token itself (from its first message)
 router.include_router(orchestrator_ws_router, prefix="/orchestrator")
 router.include_router(audit_router, prefix="/audits", tags=["audits"])
+router.include_router(audit_only_router, prefix="/orchestrator", tags=["audits"])
 router.include_router(context_router, prefix="/contexts", tags=["contexts"])
 router.include_router(validation_router, prefix="/validations", tags=["validations"])
 

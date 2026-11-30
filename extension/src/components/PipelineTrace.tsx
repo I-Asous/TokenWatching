@@ -7,13 +7,15 @@ function elapsed(start: number, end: number): string {
   return seconds < 1 ? "<1 s" : `${seconds.toFixed(1)} s`;
 }
 
-export default function PipelineTrace({ runs }: { runs: PipelineRun[] }) {
+export default function PipelineTrace({ runs, live }: { runs: PipelineRun[]; live?: boolean }) {
   const latest = runs.at(-1);
   if (!latest) return null;
+  const current = latest.steps.at(-1);
+  const status = live && current ? pipelineStageLabel(current.stage, latest.steps.at(-2)?.stage) : STATUS[latest.status];
   return <details className="pipeline-trace">
     <summary>
-      <span>trace</span>
-      <span className={`pipeline-trace-status pipeline-trace-${latest.status}`}>{STATUS[latest.status]}</span>
+      <span>Trace</span>
+      <span className={`pipeline-trace-status pipeline-trace-${latest.status}`} aria-live={live ? "polite" : undefined}>{status}</span>
     </summary>
     <div className="pipeline-trace-body">
       {runs.map((run, runIndex) => <section className="pipeline-trace-run" key={runIndex} aria-label={`${run.label} ${runIndex + 1}`}>
@@ -33,7 +35,7 @@ export default function PipelineTrace({ runs }: { runs: PipelineRun[] }) {
           })}
         </ol>
       </section>)}
-      <p>Stages received during this session. Steps can repeat or be skipped; times reflect when updates reached the extension.</p>
+      {!live && <p>Stages received during this session. Steps can repeat or be skipped; times reflect when updates reached the extension.</p>}
     </div>
   </details>;
 }

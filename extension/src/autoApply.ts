@@ -53,7 +53,7 @@ export async function autoApplyResult(source: PromptSource | null, result: Optim
   if (!result.wasOptimized || result.error || result.needsClarification || !result.finalPrompt.trim()) return unchanged();
   try {
     if (!(await loadPreferences()).autoApplyOptimizedPrompt) return unchanged();
-    if (!source || source.target !== target) return unchanged("Automatic fill skipped: no matching chat input was captured.");
+    if (!source || source.target !== target) return unchanged();
     const response = await chrome.tabs.sendMessage(source.tabId, {
       action: "set_prompt_text", target: source.target, pageUrl: source.pageUrl,
       promptText: result.finalPrompt, expectedPromptText: source.promptText,

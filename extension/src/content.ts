@@ -19,7 +19,10 @@ chrome.runtime.onMessage.addListener((request: PromptRequest, _sender, sendRespo
   }
   // ⌥⇧K: clean the draft in place, the same as the chip's Clean button
   if (request.action === "clean_now") {
-    void (chip ?? ensureChip(true))?.clean();
+    if (pageTarget) {
+      chip ??= mountChip(pageTarget, false);
+      void chip.clean();
+    }
     return;
   }
   if (request.action === "set_prompt_text") {
@@ -49,20 +52,23 @@ chrome.runtime.onMessage.addListener((request: PromptRequest, _sender, sendRespo
 const pageTarget = getPromptTarget(window.location.href);
 let chip: Chip | null = null;
 
-// force: ⌥⇧K works even with the chip hidden in settings, so the chip is created just to clean
-function ensureChip(force = false): Chip | null {
-  if (!pageTarget) return null;
-  if (!chip && force) chip = mountChip(pageTarget);
-  return chip;
-}
-
 // Only on a real page (a stripped-down test document has no events or storage)
 if (pageTarget && typeof document.addEventListener === "function" && chrome.storage?.onChanged) {
-  void loadPreferences().then((preferences) => { if (preferences.showTokenChip) chip = mountChip(pageTarget); }).catch(() => {});
+  void loadPreferences().then((preferences) => {
+    if (preferences.showTokenChip) {
+      chip ??= mountChip(pageTarget);
+      chip.setVisible(true);
+    }
+  }).catch(() => {});
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !("showTokenChip" in changes)) return;
-    if (changes.showTokenChip?.newValue === false) { chip?.destroy(); chip = null; }
-    else if (!chip) chip = mountChip(pageTarget);
+    if (changes.showTokenChip?.newValue === false) {
+      chip?.destroy();
+      chip = null;
+    } else {
+      chip ??= mountChip(pageTarget);
+      chip.setVisible(true);
+    }
   });
 
   // The side panel follows what's typed here, so it opens on the same draft without "pull from chat"

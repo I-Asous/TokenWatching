@@ -56,6 +56,15 @@ def test_health_check_is_public(client):
     assert client.get("/").status_code == 200
 
 
+@pytest.mark.parametrize("headers", [{}, bearer(make_token())])
+def test_guest_prompt_submission_is_no_longer_available(client, db, headers):
+    response = client.post("/prompts/guest-prompt", json={"txt_prompt": "Hello"}, headers=headers)
+    # The remaining /prompts/{prompt_id} routes may produce 405 rather than 404.
+    assert response.status_code in (404, 405)
+    assert not db.calls
+    assert not any(path == "/prompts/guest-prompt" for _method, path, _filled in api_routes())
+
+
 def test_api_routes_were_found():
     # guard so the parametrized test below can't silently test nothing
     assert len(list(api_routes())) >= 12

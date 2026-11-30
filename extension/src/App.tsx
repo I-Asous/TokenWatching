@@ -1,11 +1,16 @@
 import { useEffect, useState, type MouseEvent } from 'react';
-import { Show, SignIn, SignUp } from '@clerk/chrome-extension';
+import { Show, SignIn, SignUp, useAuth } from '@clerk/chrome-extension';
 import Chatbox from './pages/Chatbox';
 import Activity from './pages/Activity';
 import Settings from './pages/Settings';
 import PasswordStrength from './components/PasswordStrength';
 import Shortcuts from './components/Shortcuts';
+import TodayStats from './components/TodayStats';
 import GoogleTab from './GoogleTab';
+import { useHistoryData } from './hooks/useHistoryData';
+import type { PromptActivity } from './types';
+import { hasOpenPopover, isEditing, viewForShortcut } from './shortcutKeys';
+import extensionLogo from '../../Logo.png';
 
 type View = 'home' | 'activity' | 'settings';
 const VIEWS: View[] = ['home', 'activity', 'settings'];
@@ -24,35 +29,84 @@ if (googleDone) {
   });
 }
 
-function isTyping(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null;
-  return Boolean(element && (element.tagName === 'TEXTAREA' || element.tagName === 'INPUT' || element.isContentEditable));
+function Workspace({ userId, view, setView, shortcutsOpen, setShortcutsOpen }: {
+  userId: string; view: View; setView: (view: View) => void;
+  shortcutsOpen: boolean; setShortcutsOpen: (open: boolean) => void;
+}) {
+  const history = useHistoryData(userId);
+  const [historyRuns, setHistoryRuns] = useState<PromptActivity[]>([]);
+  const [resultsActionTarget, setResultsActionTarget] = useState<HTMLDivElement | null>(null);
+
+  function reoptimizeInHome(item: PromptActivity) {
+    setHistoryRuns((current) => [...current, { ...item }]);
+    setView('home');
+  }
+
+  return <>
+    <header className="topbar workspace-topbar">
+      <img className="extension-logo-icon" src={extensionLogo} alt="Token Watching" />
+      <nav className="workspace-nav" aria-label="Views">
+        {VIEWS.map((item) => (
+          <button type="button" key={item} className="nav-item" aria-current={view === item ? 'page' : undefined}
+            onClick={() => setView(item)}>{item}</button>
+        ))}
+      </nav>
+      <button type="button" className="shortcut-trigger"
+        aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => setShortcutsOpen(true)}>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7"
+          strokeLinecap="round" aria-hidden="true">
+          <rect x="2.5" y="5" width="19" height="14" rx="2" />
+          <path d="M6.5 9h.01m3.65 0h.01m3.66 0h.01m3.65 0h.01M6.5 12h.01m3.65 0h.01m3.66 0h.01m3.65 0h.01M8 15.5h8" />
+        </svg>
+        <span>Shortcuts</span>
+      </button>
+      <div className="workspace-result-action" ref={setResultsActionTarget} />
+    </header>
+    <div className="view" hidden={view !== 'home'}><Chatbox active={view === 'home' && !shortcutsOpen}
+      resultsActionTarget={view === 'home' ? resultsActionTarget : null}
+      historyPrompt={historyRuns[0]} onHistoryPromptStarted={() => setHistoryRuns((current) => current.slice(1))}>
+      {view === 'home' && <TodayStats userId={userId} history={history} />}
+    </Chatbox></div>
+    {view === 'activity' && <Activity userId={userId} history={history} onReoptimize={reoptimizeInHome} />}
+    {view === 'settings' && <Settings />}
+    {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
+  </>;
 }
 
 function App() {
+  const { userId } = useAuth();
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-in');
   const [view, setView] = useState<View>('home');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
-  // ⌘1 home, ⌘2 activity, ⌘, settings, ? shortcuts, Esc closes the overlay
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      const mod = event.metaKey || event.ctrlKey;
-      if (mod && event.key === '1') { event.preventDefault(); setView('home'); }
-      else if (mod && event.key === '2') { event.preventDefault(); setView('activity'); }
-      else if (mod && event.key === ',') { event.preventDefault(); setView('settings'); }
-      else if (event.key === 'Escape') setShortcutsOpen(false);
-      else if (event.key === '?' && !mod && !isTyping(event.target)) { event.preventDefault(); setShortcutsOpen((open) => !open); }
+      if (!userId || event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.key === 'Escape') {
+        setShortcutsOpen(false);
+        return;
+      }
+      if (hasOpenPopover() || isEditing(event.target)) return;
+      const next = viewForShortcut(event);
+      if (next) {
+        event.preventDefault();
+        setShortcutsOpen(false);
+        setView(next);
+      } else if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        setShortcutsOpen((open) => !open);
+      }
     }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [userId]);
+
+  useEffect(() => {
     function onMessage(message: { action?: string }) {
       if (message?.action === 'auth-changed') window.location.reload();
     }
-    window.addEventListener('keydown', onKey);
     chrome.runtime?.onMessage?.addListener(onMessage);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      chrome.runtime?.onMessage?.removeListener(onMessage);
-    };
+    return () => chrome.runtime?.onMessage?.removeListener(onMessage);
   }, []);
 
   if (googleDone) return null;
@@ -68,7 +122,7 @@ function App() {
   return (
     <>
       <Show when="signed-out">
-        <header className="topbar"><span className="logo">[tw]</span><span>token watching</span></header>
+        <header className="topbar"><img className="extension-logo-icon" src={extensionLogo} alt="" /><span>Token Watching</span></header>
         <main className="view signin">
           <div className="row"><p className="huge">count.<br />clean.<br />send.</p></div>
           <div className="row"><p>See what a prompt costs in ChatGPT and Claude, and cut its filler for free.</p></div>
@@ -89,23 +143,8 @@ function App() {
       </Show>
 
       <Show when="signed-in">
-        <header className="topbar">
-          <span className="logo">[tw]</span>
-          <nav className="split" aria-label="Views" style={{ gap: 18 }}>
-            {VIEWS.map((item) => (
-              <button type="button" key={item} className="nav-item" aria-current={view === item ? 'page' : undefined}
-                onClick={() => setView(item)}>{item}</button>
-            ))}
-          </nav>
-          <span className="spacer" />
-          <button type="button" className="icon-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"
-            onClick={() => setShortcutsOpen(true)}>?</button>
-        </header>
-        {/* home stays mounted so a run in progress keeps going while you look at activity or settings */}
-        <div className="view" hidden={view !== 'home'}><Chatbox active={view === 'home' && !shortcutsOpen} /></div>
-        {view === 'activity' && <Activity />}
-        {view === 'settings' && <Settings />}
-        {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
+        {userId && <Workspace key={userId} userId={userId} view={view} setView={setView}
+          shortcutsOpen={shortcutsOpen} setShortcutsOpen={setShortcutsOpen} />}
       </Show>
     </>
   );

@@ -63,7 +63,8 @@ test("fills only the source tab and retains its draft for the optional pass", as
 test("does not write to a different platform or overwrite a changed draft", async () => {
   const messages = chromeMock(true, { applied: false, reason: "draft-changed" });
   assert.equal(await prepareAutoApply("chatgpt"), null);
-  assert.match((await autoApplyResult(source, accepted, "chatgpt")).message, /skipped/);
+  assert.equal((await autoApplyResult(null, accepted, "claude")).message, null);
+  assert.equal((await autoApplyResult(source, accepted, "chatgpt")).message, null);
   assert.equal(messages.length, 0);
   const attempted = await autoApplyResult(source, accepted, "claude");
   assert.match(attempted.message, /draft changed/);

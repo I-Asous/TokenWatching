@@ -27,9 +27,9 @@ const STYLE = `
 .toast button { all: unset; cursor: pointer; font-weight: 700; border-bottom: 1px solid #0A0A0A; }
 }`;
 
-export type Chip = { clean: () => Promise<void>; destroy: () => void };
+export type Chip = { clean: () => Promise<void>; setVisible: (visible: boolean) => void; destroy: () => void };
 
-export function mountChip(target: PromptTarget): Chip {
+export function mountChip(target: PromptTarget, visible = true): Chip {
   const host = document.createElement("div");
   host.setAttribute("data-token-watching", "chip");
   const root = host.attachShadow({ mode: "open" });
@@ -60,7 +60,7 @@ export function mountChip(target: PromptTarget): Chip {
   function place() {
     if (!editor || !editor.isConnected) { wrap.hidden = true; return; }
     const tokens = estimateTokens(readPromptText(document, target));
-    const showChip = tokens >= MIN_TOKENS || busy;
+    const showChip = busy || (visible && tokens >= MIN_TOKENS);
     chip.hidden = !showChip;
     wrap.hidden = !showChip && toast.hidden;
     if (wrap.hidden) return;
@@ -166,6 +166,10 @@ export function mountChip(target: PromptTarget): Chip {
 
   return {
     clean,
+    setVisible(next) {
+      visible = next;
+      place();
+    },
     destroy() {
       clearInterval(poll);
       clearTimeout(toastTimer);

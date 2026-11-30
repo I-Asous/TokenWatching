@@ -42,11 +42,15 @@ async function cleanForChip(prompt: string, target: string): Promise<ChipCleanRe
 
 // ⌥⇧O opens the panel; ⌥⇧K cleans the draft in the active chat tab with no UI
 chrome.commands.onCommand.addListener((command, tab) => {
-  if (command === 'open-panel' && tab?.windowId !== undefined) {
+  if (command === 'open-panel') {
     // must run synchronously inside the shortcut's user gesture
-    void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
-  } else if (command === 'clean-draft' && tab?.id !== undefined) {
-    void chrome.tabs.sendMessage(tab.id, { action: 'clean_now' }).catch(() => {});
+    if (tab?.windowId !== undefined) void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+    else if (tab?.id !== undefined) void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+  } else if (command === 'clean-draft') {
+    void (async () => {
+      const id = tab?.id ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;
+      if (id !== undefined) await chrome.tabs.sendMessage(id, { action: 'clean_now' });
+    })().catch(() => {});
   }
 });
 

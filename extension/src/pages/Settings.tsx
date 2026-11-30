@@ -7,14 +7,11 @@ const STRICTNESS: Strictness[] = ["auto", "lenient", "standard", "strict"];
 
 type SaveState = { field: keyof UserPreferences; status: "saving" | "saved" | "failed" } | null;
 
-function OnOff({ label, value, onChange }: { label: string; value: boolean; onChange: (value: boolean) => void }) {
-  return <div className="seg" role="group" aria-label={label}>
-    <button type="button" aria-pressed={value} onClick={() => onChange(true)}>on</button>
-    <button type="button" aria-pressed={!value} onClick={() => onChange(false)}>off</button>
-  </div>;
+function PreferenceSwitch({ label, value, onChange }: { label: string; value: boolean; onChange: (value: boolean) => void }) {
+  return <button type="button" className="settings-switch" role="switch" aria-labelledby={label}
+    aria-checked={value} onClick={() => onChange(!value)} />;
 }
 
-// Frame 12: a ruled list grouped by job. Every change saves on its own, and a ✓ appears beside the control
 export default function Settings() {
   const { signOut } = useClerk();
   const { user } = useUser();
@@ -67,57 +64,65 @@ export default function Settings() {
   }
 
   const mark = (field: keyof UserPreferences) => save?.field === field
-    ? <span role="status" className={save.status === "failed" ? "b" : "meta"}>{save.status === "saved" ? "✓" : save.status === "failed" ? "not saved" : "…"}</span>
+    ? <span role="status" className={`settings-save-status settings-save-${save.status}`}>
+      {save.status === "saved" ? "Saved" : save.status === "failed" ? "Couldn’t save" : "Saving…"}
+    </span>
     : null;
   const strictness = strictnessFor(preferences.validatorPassScore);
   const email = user?.primaryEmailAddress?.emailAddress ?? "";
 
   return (
-    <main className="view">
-      {!isLoaded ? <p className="row" role="status">loading…</p> : <>
-        {loadError && <p className="row b" role="alert">{loadError}</p>}
+    <main className="view settings-page">
+      {!isLoaded ? <p role="status">Loading settings…</p> : <>
+        {loadError && <p className="settings-error" role="alert">{loadError}</p>}
 
-        <p className="row row-grey cap">insertion</p>
-        <div className="row">
-          <div className="split">
-            <span id="auto-apply-label">insert result into chat automatically</span>
-            <span className="split">{mark("autoApplyOptimizedPrompt")}
-              <OnOff label="Insert result into chat automatically" value={preferences.autoApplyOptimizedPrompt}
-                onChange={(value) => void update("autoApplyOptimizedPrompt", { autoApplyOptimizedPrompt: value })} /></span>
+        <section className="settings-card" aria-labelledby="chat-settings-heading">
+          <h2 id="chat-settings-heading">Chat integration</h2>
+          <div className="settings-switch-row">
+            <div>
+              <h3 id="auto-apply-label">Auto-insert results</h3>
+              <p>Replace the draft in ChatGPT or Claude so you can review and send it.</p>
+              {mark("autoApplyOptimizedPrompt")}
+            </div>
+            <PreferenceSwitch label="auto-apply-label" value={preferences.autoApplyOptimizedPrompt}
+              onChange={(value) => void update("autoApplyOptimizedPrompt", { autoApplyOptimizedPrompt: value })} />
           </div>
-          <p className="meta">Accepted results replace the draft in ChatGPT or Claude. Nothing is sent: you review and send it.</p>
-        </div>
-        <div className="row">
-          <div className="split">
-            <span>token chip on chat pages</span>
-            <span className="split">{mark("showTokenChip")}
-              <OnOff label="Token chip on chat pages" value={preferences.showTokenChip}
-                onChange={(value) => void update("showTokenChip", { showTokenChip: value })} /></span>
+          <div className="settings-switch-row">
+            <div>
+              <h3 id="token-chip-label">Token chip</h3>
+              <p>Show a token count and Clean button next to the chat input.</p>
+              {mark("showTokenChip")}
+            </div>
+            <PreferenceSwitch label="token-chip-label" value={preferences.showTokenChip}
+              onChange={(value) => void update("showTokenChip", { showTokenChip: value })} />
           </div>
-          <p className="meta">A token count and a Clean button on the chat box itself.</p>
-        </div>
+        </section>
 
-        <p className="row row-grey cap">quality</p>
-        <div className="row">
-          <div className="split"><span>rewrite strictness</span>{mark("validatorPassScore")}</div>
-          <div className="seg" role="group" aria-label="Rewrite strictness">
+        <section className="settings-card" aria-labelledby="quality-settings-heading">
+          <h2 id="quality-settings-heading">Rewrite strictness</h2>
+          <div className="settings-strictness" role="group" aria-labelledby="quality-settings-heading">
             {STRICTNESS.map((option) => <button type="button" key={option} aria-pressed={strictness === option}
               onClick={() => void update("validatorPassScore", { validatorPassScore: STRICTNESS_SCORES[option] })}>{option}</button>)}
           </div>
-          <p className="meta">
+          <p>
             {strictness === "auto" ? "Auto accepts at 6/10, or 7/10 for code and security prompts."
               : `A rewrite needs ${preferences.validatorPassScore}/10 from the Validator to be accepted.`}
           </p>
-        </div>
+          {mark("validatorPassScore")}
+        </section>
 
-        <p className="row row-grey cap">ai pass</p>
-        <ApiKeySettings />
+        <section className="settings-card" aria-labelledby="api-settings-heading">
+          <h2 id="api-settings-heading">Anthropic API key</h2>
+          <ApiKeySettings />
+        </section>
 
-        <p className="row row-grey cap">account</p>
-        <div className="row"><div className="split">
-          <span className="li-text">{email || "signed in"}</span>
-          <button type="button" className="link" onClick={() => void signOut()}>sign out</button>
-        </div></div>
+        <section className="settings-card" aria-labelledby="account-settings-heading">
+          <h2 id="account-settings-heading">Account</h2>
+          <div className="settings-inline">
+            <p>{email || "Signed in"}</p>
+            <button type="button" className="settings-button" onClick={() => void signOut()}>Sign out</button>
+          </div>
+        </section>
       </>}
     </main>
   );

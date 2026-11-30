@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { Clarification } from "../orchestrator";
 import { answersReply, blankLabel, nextUnanswered, promptSegments, shortAnswer } from "../clarify";
+import { hasOpenPopover, isEditing } from "../shortcutKeys";
 
 type QuestionBlanksProps = {
   // the prompt the agent asked about, shown with a yellow blank on each part it asked about
@@ -10,6 +11,7 @@ type QuestionBlanksProps = {
   answers: (string | null)[];
   onAnswers: (answers: (string | null)[]) => void;
   disabled: boolean;
+  shortcutsEnabled: boolean;
   // resolves false when the answers couldn't be sent
   onSend: (text: string) => Promise<boolean>;
   onSkip: () => void;
@@ -24,16 +26,11 @@ function reducedMotion(): boolean {
   return typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 }
 
-function isTyping(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null;
-  return Boolean(element && (element.tagName === "TEXTAREA" || element.tagName === "INPUT" || element.isContentEditable));
-}
-
 // The agent's questions while it waits: the prompt with a yellow blank on each part it asked about (questions about
 // nothing in the prompt follow it). Tapping a blank opens its options and a typed answer; a tapped option shows a
 // check, then the question folds into an answer row with "change", and the next blank opens. Continue sends every
 // answer as one chat reply. Keys: 1-4 pick an option of the open question, Enter continues once all are answered
-export default function QuestionBlanks({ prompt, clarifications, answers, onAnswers, disabled, onSend, onSkip,
+export default function QuestionBlanks({ prompt, clarifications, answers, onAnswers, disabled, shortcutsEnabled, onSend, onSkip,
   onTypeInstead }: QuestionBlanksProps) {
   const count = clarifications.length;
   const [open, setOpen] = useState<number | null>(() => nextUnanswered(answers, count));
@@ -95,8 +92,10 @@ export default function QuestionBlanks({ prompt, clarifications, answers, onAnsw
 
   useEffect(() => {
     function onKey(event: globalThis.KeyboardEvent) {
-      if (disabled || isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key === "Enter" && allFilled) {
+      if (disabled || !shortcutsEnabled || event.defaultPrevented || event.isComposing || event.repeat || hasOpenPopover()
+        || isEditing(event.target) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const target = event.target as Element | null;
+      if (event.key === "Enter" && allFilled && !target?.closest?.("button, a[href], summary, [role=button]")) {
         event.preventDefault();
         void send();
         return;

@@ -20,7 +20,7 @@ function queueWrite<T>(key: string, write: () => Promise<T>): Promise<T> {
   return operation;
 }
 
-function storageKey(userId: string): string {
+export function auditHistoryStorageKey(userId: string): string {
   if (!userId.trim()) throw new Error("Sign in to save audit history.");
   return `auditHistory:${userId}`;
 }
@@ -37,7 +37,7 @@ function isSavedAudit(value: unknown): value is SavedAudit {
 }
 
 export async function loadAuditHistory(userId: string): Promise<SavedAudit[]> {
-  const key = storageKey(userId);
+  const key = auditHistoryStorageKey(userId);
   const stored = (await chrome.storage.local.get(key))[key] as unknown;
   if (!Array.isArray(stored)) return [];
   return stored.filter(isSavedAudit).filter((record) => record.ownerId === userId)
@@ -46,7 +46,7 @@ export async function loadAuditHistory(userId: string): Promise<SavedAudit[]> {
 }
 
 export async function saveAuditHistory(userId: string, request: AuditRequest, result: AuditResponse): Promise<SavedAudit> {
-  const key = storageKey(userId);
+  const key = auditHistoryStorageKey(userId);
   if (!isAuditResponse(result)) throw new Error("Only completed audits can be saved.");
   return queueWrite(key, async () => {
     const record: SavedAudit = { ...request, result, ownerId: userId, id: crypto.randomUUID(), createdAt: new Date().toISOString() };
@@ -57,14 +57,14 @@ export async function saveAuditHistory(userId: string, request: AuditRequest, re
 }
 
 export async function clearAuditHistory(userId: string): Promise<void> {
-  const key = storageKey(userId);
+  const key = auditHistoryStorageKey(userId);
   await queueWrite(key, () => chrome.storage.local.remove(key));
 }
 
 export async function removeAuditHistory(userId: string, auditIds: readonly string[]): Promise<string[]> {
   const selected = new Set(auditIds);
   if (selected.size === 0) return [];
-  const key = storageKey(userId);
+  const key = auditHistoryStorageKey(userId);
   return queueWrite(key, async () => {
     const stored = (await chrome.storage.local.get(key))[key] as unknown;
     if (!Array.isArray(stored)) return [];

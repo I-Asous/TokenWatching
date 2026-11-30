@@ -108,3 +108,32 @@ test("Insert into chat is the person's own click: no auto-fill setting is read, 
   // this stand-in editor can't be edited, which shows the replacement was attempted without a preference check
   assert.equal(send({ action: "insert_prompt_text", target: "claude", promptText: "Shorter" }).reason, "unsupported-editor");
 });
+
+test("Chrome commands open the panel in the supplied window and clean the active tab when the event omits it", async () => {
+  let onCommand;
+  const opened = [];
+  const sent = [];
+  globalThis.chrome = {
+    commands: { onCommand: { addListener: (callback) => { onCommand = callback; } } },
+    runtime: { onMessage: { addListener() {} } },
+    sidePanel: { setPanelBehavior: async () => {}, open: async (options) => { opened.push(options); } },
+    tabs: { query: async (query) => {
+      assert.deepEqual(query, { active: true, lastFocusedWindow: true });
+      return [{ id: 42 }];
+    }, sendMessage: async (id, message) => { sent.push([id, message]); } },
+  };
+  const { outputFiles } = buildSync({
+    entryPoints: [new URL("../src/background.ts", import.meta.url).pathname],
+    bundle: true, format: "cjs", write: false,
+    external: ["@clerk/chrome-extension/client", "./orchestrator"],
+    define: { "import.meta.env.VITE_CLERK_PUBLISHABLE_KEY": '""', "import.meta.env.VITE_API_URL": '""' },
+  });
+  new Function("module", "require", outputFiles[0].text)({ exports: {} }, () => ({}));
+  onCommand("open-panel", { id: 7, windowId: 2 });
+  onCommand("open-panel", { id: 7 });
+  assert.deepEqual(opened, [{ windowId: 2 }, { tabId: 7 }]);
+  onCommand("clean-draft", { id: 7 });
+  onCommand("clean-draft");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [[7, { action: "clean_now" }], [42, { action: "clean_now" }]]);
+});
