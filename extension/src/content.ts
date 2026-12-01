@@ -1,6 +1,7 @@
 import { getPromptTarget, readPromptText, replacePromptText } from "./promptCapture";
 import { loadPreferences } from "./settings";
 import { mountChip, type Chip } from "./chip";
+import { readSelectedModel } from "./modelDetect";
 
 type PromptRequest = { action?: string; target?: string; pageUrl?: string; promptText?: string; expectedPromptText?: string };
 
@@ -42,7 +43,8 @@ chrome.runtime.onMessage.addListener((request: PromptRequest, _sender, sendRespo
   // Keep the old action working while existing popup/content-script versions reload.
   if (request.action !== "get_prompt_text" && request.action !== "get_chatgpt_text") return;
   const target = getPromptTarget(window.location.href);
-  if (target) sendResponse({ promptText: readPromptText(document, target), target, pageUrl: window.location.href });
+  if (target) sendResponse({ promptText: readPromptText(document, target), target, pageUrl: window.location.href,
+    model: readSelectedModel(document, target) });
 });
 
 // ---- the token chip, and the live draft for the side panel ----
@@ -65,18 +67,24 @@ if (pageTarget && typeof document.addEventListener === "function" && chrome.stor
     else if (!chip) chip = mountChip(pageTarget);
   });
 
-  // The side panel follows what's typed here, so it opens on the same draft without "pull from chat"
+  // The side panel follows what's typed here, and the model picked, so it opens on the same draft without "pull
+  // from chat". Picking a model is clicks, not typing, so a click checks again too
   let lastSent = "";
+  let lastModel: string | null = null;
   let draftTimer: ReturnType<typeof setTimeout> | undefined;
-  document.addEventListener("input", () => {
+  const sendDraft = () => {
     clearTimeout(draftTimer);
     draftTimer = setTimeout(() => {
       if (document.visibilityState !== "visible") return;
       const promptText = readPromptText(document, pageTarget);
-      if (promptText === lastSent) return;
+      const model = readSelectedModel(document, pageTarget);
+      if (promptText === lastSent && model === lastModel) return;
       lastSent = promptText;
+      lastModel = model;
       // nobody listening (panel closed) is fine
-      void chrome.runtime.sendMessage({ action: "draft_changed", target: pageTarget, promptText }).catch(() => {});
+      void chrome.runtime.sendMessage({ action: "draft_changed", target: pageTarget, promptText, model }).catch(() => {});
     }, 400);
-  }, true);
+  };
+  document.addEventListener("input", sendDraft, true);
+  document.addEventListener("click", sendDraft, true);
 }

@@ -10,8 +10,8 @@ type OptimizedResult = { wasOptimized: boolean; finalPrompt: string; error?: str
 // unreachable: it is, but the content script didn't answer (the page was open before the extension loaded, so it
 // needs a refresh) or the answer was for another site
 export type ChatDraft =
-  | { status: "pulled"; target: PromptTarget; promptText: string }
-  | { status: "empty"; target: PromptTarget }
+  | { status: "pulled"; target: PromptTarget; promptText: string; model: string | null }
+  | { status: "empty"; target: PromptTarget; model: string | null }
   | { status: "unsupported" }
   | { status: "unreachable"; target: PromptTarget };
 
@@ -28,7 +28,8 @@ export async function pullChatDraft(): Promise<ChatDraft> {
       return { status: "unreachable", target };
     }
     const promptText = capture.promptText.trim();
-    return promptText ? { status: "pulled", target, promptText } : { status: "empty", target };
+    const model = typeof capture.model === "string" ? capture.model : null;
+    return promptText ? { status: "pulled", target, promptText, model } : { status: "empty", target, model };
   } catch {
     return target ? { status: "unreachable", target } : { status: "unsupported" };
   }

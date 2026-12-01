@@ -189,7 +189,7 @@ test("Clean runs only the free cleanup: no AI pass and no API key needed", async
   const result = { ...firstResult, vagueness: { level: "clear", questions: [] }, canOptimizeFurther: true };
   const app = chatbox([result]);
   await app.clean();
-  assert.deepEqual(app.requests[0], { prompt: original, target: "chatgpt", context: [], optimizeFurther: false });
+  assert.deepEqual(app.requests[0], { prompt: original, target: "chatgpt", model: null, context: [], optimizeFurther: false });
   assert.deepEqual(app.results(), [result.finalPrompt]);
   assert.equal(app.traces()[0][0].label, "Cleanup");
   assert.deepEqual(app.applied, [result]);
@@ -386,7 +386,7 @@ test("Reoptimize submits the displayed result as a new turn and retains uploaded
   const nextFile = { name: "next.pdf", size: 12, lastModified: 2 };
   app.attach([nextFile]);
   await app.reoptimize();
-  assert.deepEqual(app.requests[1], { prompt: first.finalPrompt, target: "chatgpt", context, optimizeFurther: true });
+  assert.deepEqual(app.requests[1], { prompt: first.finalPrompt, target: "chatgpt", model: null, context, optimizeFurther: true });
   assert.deepEqual(app.results(), [first.finalPrompt, second.finalPrompt]);
   assert.equal(app.conversationLayout().turns, 2);
   assert.equal(app.conversationLayout().draft, "My next, unrelated prompt.");

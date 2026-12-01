@@ -27,8 +27,8 @@ class FakeRun:  # pylint: disable=too-few-public-methods
     draft = None
 
     def __init__(self, user_id, prompt, target, context, llm, on_stage, api_key=None, input_token_rate=None,  # pylint: disable=too-many-arguments
-                 conversation=None, prompt_id=None, on_draft=None, defer_saves=False):
-        self.user_id, self.llm, self.api_key, self.on_stage = user_id, llm, api_key, on_stage
+                 conversation=None, prompt_id=None, on_draft=None, defer_saves=False, model=None):
+        self.user_id, self.llm, self.api_key, self.on_stage, self.model = user_id, llm, api_key, on_stage, model
         self.input_token_rate, self.conversation, self.prompt_id = input_token_rate, conversation, prompt_id
         self.on_draft, self.defer_saves, self.flushed = on_draft, defer_saves, 0
         FakeRun.runs.append(self)
@@ -168,3 +168,19 @@ def test_conversation_is_forwarded(client, fake_run):
     [run] = fake_run.runs
     assert [(message.role, message.content) for message in run.conversation] == [
         ("assistant", "Quick question."), ("user", "My team")]
+
+
+# the model picked on the site reaches the run; one from the other site (a stale page) is dropped, not an error
+@pytest.mark.parametrize("prompt,model", [
+    ({"prompt": "hi", "target": "claude", "model": "claude-opus-5-5"}, "claude-opus-5-5"),
+    ({"prompt": "hi", "target": "chatgpt", "model": "gpt-5"}, "gpt-5"),
+    ({"prompt": "hi", "target": "chatgpt", "model": "claude-opus-5-5"}, None),
+    ({"prompt": "hi", "target": "claude", "model": None}, None),
+    ({"prompt": "hi", "target": "claude"}, None),
+])
+def test_model_is_forwarded(client, fake_run, prompt, model):
+    with client.websocket_connect(URL, headers=ORIGIN) as ws:
+        ws.send_json({"token": make_token(), **prompt})
+        while ws.receive_json()["stage"] != "done":
+            pass
+    assert [run.model for run in fake_run.runs] == [model]

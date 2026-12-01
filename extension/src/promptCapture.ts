@@ -4,6 +4,9 @@ export type CapturedPrompt = {
   promptText: string;
   target: PromptTarget;
   pageUrl: string;
+  // the model picked in the site's model menu (modelDetect.ts); null when it couldn't be read. Missing from content
+  // scripts loaded before it was added
+  model?: string | null;
 };
 
 export function getPromptTarget(url: string): PromptTarget | null {
