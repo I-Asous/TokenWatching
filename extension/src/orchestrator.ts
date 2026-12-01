@@ -11,6 +11,9 @@ export const MAX_PROMPT_LENGTH = 20_000;
 export type OrchestrationRequest = {
   prompt: string;
   target: string;
+  // the model picked in the chat's model menu (modelDetect.ts), which the backend prices the prompt at and, for
+  // Claude, counts its tokens with; null or missing when it couldn't be read
+  model?: string | null;
   // the chat so far, sent with the original prompt
   conversation?: ChatMessage[];
   optimizeFurther?: boolean;

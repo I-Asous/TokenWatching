@@ -3,6 +3,7 @@
 // shows a live token estimate with Clean (the free cleanup, in place, with Undo) and ✦ (opens the side panel)
 import { findPromptBox, readPromptText, replacePromptText, type PromptTarget } from "./promptCapture";
 import { estimateTokens, formatTokens } from "./tokenEstimate";
+import { modelName, readSelectedModel } from "./modelDetect";
 
 type CleanResult =
   | { ok: true; finalPrompt: string; wasOptimized: boolean; originalTokens: number | null; tokensSaved: number | null; percentSaved: number | null }
@@ -64,7 +65,9 @@ export function mountChip(target: PromptTarget): Chip {
     chip.hidden = !showChip;
     wrap.hidden = !showChip && toast.hidden;
     if (wrap.hidden) return;
-    count.textContent = busy ? "cleaning…" : `≈ ${formatTokens(tokens)} tokens`;
+    // the picked model, when it can be read, so it's clear which one the count and cost are for
+    const model = readSelectedModel(document, target);
+    count.textContent = busy ? "cleaning…" : `≈ ${formatTokens(tokens)} tokens${model ? ` · ${modelName(model)}` : ""}`;
     const rect = editor.getBoundingClientRect();
     wrap.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
     wrap.style.bottom = `${Math.max(8, window.innerHeight - rect.top + 6)}px`;
@@ -113,7 +116,8 @@ export function mountChip(target: PromptTarget): Chip {
     cleanButton.disabled = true;
     place();
     try {
-      const result = await chrome.runtime.sendMessage({ action: "chip_clean", prompt: original.trim(), target }) as CleanResult | undefined;
+      const result = await chrome.runtime.sendMessage({ action: "chip_clean", prompt: original.trim(), target,
+        model: readSelectedModel(document, target) }) as CleanResult | undefined;
       if (!result) showToast("Token Watching isn't ready. Reload the page.", false);
       else if (!result.ok) {
         showToast(result.reason === "signed-out" ? "Sign in from the Token Watching panel first."

@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 import textstat
 import tiktoken
-from agents.llm.tokens import countTokens, countsLocally, localTokenCount, DEFAULT_TARGET
-from agents.llm.calls import promptTokenPrice
+from agents.llm.tokens import countTokens, countsLocally, localTokenCount, promptModel, DEFAULT_TARGET
+from agents.llm.calls import modelInputPrice, promptTokenPrice
 from agents.analysis.prompt_types import CHECK_TOKEN_RATIO, CHECK_READABILITY, CHECK_ADVERBS
 from agents.analysis.style import findStyle, describeRequirement
 from agents.analysis.vagueness import findOptionalMarkers, findMaterialStart
@@ -264,14 +264,15 @@ def placed(number: int | None) -> tuple[int, ...]:
 * @post
 * 1. With rate_per_1k (USD per 1,000 tokens, the unit the extension's Settings use), the cost is at that rate, so
 *    what's saved matches what the person is shown.
-* 2. Without it, the cost is at config/prices.yaml's prompt token price (llm_calls.promptTokenPrice), the one price
-*    file the pipeline's own call costs and the eval's savings use too. If that file can't be read, the cost is 0.
+* 2. Without it, the cost is at the input price of the model the person picked (tokens.promptModel) when
+*    config/prices.yaml lists it, otherwise at that file's prompt token price (llm_calls.promptTokenPrice), the one
+*    price file the pipeline's own call costs and the eval's savings use too. If that file can't be read, the cost is 0.
 * 3. The unrounded result is returned; callers round when displaying it.
 """
 def estimateCost(token_count: int, rate_per_1k: float | None = None) -> float:
     if rate_per_1k is not None:
         return (token_count / 1000) * rate_per_1k
-    return token_count * (promptTokenPrice() or 0.0)
+    return token_count * (modelInputPrice(promptModel.get()) or promptTokenPrice() or 0.0)
 
 """
 * @brief Blanks out the parts of a prompt whose politeness isn't removable, keeping every offset in place.

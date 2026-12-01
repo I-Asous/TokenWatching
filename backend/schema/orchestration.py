@@ -58,9 +58,20 @@ class OrchestrationRequest(BaseModel):
     # Anthropic key
     apiKey: SecretStr | None = Field(default=None, max_length=200)
     prompt_id: int | None = None
+    # the model picked on the site's model menu, as the extension read it ("claude-opus-5-5", "gpt-5"); missing when
+    # it couldn't be read. Prices the prompt and, for Claude, picks the tokenizer (agents/llm/tokens.py)
+    model: str | None = Field(default=None, max_length=64, pattern=r"^[a-z0-9][a-z0-9.\-]*$")
 
     @model_validator(mode="after")
     def paid_pass_needs_api_key(self):
         if self.optimizeFurther and not self.apiKey:
             raise ValueError("Make it clearer needs your Anthropic API key")
+        return self
+
+    # a model from the other site (a stale page, an old panel) is dropped rather than failing the run: the run then
+    # counts and prices as if none was read
+    @model_validator(mode="after")
+    def model_matches_target(self):
+        if self.model and self.model.startswith("claude-") != (self.target == "claude"):
+            self.model = None
         return self

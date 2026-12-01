@@ -72,7 +72,7 @@ test("content script handles both the generic and legacy capture actions", async
   for (const action of ["get_prompt_text", "get_chatgpt_text"]) {
     let response;
     listener({ action }, {}, (value) => { response = value; });
-    assert.deepEqual(response, { promptText: "Claude draft", target: "claude", pageUrl: "https://claude.ai/new" });
+    assert.deepEqual(response, { promptText: "Claude draft", target: "claude", pageUrl: "https://claude.ai/new", model: null });
   }
   let responded = false;
   listener({ action: "unrelated" }, {}, () => { responded = true; });

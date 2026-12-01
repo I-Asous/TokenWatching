@@ -2,7 +2,9 @@
 
 **See what your prompts cost, and cut the filler for free, in the tools you already use.**
 
-Token Watching is a browser extension for ChatGPT and Claude.ai. Open it on a chat page and it picks up the prompt you're drafting, shows what it costs, and cuts its filler (greetings, request wrappers, closing thanks, repeated sentences) with no LLM call. When you want a clearer prompt, one click ("Make it clearer") runs an AI rewrite that is checked, locally and by a second model, to still ask for the same thing.
+Token Watching is a Chrome extension for ChatGPT and Claude. A small chip above the chat box shows how many tokens your draft is and cleans it in place. The side panel shows the full picture: the token count, what the Auditor flagged, and a cleaned version with its filler cut, all with no LLM call. When you want a clearer prompt, "Make clearer" runs an AI rewrite on your own Anthropic API key. Free local checks and a second model then check that the rewrite still asks for the same thing.
+
+![How a prompt moves through the pipeline](docs/pipeline-flow.gif)
 
 ---
 
@@ -13,7 +15,7 @@ Token Watching is a browser extension for ChatGPT and Claude.ai. Open it on a ch
 | Islam Asous            | Agents & Orchestrator                                                      |
 | Maida Kucevic          | API & Data Layer (routes, DB, cost calc)                                   |
 | Vincenzo Monterosso    | Integration & Infra (CORS, deployment, testing, error handling, user auth) |
-| Alejandro Moya Ramirez | Frontend (extension popup UI/UX) & Data Analysis                           |
+| Alejandro Moya Ramirez | Frontend (extension UI/UX) & Data Analysis                                 |
 
 ---
 
@@ -25,12 +27,14 @@ With the fast emergence of AI Engineering, proper prompting is more important th
 
 Token Watching sits on top of the AI tools people already use (ChatGPT, Claude.ai). For each prompt it:
 
-1. Counts its tokens the way the target model does, and prices them at the rate you set
-2. Cuts the filler for free: local edits that can't change what the prompt asks for, with no LLM call
-3. On request ("Make it clearer"), rewrites the prompt with an AI pass for a clearer, more direct prompt, and checks the rewrite still asks for the same thing (free local checks, then an AI Validator). Secrets and personal data in the prompt (API keys, passwords, emails, phone numbers, card numbers) are swapped for placeholders on this machine before the AI pass sees them, and put back in the result
-4. Optionally puts the result back into the chat box for you to review and send (off by default, in Settings)
+1. Counts its tokens the way the target model does
+2. Cuts the filler for free: local edits that can't change what the prompt asks for, with no LLM call. Enter in the side panel, Clean on the in-page chip, or ⌥⇧K on the chat page
+3. On request ("Make clearer", ⌘Enter), rewrites the prompt with an AI pass for a clearer, more direct prompt, and checks the rewrite still asks for the same thing (free local checks, then an AI Validator). The AI pass runs on the Anthropic API key you add in Settings. Secrets and personal data in the prompt (API keys, passwords, emails, phone numbers, card numbers) are swapped for placeholders on this machine before the AI pass sees them, and put back in the result
+4. Lets you reply to the result: answer the questions it asks about a vague prompt, or say what to change, and it runs again with your reply. Files can be attached to a prompt: they're saved with it, and the AI pass is told their names (not their contents) so it keeps "this file" pointing at them
+5. Optionally puts the result back into the chat box for you to review and send (off by default, in Settings)
+6. Keeps every run in Activity: search it, run a past prompt again, and see which audit issues come up most
 
-The same tools work outside the browser too: an [MCP server](mcp_server/README.md) exposes token counting, the audit, the free cleanup and "Make it clearer" to Claude Desktop, Claude Code, VS Code / GitHub Copilot, Cursor and any other MCP client.
+The same tools work outside the browser too: an [MCP server](mcp_server/README.md) exposes token counting, the audit, the free cleanup and the AI rewrite (`clarify_prompt`) to Claude Desktop, Claude Code, VS Code / GitHub Copilot, Cursor and any other MCP client.
 
 ### What saves money, and what doesn't
 
@@ -43,18 +47,18 @@ The AI pass is offered for clarity, not as a saving. Its own Claude calls cost m
 ## How It Works
 
 ```
-Extension popup opened on ChatGPT / Claude.ai
+Side panel or in-page chip on ChatGPT / Claude.ai
         │  content script reads the draft from the chat box
         ▼
-  WebSocket /orchestrator/ws  (Clerk token, live stage updates)
+  WebSocket /orchestrator/ws  (Clerk token, your API key for the AI pass, live stage updates)
         │
         ▼
   runPipeline ── prompt types ── Auditor (rule checks) ── vagueness report
         │
         ▼
-  Local rewrite (free) ───────────────► result, with "Make it clearer" offered when the AI pass could do more
+  Local rewrite (free) ───────────────► result, with "Make clearer" offered when the AI pass could do more
         │
-        │  "Make it clearer" (optimizeFurther = true)
+        │  "Make clearer" (optimizeFurther = true)
         ▼
   Agent 2: Optimizer ── submit_rewrite(edits) ──┐
         ▲                                       ▼
@@ -64,8 +68,10 @@ Extension popup opened on ChatGPT / Claude.ai
         └───────────────────────────────────────┘
         │ accepted                  (up to 4 Optimizer turns and 2 Validator reviews;
         ▼                            if nothing passes, the free result is kept)
-  Result + every attempt saved to Supabase → shown in the popup (History, Stats)
+  Result + every attempt saved to Supabase → shown in the side panel (home, Activity)
 ```
+
+The animation at the top walks one prompt through these stages. The Auditor and local-rewrite results in it are real output for that prompt. The Optimizer drafts and Validator verdicts are illustrative.
 
 Every run is saved: the prompt, the run and its stages, the audit and its issues, each rewrite draft, each validation, and each Claude call with its tokens, cost and latency.
 
@@ -73,12 +79,12 @@ Every run is saved: the prompt, the run and its stages, the audit and its issues
 
 The Optimizer and the Validator use Claude Haiku 5.5. The Auditor no longer makes an LLM call of its own, and the Overseer never makes one: it runs offline and only re-runs the Validator to check a lesson.
 
-| Agent                      | Role |
-| -------------------------- | ---- |
-| **1. The Auditor**   | Counts tokens for the target LLM and flags waste with free rule checks: politeness and filler (counted in removable tokens), wordy phrases with a shorter form, a length asked for twice in different words, extra blank lines, token-to-word ratio, readability (textstat), adverb padding and repeated sentences (spaCy). Never calls an LLM |
-| **2. The Optimizer** | A tool-using agent. It sees the prompt as numbered sentences and replies with edits to them (delete or replace words), not a rewritten prompt, so it pays output tokens only for what changes and every sentence it doesn't name is kept byte for byte. It's given the Auditor's issues, the prompt type's rules and a list of what the prompt must keep. Three tools: `submit_rewrite`, `use_local_rewrite` (accept the free rewrite) and `ask_user` (clarifying questions for a vague prompt). A refused submission comes back with every problem listed, and it fixes them in the same conversation |
-| **3. The Validator** | Compares the original and the rewrite and returns a structured verdict: what was lost, a score from 1 to 10, and a reason. Passes at 6 (7 for security and code prompts). Not called when a rewrite only deleted filler, or only deleted words it still says elsewhere |
-| **4. The Overseer** | Teaches the Validator from its mistakes, offline (`scripts/overseer/oversee.py`). It reads the Validator's saved verdicts on the labeled calibration pairs, groups the wrong ones (a missed added requirement, a rejected good dedupe...), and writes a lesson for the biggest group: a fixed rule and one labeled example. The lesson is kept only if the Validator, shown it, fixes mistakes in that group without lowering the held-out catch rate or raising its false alarms. Kept lessons (`config/lessons.jsonl`) are added to later Validator calls, at most two picked by word overlap, for a few hundred extra input tokens. `VALIDATOR_LESSONS=off` turns them off. Its Validator calls are capped (`--max-calls`, `--budget-usd`) and cached, and `--dry-run` makes none. Its free tools (list and inspect mistakes, generate more labeled pairs, read real verdicts, run the local judges) are an MCP server, `mcp_server/overseer.py`, so an agent such as Claude Code can decide what to look at. It runs daily on GitHub Actions (`.github/workflows/overseer-daily.yml`), learning from newly generated pairs and merging its own PR when every guard passes |
+| Agent                      | Role                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. The Auditor**   | Counts tokens for the target LLM and flags waste with free rule checks: politeness and filler (counted in removable tokens), wordy phrases with a shorter form, a length asked for twice in different words, extra blank lines, token-to-word ratio, readability (textstat), adverb padding and repeated sentences (spaCy). Never calls an LLM                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| **2. The Optimizer** | A tool-using agent. It sees the prompt as numbered sentences and replies with edits to them (delete or replace words), not a rewritten prompt, so it pays output tokens only for what changes and every sentence it doesn't name is kept byte for byte. It's given the Auditor's issues, the prompt type's rules and a list of what the prompt must keep. Three tools: `submit_rewrite`, `use_local_rewrite` (accept the free rewrite) and `ask_user` (clarifying questions for a vague prompt). A refused submission comes back with every problem listed, and it fixes them in the same conversation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| **3. The Validator** | Compares the original and the rewrite and returns a structured verdict: what was lost, a score from 1 to 10, and a reason. Passes at 6 (7 for security and code prompts). Not called when a rewrite only deleted filler, or only deleted words it still says elsewhere                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **4. The Overseer**  | Teaches the Validator from its mistakes, offline (`scripts/overseer/oversee.py`). It reads the Validator's saved verdicts on the labeled calibration pairs, groups the wrong ones (a missed added requirement, a rejected good dedupe...), and writes a lesson for the biggest group: a fixed rule and one labeled example. The lesson is kept only if the Validator, shown it, fixes mistakes in that group without lowering the held-out catch rate or raising its false alarms. Kept lessons (`config/lessons.jsonl`) are added to later Validator calls, at most two picked by word overlap, for a few hundred extra input tokens. `VALIDATOR_LESSONS=off` turns them off. Its Validator calls are capped (`--max-calls`, `--budget-usd`) and cached, and `--dry-run` makes none. Its free tools (list and inspect mistakes, generate more labeled pairs, read real verdicts, run the local judges) are an MCP server, `mcp_server/overseer.py`, so an agent such as Claude Code can decide what to look at. It runs daily on GitHub Actions (`.github/workflows/overseer-daily.yml`), learning from newly generated pairs and merging its own PR when every guard passes |
 
 ### Prompt Types
 
@@ -101,11 +107,15 @@ The local checks only parse English, so a prompt in another language gets the fr
 
 ### The Local Rewrite
 
-The extension's default response (`agents/rewrite/local.py`). It deletes the greeting, the request wrapper and the closing thanks, word-for-word repeated sentences, extra blank lines and repeated punctuation, and shortens wordy phrases ("in order to" → "to"). "Please, could you kindly write a story? Thanks!" becomes "Write a story." Only the edges of a prompt or sentence are cut, and a wrapper only goes before a verb that clearly asks for something, so "Can you freeze cooked rice?" and "How do I say thank you in Japanese?" stay as they are. The result must pass the local checks above. The AI pass runs only when the person clicks "Make it clearer", and the free result is what comes back if no AI rewrite passes.
+The extension's default response (`agents/rewrite/local.py`). It deletes the greeting, the request wrapper and the closing thanks, word-for-word repeated sentences, extra blank lines and repeated punctuation, and shortens wordy phrases ("in order to" → "to"). "Please, could you kindly write a story? Thanks!" becomes "Write a story." Only the edges of a prompt or sentence are cut, and a wrapper only goes before a verb that clearly asks for something, so "Can you freeze cooked rice?" and "How do I say thank you in Japanese?" stay as they are.
+
+It also deletes a sentence that only repeats a tone, wording, length or format requirement another sentence already states (`consolidateRepeatedRequirements`): in "Make it funny. It must be under 500 words. Make it funny and lighthearted.", the first "Make it funny." goes. A sentence is cut only when every word in it is still asked for elsewhere, never the first sentence, and never when a sentence left behind would point back at it ("…too long either.").
+
+The result must pass the local checks above. The AI pass runs only when the person clicks "Make clearer", and the free result is what comes back if no AI rewrite passes.
 
 ### Vague Prompts
 
-`agents/analysis/vagueness.py` rates how vague a prompt is ("fix this" with nothing attached, "make it better") and suggests clarifying questions. The Optimizer never fills a gap with a guess: it keeps the prompt as vague as it was, or calls `ask_user`. The API takes the answers back (`answers` on the request) and works them into the rewrite. The extension shows the questions under a vague result with a field for each (`ClarifyingQuestions.tsx`). Answering sends the original prompt again with every answer so far: with an Anthropic API key the AI rewrite works them in, and without one the free pass adds them to the end of the prompt ("Make it clearer" can still work them in later). When the AI rewrite asks its own questions (`needsClarification`), they get the same fields.
+`agents/analysis/vagueness.py` rates how vague a prompt is ("fix this" with nothing attached, "make it better") and suggests clarifying questions. The Optimizer never fills a gap with a guess: it keeps the prompt as vague as it was, or calls `ask_user`. The API takes the answers back (`answers` on the request) and works them into the rewrite. The side panel shows the questions as blanks placed on the words of the prompt they're about (`QuestionBlanks.tsx`, `clarify.ts`), with a reply box under the result (`ChatReply.tsx`) for answering them, skipping them, or saying what else to change. A reply sends the original prompt again with the conversation so far: with an Anthropic API key the AI rewrite works it in, and without one the free pass adds the answers to the end of the prompt ("Make clearer" can still work them in later). When the AI rewrite asks its own questions (`needsClarification`), they get the same blanks.
 
 ### Token Counting and Cost
 
@@ -125,18 +135,17 @@ The extension's default response (`agents/rewrite/local.py`). It deletes the gre
 
 The pipeline is measured on `evals/prompts.jsonl`: 1,000 labeled English prompts built by `scripts/build_eval_set.py` from hand-written sources in `evals/sources/` (filler, code, constraints, negation, pasted data, injection, vague prompts and more). Results are in `evals/results/` (one `.jsonl` per run plus a `.summary.json`).
 
-- **`scripts/eval_baseline.py`** runs every case through the full pipeline (real Claude calls) and reports outcomes, tokens saved, Validator pass rates, Optimizer turns, latency and cost. `--answers N` also sends prompts to an answering model to measure what a rewrite does to the answer. Latest run, `phase7-edits`: 392 of 1,000 prompts changed (100 by the AI pass), 11.6% of all tokens saved, $0.084 of Claude calls for the whole set.
+- **`scripts/eval_baseline.py`** runs every case through the full pipeline (real Claude calls) and reports outcomes, tokens saved, Validator pass rates, Optimizer turns, latency and cost. `--answers N` also sends prompts to an answering model to measure what a rewrite does to the answer. `--judge N` has the Opus 5.5 judge check N rewrites for lost meaning. Latest run, `phase13`: 466 of 1,000 prompts changed (413 by the free cleanup, 53 by the AI pass), 24 vague prompts answered with questions, 4,305 of 29,351 tokens saved (15%), 99% of judged rewrites kept their meaning, $0.034 of Claude calls for the whole set, 3.1 s median latency when the AI pass runs. The free cleanup alone (`q1-free-consolidate`) saves 3,434 of those tokens.
 - **`scripts/calibrate_judges.py`** makes known-good and known-bad rewrites (dropped constraint, flipped negation, changed number, added requirement...) and measures how often each check catches the bad ones and wrongly rejects the good ones. `scripts/report_calibration.py` turns a run into a PDF. Latest run (`calibration-large-nli`, 298 pairs):
-
-  | Check | Catches bad rewrites | Rejects good ones | Cost |
-  | --- | --- | --- | --- |
-  | Lock check alone (local) | 79% | 17% | free |
-  | Validator alone (Haiku 5.5) | 88% | 3% | $0.04 |
-  | The pipeline's gate (local checks, then the Validator; replayed with the current split) | 96% | 5% | $0.02 |
-  | Independent judge (Opus 5.5, evals only) | 99% | 1% | $2.08 |
-  | NLI cross-encoder (local, evals only) | 98% | 40% | free |
-  | Embedding similarity (local, evals only) | 55% | 28% | free |
-  | Jev (TypeSafe, evals only) | 98% | 21% | $0.01 |
+  | Check                                                                                   | Catches bad rewrites | Rejects good ones | Cost  |
+  | --------------------------------------------------------------------------------------- | -------------------- | ----------------- | ----- |
+  | Lock check alone (local)                                                                | 79%                  | 17%               | free  |
+  | Validator alone (Haiku 5.5)                                                             | 88%                  | 3%                | $0.04 |
+  | The pipeline's gate (local checks, then the Validator; replayed with the current split) | 96%                  | 5%                | $0.02 |
+  | Independent judge (Opus 5.5, evals only)                                                | 99%                  | 1%                | $2.08 |
+  | NLI cross-encoder (local, evals only)                                                   | 98%                  | 40%               | free  |
+  | Embedding similarity (local, evals only)                                                | 55%                  | 28%               | free  |
+  | Jev (TypeSafe, evals only)                                                              | 98%                  | 21%               | $0.01 |
 
 ---
 
@@ -147,11 +156,14 @@ TokenWatching/
 ├── .github/
 │   ├── workflows/
 │   │   ├── ci.yml              # Pylint + pytest (Python 3.12–3.14), dashboard lint/build, extension build and packaging
-│   │   ├── release.yml         # Tag v* → validates version, publishes GitHub Release with extension zip
+│   │   ├── release.yml         # Tag v* → builds the extension, checks the tag matches manifest.json, publishes a GitHub Release with the zip
+│   │   ├── overseer-daily.yml  # Daily Overseer run: new labeled pairs, a lesson if it passes every guard, its own PR
 │   │   └── validator-live.yml  # Live Validator tests against the real Claude API (manual / on main)
 │   └── dependabot.yml          # Weekly dependency update PRs (pip, npm, Actions)
 │
-├── mcp_server/                 # MCP server (stdio): count_tokens, audit_prompt, clean_prompt, clarify_prompt
+├── docs/pipeline-flow.gif      # The pipeline animation at the top of this README
+├── mcp_server/                 # server.py: count_tokens, audit_prompt, clean_prompt, clarify_prompt (stdio)
+│                               # overseer.py: the Overseer's free tools for an agent such as Claude Code
 ├── agents/                     # Agent pipeline (Python), one package per pipeline role (agents/README.md)
 │   ├── pipeline/               # orchestrator.py: runPipeline(); hooks.py: how the backend saves each stage; results.py
 │   ├── audit/                  # Agent 1, auditor.py: token count, rule checks (filler, wordy phrases, textstat, spaCy), severity
@@ -169,22 +181,26 @@ TokenWatching/
 │   ├── main.py                 # App entry point (uvicorn main:app)
 │   ├── auth.py                 # Clerk token verification, CORS origins
 │   ├── routes/                 # /orchestrator (POST and /ws), /prompts, /optimized-prompts, /prompt-w-optimized,
-│   │                           # /audits, /validations, /contexts, /prompts/guest-prompt
+│   │                           # /audits, /validations, /contexts (attachments and their upload URLs), /users/stats
 │   ├── service/                # RunOrchestrator: runs the pipeline and saves every stage to Supabase
 │   ├── repository/             # Supabase queries
 │   └── schema/                 # Pydantic models
 │
-├── extension/                  # Chrome extension (MV3): React + TypeScript popup, built with Vite + @crxjs/vite-plugin
-│   ├── manifest.json           # Extension manifest
+├── extension/                  # Chrome extension (MV3): React + TypeScript side panel, built with Vite + @crxjs/vite-plugin
+│   ├── manifest.json           # Extension manifest (side panel, ⌥⇧O / ⌥⇧K commands)
 │   ├── src/
-│   │   ├── main.tsx, App.tsx   # Entry point (ClerkProvider, theming) and popup views
+│   │   ├── main.tsx, App.tsx   # Entry point (ClerkProvider, theming) and panel views
+│   │   ├── background.ts       # Service worker: opens the side panel, runs the keyboard commands, cleans for the chip
 │   │   ├── content.ts          # Content script on ChatGPT / Claude.ai: reads and fills the chat box
+│   │   ├── chip.ts             # The token chip above the chat box (live estimate, Clean with Undo, ✦ opens the panel)
 │   │   ├── promptCapture.ts    # Finding the chat box and replacing its text
 │   │   ├── orchestrator.ts     # WebSocket client for /orchestrator/ws
-│   │   ├── autoApply.ts        # Optional fill of the result into the chat box
-│   │   ├── api.ts, pricing.ts, settings.ts, promptDiff.ts, context.ts
-│   │   ├── pages/              # Chatbox, History, Stats, Settings, Login
-│   │   └── components/         # Navbar, PromptCost, ValidationScore, RemovedPromptText, ...
+│   │   ├── api.ts              # Backend calls; adds your Anthropic API key to "Make clearer" requests
+│   │   ├── settings.ts         # Preferences (strictness, auto-apply, token chip) and the API key
+│   │   ├── context.ts          # File attachments uploaded as context
+│   │   ├── autoApply.ts, clarify.ts, promptDiff.ts, sessionTurns.ts, tokenEstimate.ts, ...
+│   │   ├── pages/              # Chatbox (home), Activity, Settings, Login
+│   │   └── components/         # AuditFindings, ChatReply, QuestionBlanks, PipelineTrace, ApiKeySettings, Shortcuts, ...
 │   └── tests/                  # node --test unit tests
 │
 ├── dashboard/                  # React + TypeScript (Vite), Clerk: currently the Google sign-in hand-off for the extension
@@ -202,10 +218,14 @@ TokenWatching/
 │   ├── report_calibration.py   # PDF report of a calibration run
 │   ├── judge.py, jev_judge.py, embed_judge.py, nli_judge.py   # Eval-only judges
 │   ├── calibrate_claude_tokens.py   # Measures the Claude-to-o200k token ratio
-│   └── package_extension.py    # Validates manifest.json and zips the extension
+│   ├── overseer/               # oversee.py (the Overseer's loop) and tools.py (what the MCP server exposes)
+│   └── package_extension.py    # Validates manifest.json and zips the whole build output (extension/dist)
 │
 ├── tests/                      # pytest: agents, backend (auth, CORS, access control, websocket), eval scripts
-├── config/prices.yaml          # Per-model prices and cache/batch modifiers
+├── config/
+│   ├── prices.yaml             # Per-model prices and cache/batch modifiers
+│   ├── lessons.jsonl           # The Overseer's kept lessons for the Validator
+│   └── optimizer-lessons.jsonl # Lessons for the Optimizer
 ├── Dockerfile                  # Backend image (Python 3.13, uvicorn, spaCy model and cmudict baked in, non-root user)
 ├── requirements.txt            # Runtime deps (anthropic, tiktoken, spacy, textstat, fastapi, supabase, ...)
 ├── requirements-dev.txt        # + pylint, pytest, langsmith, eval-only judges and report deps
@@ -238,12 +258,11 @@ To run an agent file on its own, run it as a module from the repo root (e.g. `py
 
 The backend reads `.env` from the repo root:
 
-| Variable | Used for |
-| --- | --- |
-| `ANTHROPIC_API_KEY` | The Optimizer, the Validator and Claude token counts (export it in the shell for the agents and scripts: they don't load `.env` themselves) |
-| `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_PUB_KEY` | Supabase clients |
-| `SUPABASE_SECRET_KEY` (or `SUPABASE_SERVICE_ROLE_KEY`) | The backend-only admin client (guest prompts) |
-| `CLERK_JWKS_URL`, `CORS_ALLOWED_ORIGINS` | Optional: token verification and extra allowed origins |
+| Variable                                                 | Used for                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY`                                    | Claude token counts (without it they fall back to the local estimate). The extension's AI pass runs on the key each person adds in Settings, never this one. The scripts and evals do use it for the Optimizer and the Validator (export it in the shell: they don't load `.env` themselves) |
+| `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_PUB_KEY` | Supabase clients                                                                                                                                                                                                                                                                               |
+| `CLERK_JWKS_URL`, `CORS_ALLOWED_ORIGINS`             | Optional: token verification and extra allowed origins                                                                                                                                                                                                                                         |
 
 ```bash
 cd backend && PYTHONPATH=.. uvicorn main:app --reload
@@ -263,16 +282,19 @@ VS Code picks it up from `.vscode/mcp.json`. Claude Desktop and Cursor configs, 
 
 ```bash
 cd extension && npm ci && npm run build    # then load extension/dist as an unpacked extension in Chrome
+python scripts/package_extension.py       # optional: zip extension/dist for the Chrome Web Store
 ```
 
-It talks to `VITE_API_URL` (default `http://127.0.0.1:8000`) and needs `VITE_CLERK_PUBLISHABLE_KEY`.
+It talks to `VITE_API_URL` (default `http://127.0.0.1:8000`) and needs `VITE_CLERK_PUBLISHABLE_KEY`. Click the toolbar icon (or press ⌥⇧O) to open the side panel, and add your Anthropic API key in Settings to use "Make clearer". The free cleanup works without one.
+
+To release, bump `version` in `extension/manifest.json` and push a matching tag (`git tag v1.0.5 && git push origin v1.0.5`). `release.yml` builds the extension with the `VITE_API_URL` and `VITE_CLERK_PUBLISHABLE_KEY` repository variables, checks the tag against the manifest, and attaches the zip to a GitHub Release.
 
 ## Dependency Updates (Dependabot)
 
 [Dependabot](https://docs.github.com/en/code-security/dependabot) checks weekly for newer versions of our dependencies and opens a PR for each update, including release notes. CI runs on these PRs like any other, so a breaking upgrade shows up before it's merged.
 
-| Ecosystem      | Directory      | Notes                                                                |
-| -------------- | -------------- | -------------------------------------------------------------------- |
+| Ecosystem      | Directory      | Notes                                                                 |
+| -------------- | -------------- | --------------------------------------------------------------------- |
 | pip            | `/`          | Python packages in `requirements*.txt`                              |
 | npm            | `/dashboard` | All dashboard updates grouped into a single `dashboard-deps` PR     |
 | GitHub Actions | `/`          | Action versions in `.github/workflows/` (e.g. `actions/checkout`) |
@@ -286,7 +308,7 @@ Configured in [`.github/dependabot.yml`](.github/dependabot.yml). Review and mer
 - **Observability:** OpenTelemetry with the GenAI semantic conventions (OTLP to Jaeger, Grafana, Datadog, Azure Monitor, LangSmith, ...), plus LangSmith and a local SQLite trace store for dev and evals
 - **MCP:** Model Context Protocol server (official `mcp` Python SDK, stdio) exposing the pipeline as tools
 - **Backend:** FastAPI (REST + WebSocket) serving the agent pipeline, Supabase (Postgres, row-level security), Clerk token verification
-- **Extension:** Chrome Manifest V3, React 19 + TypeScript popup, Chart.js, built with Vite + `@crxjs/vite-plugin`
+- **Extension:** Chrome Manifest V3 side panel and content-script chip, React 19 + TypeScript, Chart.js, built with Vite + `@crxjs/vite-plugin`
 - **Auth:** Clerk (`@clerk/chrome-extension` in the extension, `@clerk/react` in the dashboard)
 - **Dashboard:** React 19 + TypeScript (Vite), linted with oxlint
 - **Evals:** Claude Opus 5.5 judge, DeepEval's JevEval (TypeSafe), local bge-m3 embeddings and DeBERTa NLI (sentence-transformers), matplotlib + reportlab reports

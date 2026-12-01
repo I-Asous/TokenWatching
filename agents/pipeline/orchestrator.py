@@ -21,7 +21,7 @@ from agents.analysis.intent import detectIntent, describeIntent
 from agents.analysis.vagueness import clarificationsFor, findVagueness, findOptionalMarkers, VaguenessReport
 from agents.analysis.style import describeStyle
 from agents.analysis.prompt_types import detectPromptTypes, combineProfiles
-from agents.llm.tokens import countTokens, localSaving, localTokenCount, DEFAULT_TARGET
+from agents.llm.tokens import countTokens, countingFor, localSaving, localTokenCount, DEFAULT_TARGET
 
 from agents.pipeline.hooks import OrchestrationHooks
 from agents.pipeline.results import OrchestrationResult
@@ -463,6 +463,9 @@ def acceptLocal(prompt: str, localResult: OptimizationResult, auditResult: Audit
 *    no request starts too close to the deadline or past either cap, and none may run past the deadline. One that
 *    can't start ends the Optimizer's run like a failed call (4): the free result or the original comes back, with
 *    error "Run budget used up: ...".
+* 7c. model is the model the person picked on the site (the extension reads it off the page), or None. A Claude
+*    prompt's tokens are counted with it and its cost priced at it when config/prices.yaml lists it (tokens.countingFor);
+*    otherwise, and for every decision, the run counts and prices as without it.
 * 8. Every Claude request the run makes has the prompt's and the conversation's private values (secrets, emails, phone
 *    numbers..., agents/llm/redaction.py) replaced with placeholders, and the replies get the values back, so the
 *    Optimizer and the Validator never see them. Everything local (audit, edits, lock check, the result) uses the
@@ -474,11 +477,13 @@ def runPipeline(prompt: str, target: str = DEFAULT_TARGET, hook: OrchestrationHo
                 inputTokenRate: float | None = None,
                 attachments: list[str] | None = None,
                 freeResultShown: bool = False,
-                forceOptimizer: bool = False) -> OrchestrationResult:
+                forceOptimizer: bool = False,
+                model: str | None = None) -> OrchestrationResult:
     conversation = conversation or []
     texts = [text for message in conversation for text in (message.content, message.prompt, *message.questions)]
-    with redaction.session(prompt, *texts), runBudget(RunBudget.start(RUN_DEADLINE_SECONDS, RUN_MAX_CALLS,
-                                                                      RUN_MAX_COST_USD)):
+    with redaction.session(prompt, *texts), countingFor(model), runBudget(RunBudget.start(RUN_DEADLINE_SECONDS,
+                                                                                          RUN_MAX_CALLS,
+                                                                                          RUN_MAX_COST_USD)):
         return runStages(prompt, target, hook, conversation, llm, inputTokenRate, attachments, freeResultShown,
                          forceOptimizer)
 

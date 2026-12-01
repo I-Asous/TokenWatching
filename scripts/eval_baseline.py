@@ -85,7 +85,7 @@ DEFAULT_CASES = REPO / "evals" / "prompts.jsonl"
 RESULTS_DIR = REPO / "evals" / "results"
 PRICES_FILE = REPO / "config" / "prices.yaml"
 #Per-process caches runCase clears before each case: token counts, and the local checks' parses by text
-LOCAL_CACHES = (tokens.countClaudeTokens, tokens.estimateTokens, tokens.localTokenCount, intent.parseIntent,
+LOCAL_CACHES = (tokens.countClaudeTokens, tokens.localTokenCount, intent.parseIntent,
                 vagueness.optionalMarkers, auditor.maskProtected)
 #The modules whose Anthropic client makes the pipeline's LLM calls, by the agent name they're recorded under.
 #The Auditor no longer makes its own LLM call (11/4/2026: folded into the Optimizer's own first look, see

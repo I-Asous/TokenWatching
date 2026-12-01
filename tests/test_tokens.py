@@ -32,10 +32,10 @@ class FakeMessages:
 #Every test starts with empty caches --> counts from one test can't leak in nother
 @pytest.fixture(autouse=True)
 def clearCaches():
-    for cached in (tokens.countClaudeTokens, tokens.estimateTokens, tokens.claudeMessageOverhead):
+    for cached in (tokens.countClaudeTokens, tokens.claudeMessageOverhead):
         cached.cache_clear()
     yield
-    for cached in (tokens.countClaudeTokens, tokens.estimateTokens, tokens.claudeMessageOverhead):
+    for cached in (tokens.countClaudeTokens, tokens.claudeMessageOverhead):
         cached.cache_clear()
 
 
@@ -175,3 +175,39 @@ def test_countsLocally():
     assert tokens.countsLocally(tokens.CLAUDE) is False
     with pytest.raises(ValueError):
         tokens.countsLocally("gemini")
+
+#A Claude prompt is counted with the model the person picked, when config/prices.yaml lists it
+def test_claude_count_uses_the_picked_model(fakeClient):
+    messages = fakeClient()
+    with tokens.countingFor("claude-opus-5-5"):
+        assert tokens.countTokens("Write a short story", tokens.CLAUDE) == 4
+    assert {call["model"] for call in messages.calls} == {"claude-opus-5-5"}
+
+#A model the price file doesn't list, or one from the other site, is never sent to the API: the default counts it
+@pytest.mark.parametrize("model", [None, "claude-made-up-9", "gpt-5"])
+def test_claude_count_falls_back_to_the_default_model(fakeClient, model):
+    messages = fakeClient()
+    with tokens.countingFor(model):
+        tokens.countTokens("Write a short story", tokens.CLAUDE)
+    assert {call["model"] for call in messages.calls} == {tokens.CLAUDE_COUNT_MODEL}
+
+#The same text is counted once per model: each model's count is cached on its own
+def test_claude_count_is_cached_per_model(fakeClient):
+    messages = fakeClient()
+    for model in ("claude-opus-5-5", "claude-sonnet-4-6", "claude-opus-5-5"):
+        with tokens.countingFor(model):
+            tokens.countTokens("Write a poem", tokens.CLAUDE)
+    counted = [call["model"] for call in messages.calls if call["messages"][0]["content"] == "Write a poem"]
+    assert counted == ["claude-opus-5-5", "claude-sonnet-4-6"]
+
+#The local estimate divides out the newer tokenizer for a model on the older one; ChatGPT ignores the model
+def test_estimate_follows_the_picked_models_tokenizer():
+    text = "Write a short story about a dragon who learns to read, in about three hundred words."
+    local = tokens.localTokenCount(text)
+    assert tokens.estimateTokens(text, tokens.CLAUDE) == round(local * tokens.CLAUDE_TOKEN_RATIO)
+    with tokens.countingFor("claude-sonnet-4-6"):
+        assert tokens.estimateTokens(text, tokens.CLAUDE) == round(local * tokens.LEGACY_CLAUDE_TOKEN_RATIO)
+    with tokens.countingFor("claude-opus-5-5"):
+        assert tokens.estimateTokens(text, tokens.CLAUDE) == round(local * tokens.CLAUDE_TOKEN_RATIO)
+        assert tokens.estimateTokens(text, tokens.CHATGPT) == local
+    assert tokens.promptModel.get() is None

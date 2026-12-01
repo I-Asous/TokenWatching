@@ -9,6 +9,7 @@ import ChatReply from "../components/ChatReply";
 import QuestionBlanks from "../components/QuestionBlanks";
 import ValidationScore from "../components/ValidationScore";
 import type { PromptTarget } from "../promptCapture";
+import { modelName } from "../modelDetect";
 import { autoApplyResult, insertIntoChat, prepareAutoApply, pullChatDraft, type PromptSource } from "../autoApply";
 import { loadApiKey } from "../settings";
 import PipelineTrace from "../components/PipelineTrace";
@@ -28,6 +29,8 @@ type ChatTurn = {
   prompt: string;
   submittedPrompt: string;
   target: PromptTarget;
+  // the model picked in the chat when this prompt was sent; missing on turns saved before it was read
+  model?: string | null;
   result: string | null;
   status: "processing" | "complete" | "error";
   wasOptimized: boolean | null;
@@ -137,6 +140,8 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
   const [fileNotices, setFileNotices] = useState<string[]>([]);
   const [chatTarget, setChatTarget] = useState<PromptTarget | null>(null);
   const [target, setTarget] = useState<PromptTarget>("chatgpt");
+  // the model picked in the linked chat's model menu, null when it can't be read or nothing is linked
+  const [model, setModel] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [sendMessage, setSendMessage] = useState("");
   const [sendError, setSendError] = useState("");
@@ -170,17 +175,19 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
   useEffect(() => {
     function link() {
       void pullChatDraft().then((draft) => {
-        if (draft.status === "unsupported") { setChatTarget(null); return; }
+        if (draft.status === "unsupported") { setChatTarget(null); setModel(null); return; }
         setChatTarget(draft.target);
         setTarget(draft.target);
+        if (draft.status !== "unreachable") setModel(draft.model);
         if (draft.status === "pulled" && !edited.current) setPromptValue(draft.promptText);
       });
     }
-    function onMessage(message: { action?: string; target?: PromptTarget; promptText?: string }, sender?: chrome.runtime.MessageSender) {
+    function onMessage(message: { action?: string; target?: PromptTarget; promptText?: string; model?: string | null }, sender?: chrome.runtime.MessageSender) {
       if (message?.action !== "draft_changed" || !message.target || typeof message.promptText !== "string") return;
       if (sender?.tab && !sender.tab.active) return;
       setChatTarget(message.target);
       setTarget(message.target);
+      setModel(typeof message.model === "string" ? message.model : null);
       if (!edited.current) setPromptValue(message.promptText.trim());
     }
     link();
@@ -253,6 +260,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     edited.current = false;
     const draft = await pullChatDraft();
     const site = draft.status !== "unsupported" && draft.target === "claude" ? "Claude" : "ChatGPT";
+    if (draft.status === "pulled" || draft.status === "empty") setModel(draft.model);
     if (draft.status === "pulled") {
       setTarget(draft.target);
       setPromptValue(draft.promptText);
@@ -262,6 +270,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
       setSendError(`Couldn't read the ${site} chat box. Refresh the page and try again.`);
     } else {
       setChatTarget(null);
+      setModel(null);
       setSendError("Open ChatGPT or Claude to link your draft.");
     }
   }
@@ -294,6 +303,8 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     if (isSending) return;
     const txtPrompt = (previousTurn?.result ?? promptValue).trim();
     const promptTarget = previousTurn?.target ?? target;
+    // a rerun keeps the model its prompt was sent for; a typed prompt only takes the chat's model for the chat's site
+    const promptModel = previousTurn ? previousTurn.model ?? null : chatTarget === promptTarget ? model : null;
     if (!txtPrompt) {
       setSendError("Enter a prompt first.");
       setSendMessage("");
@@ -315,7 +326,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     if (pass === "ai") cancels.current.set(turnId, cancel);
     setTurns((previousTurns) => [
       ...previousTurns,
-      { id: turnId, pass, prompt: txtPrompt, submittedPrompt: txtPrompt, target: promptTarget, result: null, status: "processing",
+      { id: turnId, pass, prompt: txtPrompt, submittedPrompt: txtPrompt, target: promptTarget, model: promptModel, result: null, status: "processing",
         wasOptimized: null, optimizationMessage: null, details: null, stage: null,
         optimizingFurther: false, furtherDetails: null, furtherMessage: null,
         promptSource: null, applyMessage: null, thread: [], questions: [], clarifications: [], context: previousTurn?.context ?? [],
@@ -341,7 +352,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
         setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, context } : turn));
       }
       // the free cleanup is shown as soon as the backend has it, while the AI rewrite still runs
-      const result = await runOrchestrator({ prompt: txtPrompt, target: promptTarget, context, optimizeFurther: pass === "ai" },
+      const result = await runOrchestrator({ prompt: txtPrompt, target: promptTarget, model: promptModel, context, optimizeFurther: pass === "ai" },
         (stage) => recordStage(turnId, stage),
         (draft) => setTurns((current) => current.map((turn) => turn.id === turnId && turn.status === "processing"
           ? { ...turn, result: draft.finalPrompt } : turn)),
@@ -418,7 +429,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
         traceRuns: [...item.traceRuns, startPipelineRun("Chat reply")] } : item));
     try {
       const result = await runOrchestrator(
-        { prompt: turn.prompt, target: turn.target, conversation: thread, context: turn.context,
+        { prompt: turn.prompt, target: turn.target, model: turn.model ?? null, conversation: thread, context: turn.context,
           ...(turn.promptId ? { prompt_id: turn.promptId } : {}), optimizeFurther: true },
         (stage) => recordStage(turnId, stage), undefined, cancel.signal);
       setOffline(false);
@@ -582,7 +593,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     <main className="view home">
       {chatTarget
         ? <div className="row"><div className="split">
-            <span>● {siteName(chatTarget)}</span>
+            <span>● {siteName(chatTarget)}{model ? ` · ${modelName(model).toLowerCase()}` : ""}</span>
             <button type="button" className="link" disabled={isSending} onClick={() => void pullFromChat()}
               title={`Replace this text with what you've typed in ${chatTarget === "claude" ? "Claude" : "ChatGPT"}`}>
               {edited.current ? "re-pull ⟲" : "linked ⟲"}
