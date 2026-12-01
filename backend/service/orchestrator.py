@@ -3,11 +3,13 @@
 # from agents.pipeline.orchestrator import runPipeline 
 # from schema.orchestrator import OrchestrationResult
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from supabase import Client
 
+from agents.analysis.vagueness import splitOptions
 from agents.pipeline.hooks import OrchestrationHooks
 from agents.pipeline.orchestrator import runPipeline
 from agents.pipeline.results import OrchestrationResult
@@ -236,14 +238,19 @@ class RunOrchestrator(OrchestrationHooks):
     def saveAnswers(self):
         if len(self.conversation) < 2:
             return
-        asked, reply = self.conversation[-2], self.conversation[-1]
-        if reply.role != "user" or not reply.content.strip() or not asked.questions:
+        asked, reply = self.conversation[-2:]
+        lines = reply.content.strip().split("\n")
+        if reply.role != "user" or len(lines) != len(asked.questions):
             return
-        wanted = {q.strip().lower() for q in asked.questions}
-        runIds = [run["run_id"] for run in get_prompt_orchestrations(self.db, self.prompt_id)]
-        for row in get_run_questions(self.db, runIds):
-            if row["answer"] is None and row["question"].strip().lower() in wanted:
-                answer_question(self.db, row["question_id"], reply.content.strip())
+        answers = {q.strip().lower(): _answerOf(q, line) for q, line in zip(asked.questions, lines)}
+        if None in answers.values():
+            return
+        rows = get_run_questions(self.db, [run["run_id"] for run in get_prompt_orchestrations(self.db, self.prompt_id)])
+        latest = max((row["run_id"] for row in rows), default=None)
+        for row in rows:
+            answer = answers.get(row["question"].strip().lower())
+            if answer and row["run_id"] == latest:
+                answer_question(self.db, row["question_id"], answer)
 
     @defer_save
     @ignore_db_errors
@@ -278,3 +285,12 @@ def _attachmentNames(context: list[ContextCreate]) -> list[str]:
             name = item.file_link.rsplit("/", 1)[-1]
         names.append(name.strip()[:MAX_ATTACHMENT_NAME])
     return names
+
+def _answerOf(question: str, line: str) -> str | None:
+    for shown in (question, splitOptions(question)[0]):
+        if line.startswith(shown + " "):
+            return line[len(shown) + 1:].strip() or None
+    label = re.match(r"^[^:\n]{1,24}: ", line)
+    if label:
+        return line[label.end():].strip() or None
+    return None
