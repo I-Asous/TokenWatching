@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { buildSync } from "esbuild";
 
 const require = createRequire(import.meta.url);
 const compile = (entry, external) => buildSync({ entryPoints: [new URL(entry, import.meta.url).pathname],
   bundle: true, platform: "node", format: "cjs", write: false, external }).outputFiles[0].text;
 const hookCode = compile("../src/hooks/useAuditIssueStats.ts", ["react", "@clerk/chrome-extension"]);
+const diffCode = compile("../src/components/DiffText.tsx", ["react"]);
+const appCode = compile("../src/App.tsx", ["react", "@clerk/chrome-extension", "./pages/*", "./components/*", "./GoogleTab"]);
 const activityCode = compile("../src/pages/Activity.tsx", ["react", "@clerk/chrome-extension", "../api",
   "../hooks/useAuditIssueStats", "../components/AuditIssueChart", "../components/AuditFindings", "../components/DiffText",
-  "../auditHistory", "../autoApply"]);
+  "../auditHistory"]);
 
 function runtime() {
   const state = [];
@@ -57,6 +60,43 @@ function load(code, imports) {
   new Function("module", "exports", "require", code)(compiled, compiled.exports, (name) => imports[name] ?? require(name));
   return compiled.exports;
 }
+
+test("routing a History rerun opens the existing Home view with the saved prompt", () => {
+  const app = runtime();
+  const Show = () => null;
+  const Chatbox = () => null;
+  const Activity = () => null;
+  const View = () => null;
+  globalThis.window = new EventTarget();
+  window.location = { search: "" };
+  globalThis.chrome = { runtime: {} };
+  const App = load(appCode, {
+    react: app.react,
+    "@clerk/chrome-extension": { Show, SignIn: View, SignUp: View, useAuth: () => ({ userId: "account-a" }) },
+    "./pages/Chatbox": Chatbox, "./pages/Activity": Activity, "./pages/Settings": View,
+    "./components/PasswordStrength": View, "./components/Shortcuts": View, "./GoogleTab": View,
+  }).default;
+  const workspace = () => app.render(() => {
+    const signedIn = App().props.children.find((node) => node.type === Show && node.props.when === "signed-in");
+    const child = signedIn.props.children;
+    return child.type(child.props).props.children;
+  });
+  const panel = (items) => items.find((node) => node?.props?.children?.type === Chatbox);
+  const initial = workspace();
+  initial[0].props.children.find((node) => node.type === "nav").props.children
+    .find((node) => node.props.children === "Activity").props.onClick();
+  const history = workspace();
+  assert.equal(panel(history).props.hidden, true);
+  const saved = { org_prompt_txt: "Saved original", target: "claude" };
+  history.find((node) => node?.type === Activity).props.onRerun(saved);
+  const home = panel(workspace());
+  assert.equal(home.props.hidden, false);
+  assert.deepEqual(home.props.children.props.historyPrompt, saved);
+  home.props.children.props.onHistoryPromptStarted();
+  assert.equal(panel(workspace()).props.children.props.historyPrompt, undefined);
+  app.unmount();
+});
+
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const deferred = () => {
   let resolve, reject;
@@ -169,12 +209,14 @@ test("newer local History refreshes win when reads finish out of order", async (
   app.unmount();
 });
 
-function activityPage() {
+function activityPage(stored = {}, audits = []) {
   const app = runtime();
   let userId = "account-a";
   const requests = [];
   const snapshots = [];
+  const reruns = [];
   const ChartView = () => null;
+  const DiffView = () => null;
   const api = (path) => { const request = { path, ...deferred() }; requests.push(request); return request.promise; };
   const exports = load(activityCode, { react: app.react,
     "@clerk/chrome-extension": { useAuth: () => ({ userId }) },
@@ -183,17 +225,23 @@ function activityPage() {
       snapshots.push({ records, periodStart, periodEnd });
       return { counts: [], auditCount: 0, missingOptimizationCount: records.length, loading: false, error: "" };
     } },
-    "../components/AuditIssueChart": ChartView, "../components/AuditFindings": () => null, "../components/DiffText": () => null,
-    "../auditHistory": { loadAuditHistory: async () => [], removeAuditHistory: async (_owner, ids) => ids },
-    "../autoApply": { insertIntoChat: async () => null },
+    "../components/AuditIssueChart": ChartView, "../components/AuditFindings": () => null, "../components/DiffText": DiffView,
+    "../auditHistory": { loadAuditHistory: async () => audits, removeAuditHistory: async (_owner, ids) => ids },
   });
   globalThis.window = new EventTarget();
+  globalThis.chrome = { storage: { session: {
+    get: async (key) => ({ [key]: structuredClone(stored[key]) }),
+    set: async (values) => { Object.assign(stored, structuredClone(values)); },
+    remove: async (key) => { delete stored[key]; },
+  } } };
   const nodes = (node) => !node || typeof node !== "object" ? [] : Array.isArray(node)
     ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
   const textOf = (node) => node == null || typeof node === "boolean" ? "" : typeof node !== "object" ? String(node)
     : Array.isArray(node) ? node.map(textOf).join("") : textOf(node.props?.children);
-  const page = () => nodes(app.render(exports.default));
-  return { requests, snapshots, periodBounds: exports.periodBounds, page,
+  const page = () => nodes(app.render(() => exports.default({ onRerun: (item) => reruns.push(item) })));
+  return { requests, snapshots, reruns, periodBounds: exports.periodBounds, page,
+    historyRows: () => page().filter((node) => node.type === "button" && node.props.className?.split(" ").includes("li")),
+    diff: () => page().find((node) => node.type === DiffView),
     chart: () => page().find((node) => node.type === ChartView).props,
     totals: () => page().find((node) => node.props?.className === "kpis"),
     totalsText: () => textOf(page().find((node) => node.props?.className === "kpis")),
@@ -225,6 +273,113 @@ test("Activity forwards its actual saved API History rows and refreshes after de
   app.unmount();
 });
 
+test("Activity shows cached history and metrics on reopen and keeps them if refresh fails", async () => {
+  const stored = {};
+  const first = activityPage(stored);
+  const record = { org_prompt_id: 1, org_prompt_txt: "Saved prompt", org_prompt_input_time: new Date().toISOString(),
+    org_prompt_tokens: 100, tokens_saved: 20, target: "chatgpt" };
+  first.page();
+  first.requests[0].resolve([record]);
+  await settle();
+  first.unmount();
+
+  const reopened = activityPage(stored);
+  reopened.page();
+  await settle();
+  assert.equal(reopened.totals().props["aria-busy"], false);
+  assert.match(reopened.totalsText(), /1Prompts20Tokens saved20%Avg cut/);
+  assert.deepEqual(reopened.snapshots.at(-1).records, [record]);
+  reopened.requests[0].reject(new Error("Offline"));
+  await settle();
+  assert.match(reopened.alert(), /Showing cached data/);
+  assert.match(reopened.totalsText(), /20Tokens saved/);
+  reopened.unmount();
+});
+
+test("expanded Activity History replaces each preview with full text in the same row", async () => {
+  const now = new Date().toISOString();
+  const auditEntry = { ...audit("saved"), createdAt: now, prompt: "Audit this\nprompt." };
+  const original = { org_prompt_id: 10, org_prompt_txt: "Keep this\noriginal prompt.", org_prompt_input_time: now };
+  const optimized = { ...original, org_prompt_id: 11, org_prompt_txt: "Please write an outline.",
+    optimized_prompt_txt: "Write an outline." };
+  const app = activityPage({}, [auditEntry]);
+  app.page();
+  app.requests[0].resolve([original, optimized]);
+  await settle();
+
+  for (const [index, preview, fullText] of [
+    [0, "Keep this original prompt.", original.org_prompt_txt],
+    [1, optimized.org_prompt_txt, optimized.org_prompt_txt],
+    [2, "Audit · Audit this prompt.", `Audit · ${auditEntry.prompt}`],
+  ]) {
+    const row = () => app.historyRows()[index];
+    const rowText = () => row().props.children[1].props.children;
+    const toggle = () => {
+      const control = app.page().find((node) => node.props?.label === "Show removed text");
+      return control && control.type(control.props);
+    };
+    assert.equal(rowText(), preview);
+    row().props.onClick();
+    assert.equal(row().props["aria-expanded"], true);
+    if (index === 1) {
+      const actions = app.page().find((node) => node.props?.className === "btns history-actions");
+      assert.equal(actions.props.children.at(-1).props.className, "history-diff-switch");
+      actions.props.children.find((node) => node.props?.children?.[0]?.trim?.() === "Rerun").props.onClick();
+      assert.deepEqual(app.reruns, [optimized]);
+      assert.equal(app.requests.length, 1, "History hands the prompt off without running it locally");
+      const [on, off] = toggle().props.children;
+      assert.equal(toggle().props.className, "seg");
+      assert.deepEqual([on, off].map((node) => node.props.children), ["On", "Off"]);
+      assert.deepEqual([on, off].map((node) => node.props["aria-pressed"]), [false, true]);
+      assert.equal(rowText().props.original, fullText);
+      assert.equal(rowText().props.showRemoved, false);
+      on.props.onClick();
+      assert.deepEqual(toggle().props.children.map((node) => node.props["aria-pressed"]), [true, false]);
+      assert.deepEqual(app.diff().props, { as: "span", original: optimized.org_prompt_txt,
+        result: optimized.optimized_prompt_txt, showRemoved: true });
+      off.props.onClick();
+      assert.equal(rowText().props.showRemoved, false);
+    } else {
+      assert.equal(rowText(), fullText);
+      assert.equal(toggle(), undefined);
+      assert.equal(app.diff(), undefined);
+    }
+    assert.equal(app.page().filter((node) => node.props?.className === "result-prompt").length, 0);
+    row().props.onClick();
+    assert.equal(rowText(), preview);
+  }
+  app.unmount();
+});
+
+test("History strike-through marks the same text without adding layout characters", () => {
+  const DiffText = load(diffCode, { react: React }).default;
+  const original = "Please write an outline.";
+  const result = "Write an outline.";
+  const markup = (showRemoved) => renderToStaticMarkup(React.createElement(DiffText, { original, result, as: "span", showRemoved }));
+  const text = (html) => html.replace(/<[^>]+>/g, "");
+  assert.equal(text(markup(false)), original);
+  assert.equal(text(markup(true)), original);
+  assert.doesNotMatch(markup(false), /class="del"/);
+  assert.match(markup(true), /class="del"/);
+});
+
+test("a deletion committed when leaving Activity clears the cached prompt", async () => {
+  const stored = {};
+  const app = activityPage(stored);
+  const record = { org_prompt_id: 42, org_prompt_txt: "Prompt to delete", org_prompt_input_time: new Date().toISOString(),
+    org_prompt_tokens: 100, tokens_saved: 20, target: "chatgpt" };
+  app.page();
+  app.requests[0].resolve([record]);
+  await settle();
+  app.page().find((node) => node.type === "button" && node.props.className?.split(" ").includes("li")).props.onClick();
+  app.page().find((node) => node.type === "button" && node.props.className === "btn btn-fill").props.onClick();
+  app.unmount();
+  assert.equal(app.requests[1].path, "/prompts/42");
+  app.requests[1].resolve({});
+  await settle();
+  assert.deepEqual(stored["promptHistory:v1:account-a"], []);
+});
+
 test("week stepping updates the totals and the findings period together and stops at the current week", async () => {
   const app = activityPage();
   app.page();
@@ -239,20 +394,20 @@ test("week stepping updates the totals and the findings period together and stop
   app.requests[0].resolve([saved(1, currentStart, 50), saved(2, previousStart, 100), saved(3, previousEnd, 200)]);
   await settle();
   assert.equal(app.button("Next period").props.disabled, true);
-  assert.match(app.totalsText(), /^1prompts50tokens saved5%avg cut$/);
+  assert.match(app.totalsText(), /^1Prompts50Tokens saved5%Avg cut$/);
   app.button("Previous period").props.onClick();
   app.page();
   assert.equal(app.snapshots.at(-1).periodStart, previousStart.getTime());
   assert.equal(app.snapshots.at(-1).periodEnd, currentStart.getTime());
-  assert.match(app.totalsText(), /^2prompts300tokens saved15%avg cut$/);
+  assert.match(app.totalsText(), /^2Prompts300Tokens saved15%Avg cut$/);
   assert.equal(app.button("Next period").props.disabled, false);
   app.button("Previous period").props.onClick();
-  assert.match(app.totalsText(), /^0prompts0tokens saved0%avg cut$/);
+  assert.match(app.totalsText(), /^0Prompts0Tokens saved0%Avg cut$/);
   app.button("Next period").props.onClick();
-  assert.match(app.totalsText(), /300tokens saved/);
+  assert.match(app.totalsText(), /300Tokens saved/);
   const reset = app.page().find((node) => node.type === "button" && node.props.className === "link");
   reset.props.onClick();
-  assert.match(app.totalsText(), /50tokens saved/);
+  assert.match(app.totalsText(), /50Tokens saved/);
   app.button("Next period").props.onClick();
   app.page();
   assert.equal(app.snapshots.at(-1).periodStart, currentStart.getTime());
@@ -298,7 +453,7 @@ test("periods cross month and year boundaries, and the month view steps back fro
   app.page();
   app.requests[0].resolve([]);
   await settle();
-  app.range("month").props.onClick();
+  app.range("Month").props.onClick();
   app.page();
   const thisMonth = new Date();
   assert.equal(app.snapshots.at(-1).periodStart, new Date(thisMonth.getFullYear(), thisMonth.getMonth(), 1).getTime());

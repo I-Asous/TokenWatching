@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useAuth } from "@clerk/chrome-extension";
 import { useApi, useOrchestrator } from "../api";
-import { agentMessage, askedClarifications, askedQuestions, canReply, keepsPreviousResult, openClarification, userMessage, MAX_PROMPT_LENGTH, optimizationMessage, STAGE_MESSAGES, type ChatMessage, type Clarification, type OrchestrationResponse } from "../orchestrator";
+import { agentMessage, askedClarifications, askedQuestions, canReply, keepsPreviousResult, openClarification, userMessage, MAX_PROMPT_LENGTH, optimizationMessage, STAGE_MESSAGES, type ChatMessage, type Clarification, type OrchestrationRequest, type OrchestrationResponse } from "../orchestrator";
 import { addAttachments, contextName, uploadContextFiles } from "../context";
 import type { ContextCreate } from "../contextTypes";
 import AttachmentChips, { AttachButton } from "../components/AttachmentPicker";
@@ -10,24 +10,27 @@ import QuestionBlanks from "../components/QuestionBlanks";
 import ValidationScore from "../components/ValidationScore";
 import type { PromptTarget } from "../promptCapture";
 import { modelName } from "../modelDetect";
-import { autoApplyResult, insertIntoChat, prepareAutoApply, pullChatDraft, type PromptSource } from "../autoApply";
-import { loadApiKey } from "../settings";
+import { autoApplyResult, prepareAutoApply, pullChatDraft, type PromptSource } from "../autoApply";
+import { loadApiKey, loadSkipCleanIntro, saveSkipCleanIntro } from "../settings";
 import PipelineTrace from "../components/PipelineTrace";
 import { advancePipelineRun, finishPipelineRun, startPipelineRun, pipelineStageLabel, type PipelineRun } from "../pipelineTrace";
 import DiffText from "../components/DiffText";
 import { estimateTokens, formatTokens } from "../tokenEstimate";
 import { loadSessionTurns, saveSessionTurns } from "../sessionTurns";
 import type { PromptActivity } from "../types";
+import { rerunHistoryPrompt } from "../historyRerun";
 
-// "free": the local cleanup (Clean, Enter). "ai": the Optimizer and Validator (Make clearer, ⌘Enter), paid with the
+// "free": the local cleanup (Clean, Enter). "ai": the Optimizer and Validator (Optimize, ⌘Enter), paid with the
 // person's own Anthropic key
 type Pass = "free" | "ai";
+type PromptInput = { kind: "composer" } | { kind: "result"; turn: ChatTurn } | { kind: "history"; item: PromptActivity };
 
 type ChatTurn = {
   id: number;
   pass: Pass;
   prompt: string;
   submittedPrompt: string;
+  fromHistory?: boolean;
   target: PromptTarget;
   // the model picked in the chat when this prompt was sent; missing on turns saved before it was read
   model?: string | null;
@@ -58,7 +61,7 @@ type WhyTarget = { id: number; followUp: boolean };
 
 function AttachedNames({ context }: { context: ContextCreate[] }) {
   if (!context.length) return null;
-  return <p className="turn-attachments">attached: {context.map(contextName).join(", ")}</p>;
+  return <p className="turn-attachments">Attached: {context.map(contextName).join(", ")}</p>;
 }
 
 // The blanks for a turn's open questions: the backend's layout when it pairs up with them, else plain blanks
@@ -81,10 +84,10 @@ function ChatThread({ thread, hideAsked = false }: { thread: ChatMessage[]; hide
   return <div className="chat-thread" aria-label="Conversation about this prompt">
     {shown.map((message, index) => message.role === "user"
       ? <div className="chat-bubble from-user" key={index}>
-          <span className="message-label">you</span><p>{message.content}</p>
+          <span className="message-label">You</span><p>{message.content}</p>
         </div>
       : <div className="chat-bubble from-agent" key={index}>
-          <span className="message-label">token watching</span>
+          <span className="message-label">Token Watching</span>
           {message.content.trim() && <p>{message.content}</p>}
           {Boolean(message.questions?.length) && <ul>{message.questions?.map((question) => <li key={question}>{question}</li>)}</ul>}
         </div>)}
@@ -99,7 +102,7 @@ function StageList({ runs }: { runs: PipelineRun[] }) {
     {steps.map((step, index) => {
       const current = index === steps.length - 1;
       return <li className="li" key={index}>
-        <span className="li-text">{current ? "●" : "✓"} {pipelineStageLabel(step.stage, steps[index - 1]?.stage).toLowerCase()}</span>
+        <span className="li-text">{current ? "●" : "✓"} {pipelineStageLabel(step.stage, steps[index - 1]?.stage)}</span>
         <span className="li-v num">{step.endedAt !== undefined ? `${((step.endedAt - step.startedAt) / 1000).toFixed(1)}s` : current ? "…" : ""}</span>
       </li>;
     })}
@@ -121,7 +124,7 @@ function weekStart(): number {
 }
 
 function siteName(target: PromptTarget): string {
-  return target === "claude" ? "claude" : "chatgpt";
+  return target === "claude" ? "CLAUDE" : "CHATGPT";
 }
 
 function isTyping(target: EventTarget | null): boolean {
@@ -130,7 +133,11 @@ function isTyping(target: EventTarget | null): boolean {
 }
 
 // active: home is the view on screen. It stays mounted behind the other views, but its keys only work while shown
-function Chatbox({ active = true }: { active?: boolean } = {}) {
+function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
+  active?: boolean;
+  historyPrompt?: PromptActivity | undefined;
+  onHistoryPromptStarted?: () => void;
+} = {}) {
   const { userId } = useAuth();
   const api = useApi();
   const runOrchestrator = useOrchestrator();
@@ -149,8 +156,11 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
   const [why, setWhy] = useState<WhyTarget | null>(null);
   const [views, setViews] = useState<Record<number, "diff" | "clean">>({});
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
+  const [skipCleanIntro, setSkipCleanIntro] = useState(false);
+  const [rememberCleanChoice, setRememberCleanChoice] = useState(false);
   const [offline, setOffline] = useState(false);
-  const [lastPass, setLastPass] = useState<Pass>("free");
+  const [lastRun, setLastRun] = useState<{ pass: Pass; input: PromptInput }>({ pass: "free", input: { kind: "composer" } });
+  const [historyResultId, setHistoryResultId] = useState<number | null>(null);
   const [weekSaved, setWeekSaved] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [, setTick] = useState(0);
@@ -159,10 +169,34 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
   // the turn whose questions are being answered in the free-text box instead of the blanks
   const [typingReply, setTypingReply] = useState<number | null>(null);
   const promptInput = useRef<HTMLTextAreaElement>(null);
+  const cleanPopover = useRef<HTMLDivElement>(null);
+  const cleanPopoverId = useId();
+  const startedHistoryPrompt = useRef<PromptActivity | null>(null);
+  const pastedHistory = useRef<string | null>(null);
   // set once the person types in the panel: the chat draft stops overwriting the box until they re-pull
   const edited = useRef(false);
   const cancels = useRef(new Map<number, AbortController>());
   const restored = useRef(false);
+
+  useEffect(() => {
+    void loadSkipCleanIntro().then((skip) => { if (skip) setSkipCleanIntro(true); }).catch(() => {});
+  }, []);
+
+  const startHistoryPrompt = useEffectEvent((item: PromptActivity) => {
+    onHistoryPromptStarted?.();
+    void sendPrompt("ai", { kind: "history", item });
+  });
+  useEffect(() => {
+    if (!active || isSending || !historyPrompt || startedHistoryPrompt.current === historyPrompt) return;
+    startedHistoryPrompt.current = historyPrompt;
+    startHistoryPrompt(historyPrompt);
+  }, [active, historyPrompt, isSending]);
+
+  useEffect(() => {
+    if (!active || historyResultId === null) return;
+    document.getElementById(`history-result-${historyResultId}`)?.scrollIntoView({ block: "start" });
+    setHistoryResultId(null);
+  }, [active, historyResultId]);
 
   // re-checked whenever home comes back into view, so a key just added in settings counts
   useEffect(() => {
@@ -242,7 +276,17 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
 
   const charactersLeft = MAX_PROMPT_LENGTH - promptValue.length;
   const isTooLong = charactersLeft < 0;
+  const canRunClean = !isSending && !isTooLong && Boolean(promptValue.trim());
   const estimate = estimateTokens(promptValue);
+
+  function closeCleanIntro(runClean = false) {
+    cleanPopover.current?.hidePopover();
+    if (rememberCleanChoice) {
+      setSkipCleanIntro(true);
+      void saveSkipCleanIntro().catch(() => {});
+    }
+    if (runClean && canRunClean) void sendPrompt("free");
+  }
 
   // a change to the list clears the backend's refusals: their indexes no longer match the files
   function attachFiles(picked: File[]) {
@@ -259,7 +303,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     setSendMessage("");
     edited.current = false;
     const draft = await pullChatDraft();
-    const site = draft.status !== "unsupported" && draft.target === "claude" ? "Claude" : "ChatGPT";
+    const site = siteName(draft.status === "unsupported" ? "chatgpt" : draft.target);
     if (draft.status === "pulled" || draft.status === "empty") setModel(draft.model);
     if (draft.status === "pulled") {
       setTarget(draft.target);
@@ -271,11 +315,11 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     } else {
       setChatTarget(null);
       setModel(null);
-      setSendError("Open ChatGPT or Claude to link your draft.");
+      setSendError("Open CHATGPT or CLAUDE to link your draft.");
     }
   }
 
-  // Enter cleans for free, ⌘/Ctrl+Enter makes it clearer, Shift+Enter starts a new line. An Enter that confirms an
+  // Enter cleans for free, ⌘/Ctrl+Enter optimizes, Shift+Enter starts a new line. An Enter that confirms an
   // IME composition (Japanese, Chinese...) only ends the composition
   function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -299,12 +343,14 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     setSendError(error instanceof Error ? error.message : fallback);
   }
 
-  async function sendPrompt(pass: Pass = "free", previousTurn?: ChatTurn) {
+  async function sendPrompt(pass: Pass = "free", input: PromptInput = { kind: "composer" }) {
     if (isSending) return;
-    const txtPrompt = (previousTurn?.result ?? promptValue).trim();
-    const promptTarget = previousTurn?.target ?? target;
+    const previousTurn = input.kind === "result" ? input.turn : null;
+    const saved = input.kind === "history" ? input.item : null;
+    const txtPrompt = (saved?.org_prompt_txt ?? previousTurn?.result ?? promptValue).trim();
+    const promptTarget = saved ? (saved.target === "claude" ? "claude" : "chatgpt") : previousTurn?.target ?? target;
     // a rerun keeps the model its prompt was sent for; a typed prompt only takes the chat's model for the chat's site
-    const promptModel = previousTurn ? previousTurn.model ?? null : chatTarget === promptTarget ? model : null;
+    const promptModel = saved ? null : previousTurn ? previousTurn.model ?? null : chatTarget === promptTarget ? model : null;
     if (!txtPrompt) {
       setSendError("Enter a prompt first.");
       setSendMessage("");
@@ -315,13 +361,21 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
       setSendMessage("");
       return;
     }
+    const pastedHistoryPrompt = Boolean(saved && files.length === 0
+      && (!promptValue.trim() || (pastedHistory.current === txtPrompt && promptValue.trim() === txtPrompt)));
+    if (pastedHistoryPrompt) {
+      pastedHistory.current = txtPrompt;
+      edited.current = true;
+      setPromptValue(txtPrompt);
+    }
 
     setIsSending(true);
     setSendError("");
     setSendMessage("");
-    setLastPass(pass);
+    setLastRun({ pass, input });
     const turnId = Math.max(Date.now(), (turns.at(-1)?.id ?? 0) + 1);
-    const label = pass === "ai" ? (previousTurn ? "Reoptimization" : "Optimization") : (previousTurn ? "Clean again" : "Cleanup");
+    if (saved) setHistoryResultId(turnId);
+    const label = pass === "ai" ? (input.kind === "composer" ? "Optimization" : "Reoptimization") : (previousTurn ? "Clean again" : "Cleanup");
     const cancel = new AbortController();
     if (pass === "ai") cancels.current.set(turnId, cancel);
     setTurns((previousTurns) => [
@@ -330,14 +384,14 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
         wasOptimized: null, optimizationMessage: null, details: null, stage: null,
         optimizingFurther: false, furtherDetails: null, furtherMessage: null,
         promptSource: null, applyMessage: null, thread: [], questions: [], clarifications: [], context: previousTurn?.context ?? [],
-        traceRuns: [startPipelineRun(label)], promptId: null, startedAt: Date.now() },
+        traceRuns: [startPipelineRun(label)], promptId: null, startedAt: Date.now(), fromHistory: Boolean(saved) },
     ]);
 
     try {
-      const promptSource = await prepareAutoApply(promptTarget);
+      const promptSource = saved ? null : await prepareAutoApply(promptTarget);
       // files are uploaded once, here, and the same uploads are sent with every later run of this prompt
       let context: ContextCreate[] = previousTurn?.context ?? [];
-      if (!previousTurn && files.length) {
+      if (input.kind === "composer" && files.length) {
         recordStage(turnId, "uploading");
         const outcome = await uploadContextFiles(api, files);
         if ("rejected" in outcome) {
@@ -352,11 +406,17 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
         setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, context } : turn));
       }
       // the free cleanup is shown as soon as the backend has it, while the AI rewrite still runs
-      const result = await runOrchestrator({ prompt: txtPrompt, target: promptTarget, model: promptModel, context, optimizeFurther: pass === "ai" },
-        (stage) => recordStage(turnId, stage),
-        (draft) => setTurns((current) => current.map((turn) => turn.id === turnId && turn.status === "processing"
-          ? { ...turn, result: draft.finalPrompt } : turn)),
+      const onStage = (stage: string) => recordStage(turnId, stage);
+      const run = (request: OrchestrationRequest, stage: (stage: string) => void) => runOrchestrator(request, stage,
+        (draft) => {
+          if (saved && draft.finalPrompt.trim() === txtPrompt) return;
+          setTurns((current) => current.map((turn) => turn.id === turnId && turn.status === "processing"
+            ? { ...turn, result: draft.finalPrompt } : turn));
+        },
         pass === "ai" ? cancel.signal : undefined);
+      const result = saved
+        ? await rerunHistoryPrompt({ org_prompt_txt: txtPrompt, target: promptTarget }, run, onStage)
+        : await run({ prompt: txtPrompt, target: promptTarget, model: promptModel, context, optimizeFurther: pass === "ai" }, onStage);
       const questions = askedQuestions(result);
       setOffline(false);
       window.dispatchEvent(new Event("prompt-history-updated"));
@@ -379,15 +439,18 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
             }
           : turn,
       ));
-      if (!previousTurn) {
+      if (input.kind === "composer" || pastedHistoryPrompt) {
         setPromptValue((current) => current.trim() === txtPrompt ? "" : current);
+        pastedHistory.current = null;
+      }
+      if (input.kind === "composer") {
         setFiles([]);
         setFileErrors({});
         setFileNotices([]);
         edited.current = true;
       }
       setSendMessage(questions.length ? "Answer the questions below, or skip them." : "");
-      if (!questions.length) {
+      if (!saved && !questions.length) {
         const applied = await autoApplyResult(promptSource, result, promptTarget);
         setTurns((current) => current.map((turn) => turn.id === turnId
           ? { ...turn, promptSource: applied.source, applyMessage: applied.message } : turn));
@@ -469,13 +532,6 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     }
   }
 
-  async function insert(turn: ChatTurn) {
-    if (!turn.result) return;
-    const message = await insertIntoChat(turn.target, turn.result);
-    setTurns((current) => current.map((item) => item.id === turn.id
-      ? { ...item, applyMessage: message ?? `Inserted into ${turn.target === "claude" ? "Claude" : "ChatGPT"}. Review it and send.` } : item));
-  }
-
   async function copy(turn: ChatTurn) {
     if (!turn.result) return;
     try {
@@ -512,21 +568,20 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     document.getElementById("root")?.classList.toggle("paused", paused);
   }, [paused]);
 
-  // Single keys act on the newest result when focus isn't in a text field: I insert, C copy, D diff, W why.
+  // Single keys act on the newest result when focus isn't in a text field: C copy, D diff, W why.
   // Esc stops a running AI pass, R retries after a connection failure
   useEffect(() => {
     function onKey(event: globalThis.KeyboardEvent) {
-      if (!active) return;
+      if (!active || event.defaultPrevented || cleanPopover.current?.matches(":popover-open")) return;
       if (event.key === "Escape") {
         for (const controller of cancels.current.values()) controller.abort();
         return;
       }
       if (isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
       const key = event.key.toLowerCase();
-      if (key === "r" && offline) { event.preventDefault(); void sendPrompt(lastPass); return; }
+      if (key === "r" && offline) { event.preventDefault(); void sendPrompt(lastRun.pass, lastRun.input); return; }
       if (!latest?.result) return;
-      if (key === "i") { event.preventDefault(); void insert(latest); }
-      else if (key === "c") { event.preventDefault(); void copy(latest); }
+      if (key === "c") { event.preventDefault(); void copy(latest); }
       else if (key === "d") setViews((current) => ({ ...current, [latest.id]: (current[latest.id] ?? "diff") === "diff" ? "clean" : "diff" }));
       else if (key === "x") { event.preventDefault(); clearTurns([latest.id]); }
       else if (key === "w" && latest.details) setWhy((current) => current?.id === latest.id ? null : { id: latest.id, followUp: false });
@@ -544,21 +599,21 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     const changes = optimizerAttempt?.changes ?? details.changes ?? [];
     const audit = details.auditResult;
     return <div className="why row" aria-label="Why this result">
-      <div><h3>your prompt</h3><p className="why-prompt">{turn.submittedPrompt}</p><AttachedNames context={turn.context} /></div>
-      {turn.thread.some((message) => message.role === "user") && <div><h3>conversation</h3><ChatThread thread={turn.thread} /></div>}
+      <div><h3>Your prompt</h3><p className="why-prompt">{turn.submittedPrompt}</p><AttachedNames context={turn.context} /></div>
+      {turn.thread.some((message) => message.role === "user") && <div><h3>Conversation</h3><ChatThread thread={turn.thread} /></div>}
       {(audit?.severity || Boolean(audit?.issues?.length)) && <div>
-        <h3>auditor{audit?.severity ? ` · ${audit.severity.toLowerCase()}` : ""}</h3>
+        <h3>Auditor{audit?.severity ? ` · ${audit.severity.toLowerCase()}` : ""}</h3>
         {Boolean(audit?.issues?.length) && <ul>{audit?.issues?.map((issue, index) => <li key={index}>{issue}</li>)}</ul>}
       </div>}
       {(optimizerAttempt || changes.length > 0 || Boolean(details.promptTypes?.length)) && <div>
-        <h3>optimizer{optimizerAttempt ? " · Selected result" : ""}</h3>
+        <h3>Optimizer{optimizerAttempt ? " · Selected result" : ""}</h3>
         {changes.length > 0 && <ul>{changes.map((change, index) => <li key={index}>{change}</li>)}</ul>}
         {Boolean(optimizerAttempt?.preservedConstraints?.length) && <>
-          <h3>requirements kept</h3>
+          <h3>Requirements kept</h3>
           <ul>{optimizerAttempt?.preservedConstraints?.map((item, index) => <li key={index}>{item}</li>)}</ul>
         </>}
         {details.needsClarification && Boolean(details.questions?.length) && <>
-          <h3>clarification needed</h3>
+          <h3>Clarification needed</h3>
           <ul>{details.questions?.map((question, index) => <li key={index}>{question}</li>)}</ul>
         </>}
         {Boolean(details.promptTypes?.length) && <div className="pills">
@@ -566,15 +621,15 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
         </div>}
       </div>}
       {(validationAttempt || details.error) && <div>
-        <h3>validator</h3>
+        <h3>Validator</h3>
         {validationAttempt && <>
           <ValidationScore score={validationAttempt.qualityScore} passed={validationAttempt.passed} promptTypes={details.promptTypes ?? []} />
           <p>{validationAttempt.reasoning}</p>
-          {validationAttempt.reactTrace ? <details><summary className="link">full review</summary><p className="why-prompt">{validationAttempt.reactTrace}</p></details> : null}
+          {validationAttempt.reactTrace ? <details><summary className="link">Full review</summary><p className="why-prompt">{validationAttempt.reactTrace}</p></details> : null}
         </>}
         {details.error ? <p role="alert" className="b">{details.error}</p> : null}
       </div>}
-      <div><h3>result</h3><p className="why-prompt">{details.finalPrompt}</p></div>
+      <div><h3>Result</h3><p className="why-prompt">{details.finalPrompt}</p></div>
       <p className="meta">{details.wasOptimized ? "Optimized prompt accepted." : "Original prompt kept."}</p>
     </div>;
   }
@@ -593,30 +648,31 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     <main className="view home">
       {chatTarget
         ? <div className="row"><div className="split">
-            <span>● {siteName(chatTarget)}{model ? ` · ${modelName(model).toLowerCase()}` : ""}</span>
+            <span>● {siteName(chatTarget)}{model ? ` · ${modelName(model)}` : ""}</span>
             <button type="button" className="link" disabled={isSending} onClick={() => void pullFromChat()}
-              title={`Replace this text with what you've typed in ${chatTarget === "claude" ? "Claude" : "ChatGPT"}`}>
-              {edited.current ? "re-pull ⟲" : "linked ⟲"}
+              title={`Replace this text with what you've typed in ${siteName(chatTarget)}`}>
+              {edited.current ? "Re-pull ⟲" : "Linked ⟲"}
             </button>
           </div></div>
-        : <div className="row row-grey"><p className="b">○ no chat detected</p><p>Open ChatGPT or Claude to link the draft automatically.</p></div>}
+        : <div className="row row-grey"><p className="b">○ No chat detected</p><p>Open CHATGPT or CLAUDE to link the draft automatically.</p></div>}
 
       {offline && <div className="box" role="alert">
-        <p className="b">⚠ server unreachable</p>
+        <p className="b">⚠ Server unreachable</p>
         <p>Your draft is kept. Both passes need the server, so try again when the connection is back.</p>
-        <div className="btns"><button type="button" className="btn" disabled={isSending} onClick={() => void sendPrompt(lastPass)}>retry <span className="key">R</span></button></div>
+        <div className="btns"><button type="button" className="btn" disabled={isSending}
+          onClick={() => void sendPrompt(lastRun.pass, lastRun.input)}>Retry <span className="key">R</span></button></div>
       </div>}
 
       {turns.length === 0 && weekSaved !== null && <div className="row">
-        <p className="cap">this week</p>
+        <p className="cap">This week</p>
         <p className="big">{formatTokens(weekSaved)}</p>
-        <p>tokens saved</p>
+        <p>Tokens saved</p>
       </div>}
 
       {turns.length > 0 && <section className="prompt-results-section" aria-label="Results">
         {turns.length > 1 && <div className="row row-grey"><div className="split">
           <span className="cap">{turns.length} results</span>
-          <button type="button" className="link" disabled={isSending} onClick={() => clearTurns(turns.map((turn) => turn.id))}>clear all</button>
+          <button type="button" className="link" disabled={isSending} onClick={() => clearTurns(turns.map((turn) => turn.id))}>Clear all</button>
         </div></div>}
         {turns.map((turn) => {
           const view = views[turn.id] ?? "diff";
@@ -624,26 +680,27 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
           const aiActive = turn.pass === "ai" && (running || turn.optimizingFurther);
           const elapsed = ((Date.now() - turn.startedAt) / 1000).toFixed(1);
           const whyDetails = why?.id === turn.id ? (why.followUp ? turn.furtherDetails : turn.details) : null;
-          return <div className="chat-turn" key={turn.id}>
+          return <div className="chat-turn" key={turn.id} id={turn.fromHistory ? `history-result-${turn.id}` : undefined}>
             <div className="row">
               <div className="split">
-                <span className="b">{running ? (turn.result ? "free cleanup ready" : turn.pass === "ai" ? "making clearer" : "cleaning") : turn.status === "error" ? "no result" : "result"}</span>
+                <span className="b">{running ? (turn.result ? "Free cleanup ready" : turn.pass === "ai" ? "Optimizing" : "Cleaning") : turn.status === "error" ? "No result" : "Result"}</span>
                 <span className="split">
                   {delta(turn.details) && <span className="b num">{delta(turn.details)}</span>}
                   <button type="button" className="icon-btn" aria-label="Clear this result" title="Clear this result (X)"
                     onClick={() => clearTurns([turn.id])}>×</button>
                 </span>
               </div>
+              {turn.fromHistory && running && promptValue.trim() !== turn.submittedPrompt && <p className="result-prompt">{turn.submittedPrompt}</p>}
               {turn.status === "complete" && turn.result && turn.submittedPrompt !== turn.result && <div className="seg" role="group" aria-label="Result view">
-                <button type="button" aria-pressed={view === "diff"} onClick={() => setViews((current) => ({ ...current, [turn.id]: "diff" }))}>diff</button>
-                <button type="button" aria-pressed={view === "clean"} onClick={() => setViews((current) => ({ ...current, [turn.id]: "clean" }))}>clean</button>
+                <button type="button" aria-pressed={view === "diff"} onClick={() => setViews((current) => ({ ...current, [turn.id]: "diff" }))}>Diff</button>
+                <button type="button" aria-pressed={view === "clean"} onClick={() => setViews((current) => ({ ...current, [turn.id]: "clean" }))}>Clean</button>
               </div>}
               {turn.result !== null && <div data-result={turn.result}>
                 {turn.status === "complete" && view === "diff" && turn.submittedPrompt !== turn.result
                   ? <DiffText original={turn.submittedPrompt} result={turn.result} />
                   : <p className="result-prompt">{turn.result}</p>}
               </div>}
-              {running && !turn.result && turn.pass === "free" && <p className="working">{STAGE_MESSAGES[turn.stage ?? ""]?.toLowerCase() ?? "cleaning"}</p>}
+              {running && !turn.result && turn.pass === "free" && <p className="working">{STAGE_MESSAGES[turn.stage ?? ""] ?? "Cleaning"}</p>}
               {turn.status === "error" && <p>Could not get a result. You can try again.</p>}
               <AttachedNames context={turn.context} />
               {turn.status === "complete" && Boolean(turn.details?.auditResult?.issues?.length) && <ul className="findings" aria-label="Findings">
@@ -652,7 +709,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
             </div>
 
             {aiActive && <>
-              <div className="row row-inv"><div className="split"><span className="b working">✦ making clearer</span><span className="num">{elapsed}s · esc</span></div></div>
+              <div className="row row-inv"><div className="split"><span className="b working">✦ Optimizing</span><span className="num">{elapsed}s · Esc</span></div></div>
               <StageList runs={turn.traceRuns} />
             </>}
 
@@ -679,24 +736,21 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
               {turn.furtherMessage && <p role="status" className="note">{turn.furtherMessage}</p>}
               {turn.applyMessage && <p role="status" className="note">{turn.applyMessage}</p>}
               <div className="actions" role="group" aria-label="Result actions">
-                <button type="button" className="action action-primary" disabled={!turn.result?.trim()} onClick={() => void insert(turn)}>
-                  insert into chat <span className="key">I</span>
-                </button>
                 <button type="button" className="action" disabled={!turn.result?.trim()} onClick={() => void copy(turn)}>
-                  {copiedId === turn.id ? "✓ copied" : <>copy <span className="key">C</span></>}
+                  {copiedId === turn.id ? "✓ Copied" : <>Copy <span className="key">C</span></>}
                 </button>
-                <button type="button" className="action" aria-label="Run again" disabled={isSending || !turn.result?.trim()}
-                  title={turn.pass === "ai" ? "Make this result clearer again" : "Clean this result again"}
-                  onClick={() => void sendPrompt(turn.pass, turn)}>again</button>
+                <button type="button" className="action" disabled={isSending || !turn.result?.trim()}
+                  title={turn.pass === "ai" ? "Optimize this result again" : "Clean this result again"}
+                  onClick={() => void sendPrompt(turn.pass, { kind: "result", turn })}>Rerun</button>
               </div>
               <div className="btns">
                 {turn.details && <button type="button" className="link" aria-label="Show why" aria-expanded={why?.id === turn.id && !why.followUp}
                   onClick={() => setWhy((current) => current?.id === turn.id && !current.followUp ? null : { id: turn.id, followUp: false })}>
-                  {why?.id === turn.id && !why.followUp ? "▾" : "▸"} why
+                  {why?.id === turn.id && !why.followUp ? "▾" : "▸"} Why
                 </button>}
                 {turn.furtherDetails && <button type="button" className="link" aria-label="Show follow-up why" aria-expanded={why?.id === turn.id && why.followUp}
                   onClick={() => setWhy((current) => current?.id === turn.id && current.followUp ? null : { id: turn.id, followUp: true })}>
-                  {why?.id === turn.id && why.followUp ? "▾" : "▸"} follow-up why
+                  {why?.id === turn.id && why.followUp ? "▾" : "▸"} Follow-up why
                 </button>}
               </div>
             </div>}
@@ -709,16 +763,16 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
 
       <section className="prompt-editor-section" aria-label={turns.length > 0 ? "Next prompt" : "Your prompt"}>
         <div className="row">
-          <p className="cap">{turns.length > 0 ? "next prompt" : "prompt"}</p>
+          <p className="cap">{turns.length > 0 ? "Next prompt" : "Prompt"}</p>
           <AttachmentChips files={files} errors={fileErrors} disabled={isSending} onRemove={removeFile} />
           <textarea
             ref={promptInput}
             className="composer-textarea"
             value={promptValue}
             aria-label="Enter a prompt"
-            placeholder={chatTarget ? `start typing in ${siteName(chatTarget)}, or here.` : "paste or type a prompt…"}
-            title="Enter cleans · ⌘Enter makes it clearer · Shift+Enter adds a line"
-            onChange={(event) => { edited.current = true; setPromptValue(event.target.value); }}
+            placeholder={chatTarget ? `Start typing in ${siteName(chatTarget)}, or here.` : "Paste or type a prompt…"}
+            title="Enter cleans · ⌘Enter optimizes · Shift+Enter adds a line"
+            onChange={(event) => { edited.current = true; pastedHistory.current = null; setPromptValue(event.target.value); }}
             onKeyDown={sendOnEnter}
           />
           {fileNotices.map((notice) => <p key={notice} className="b" role="alert">{notice}</p>)}
@@ -731,21 +785,41 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
           </span>
         </div></div>
         <div className="row">
-          {hasApiKey === false && <p className="meta">Add your Anthropic API key in settings to use ✦ clearer.</p>}
+          {hasApiKey === false && <p className="meta">Add your Anthropic API key in Settings to use Optimize.</p>}
           <div className="btns">
-            <button type="button" className="btn btn-fill" aria-label="Clean prompt" title="Free local cleanup (Enter)"
-              disabled={isSending || isTooLong || !promptValue.trim()} onClick={() => void sendPrompt("free")}>
-              clean · free <span className="key">↵</span>
+            <button type="button" className="btn btn-fill" aria-label="Clean prompt"
+              disabled={!canRunClean} aria-haspopup={skipCleanIntro ? undefined : "dialog"}
+              title={skipCleanIntro ? "Free local cleanup" : "About free cleanup"}
+              popoverTarget={skipCleanIntro ? undefined : cleanPopoverId}
+              onClick={skipCleanIntro ? () => void sendPrompt("free") : undefined}>
+              Clean · free <span className="key">↵</span>
             </button>
-            <button type="button" className="btn" aria-label="Make clearer" title="AI rewrite with your API key (⌘Enter)"
+            <button type="button" className="btn" aria-label="Optimize prompt" title="AI rewrite with your API key (⌘Enter)"
               disabled={isSending || isTooLong || !promptValue.trim() || hasApiKey === false} onClick={() => void sendPrompt("ai")}>
-              ✦ clearer <span className="key">⌘↵</span>
+              ✦ Optimize <span className="key">⌘↵</span>
             </button>
           </div>
+          {active && !skipCleanIntro && <div className="clean-intro" ref={cleanPopover} id={cleanPopoverId} popover="auto" role="dialog"
+            aria-labelledby={`${cleanPopoverId}-title`} onToggle={(event) => {
+              if (event.newState === "open") setRememberCleanChoice(false);
+            }}>
+            <h2 id={`${cleanPopoverId}-title`}>What does Clean do?</h2>
+            <p>Clean shortens your prompt by removing filler and repeated wording while keeping your request.</p>
+            <p>It uses built-in rules and is free to run without an API key.</p>
+            <label className="clean-intro-preference">
+              <input type="checkbox" checked={rememberCleanChoice} onChange={(event) => setRememberCleanChoice(event.target.checked)} />
+              Don’t show this again
+            </label>
+            <div className="btns">
+              <button type="button" className="btn" onClick={() => closeCleanIntro()}>Close</button>
+              <button type="button" className="btn btn-fill" disabled={!canRunClean}
+                onClick={() => closeCleanIntro(true)}>Run Clean</button>
+            </div>
+          </div>}
           {sendError && <p className="b" role="alert">{sendError}</p>}
         </div>
       </section>
-      <p className="row row-end meta">↵ cleans · ⌘↵ makes it clearer · ? shortcuts</p>
+      <p className="row row-end meta">↵ Cleans · ⌘↵ Optimizes · ? Shortcuts</p>
     </main>
   );
 }

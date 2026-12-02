@@ -1,25 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/chrome-extension";
-import { useApi, useOrchestrator } from "../api";
+import { useApi } from "../api";
 import type { PromptActivity } from "../types";
 import AuditIssueChart from "../components/AuditIssueChart";
 import AuditFindings from "../components/AuditFindings";
 import DiffText from "../components/DiffText";
+import OnOff from "../components/OnOff";
 import { useAuditIssueStats } from "../hooks/useAuditIssueStats";
 import { loadAuditHistory, removeAuditHistory, type SavedAudit } from "../auditHistory";
 import { deleteSelectedHistory, type HistoryDeleteTarget } from "../historyDeletion";
-import { rerunHistoryPrompt } from "../historyRerun";
-import { insertIntoChat } from "../autoApply";
-import { STAGE_MESSAGES, type OrchestrationResponse } from "../orchestrator";
 import { formatTokens } from "../tokenEstimate";
+import { cacheActivityHistory, loadActivityHistory, peekActivityHistory, removeCachedActivityPrompt } from "../activityHistoryCache";
 
 type Range = "day" | "week" | "month";
 type Filter = "all" | "prompts" | "audits";
-type SavedHistory = { userId: string; records: PromptActivity[]; loading: boolean; error: string };
+const RANGE_LABELS: Record<Range, string> = { day: "Day", week: "Week", month: "Month" };
+const FILTER_LABELS: Record<Filter, string> = { all: "All", prompts: "Prompts", audits: "Audits" };
+type SavedHistory = { userId: string; records: PromptActivity[] | null; loading: boolean; error: string };
 type Entry =
   | { kind: "prompt"; id: string; createdAt: string; item: PromptActivity }
   | { kind: "audit"; id: string; createdAt: string; audit: SavedAudit };
-type Rerun = { loading: boolean; stage?: string; result?: OrchestrationResponse; error?: string };
 
 const UNDO_MS = 5000;
 
@@ -39,11 +39,11 @@ export function periodBounds(range: Range, offset: number, now = new Date()): { 
 
 function periodLabel(range: Range, start: Date, end: Date): string {
   const short = { month: "short", day: "numeric" } as const;
-  if (range === "day") return start.toLocaleDateString(undefined, { weekday: "short", ...short }).toLowerCase();
-  if (range === "month") return start.toLocaleDateString(undefined, { month: "long", year: "numeric" }).toLowerCase();
+  if (range === "day") return start.toLocaleDateString(undefined, { weekday: "short", ...short });
+  if (range === "month") return start.toLocaleDateString(undefined, { month: "long", year: "numeric" });
   const last = new Date(end);
   last.setDate(last.getDate() - 1);
-  return `${start.toLocaleDateString(undefined, short)} – ${last.toLocaleDateString(undefined, short)}`.toLowerCase();
+  return `${start.toLocaleDateString(undefined, short)} – ${last.toLocaleDateString(undefined, short)}`;
 }
 
 function dayLabel(value: string): string {
@@ -53,9 +53,9 @@ function dayLabel(value: string): string {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const diff = Math.round((today.getTime() - day.getTime()) / 86_400_000);
-  if (diff === 0) return "today";
-  if (diff === 1) return "yesterday";
-  return date.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }).toLowerCase();
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  return date.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 }
 
 function timeLabel(value: string): string {
@@ -77,10 +77,9 @@ function isTyping(target: EventTarget | null): boolean {
 }
 
 // Frames 09–11: History and Stats in one ruled list
-export default function Activity() {
+export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) => void }) {
   const { userId } = useAuth();
   const api = useApi();
-  const runOrchestrator = useOrchestrator();
   const [history, setHistory] = useState<SavedHistory | null>(null);
   const [audits, setAudits] = useState<{ userId: string; records: SavedAudit[] } | null>(null);
   const [range, setRange] = useState<Range>("week");
@@ -88,36 +87,48 @@ export default function Activity() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [showChangesFor, setShowChangesFor] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
   const [pending, setPending] = useState<Entry | null>(null);
   const [notice, setNotice] = useState("");
-  const [reruns, setReruns] = useState<Record<string, Rerun>>({});
   const search = useRef<HTMLInputElement>(null);
   const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingEntry = useRef<Entry | null>(null);
 
   const current = userId && history?.userId === userId ? history : null;
-  const records = current?.records ?? [];
-  const isLoading = Boolean(userId) && (!current || current.loading);
-  const loadError = current?.error ?? "";
+  const snapshot = current?.records ?? (userId ? peekActivityHistory(userId) : null);
+  const records = snapshot ?? [];
+  const isLoading = Boolean(userId) && snapshot === null && (!current || current.loading);
+  const loadError = current?.error && (snapshot === null
+    ? `Could not load saved history: ${current.error}`
+    : `Could not refresh saved history: ${current.error}. Showing cached data.`);
   const auditRecords = audits && audits.userId === userId ? audits.records : [];
 
-  // Saved runs from the API, scoped to this account; a refresh from an earlier account is dropped
+  // Show the account's last snapshot while the API refreshes in the background.
   useEffect(() => {
     if (!userId) { setHistory(null); return; }
     const ownerId = userId;
     let active = true;
     let version = 0;
+    void loadActivityHistory(ownerId).then((cached) => {
+      if (!active || cached === null) return;
+      setHistory((previous) => previous?.userId === ownerId && previous.records === null
+        ? { ...previous, records: peekActivityHistory(ownerId) }
+        : previous);
+    });
+
     async function refresh() {
       const request = ++version;
-      setHistory((previous) => ({ userId: ownerId, records: previous?.userId === ownerId ? previous.records : [], loading: true, error: "" }));
+      setHistory({ userId: ownerId, records: peekActivityHistory(ownerId), loading: true, error: "" });
       try {
         const data: PromptActivity[] = await api("/prompt-w-optimized");
-        if (active && request === version) setHistory({ userId: ownerId, loading: false, error: "",
-          records: data.filter((record) => record.user_id === undefined || record.user_id === ownerId) });
+        if (!active || request !== version) return;
+        const fresh = data.filter((record) => record.user_id === undefined || record.user_id === ownerId);
+        cacheActivityHistory(ownerId, fresh);
+        setHistory({ userId: ownerId, records: fresh, loading: false, error: "" });
       } catch (error: unknown) {
-        if (active && request === version) setHistory({ userId: ownerId, records: [], loading: false,
-          error: `Could not load saved history: ${error instanceof Error ? error.message : "unknown error"}` });
+        if (active && request === version) setHistory({ userId: ownerId, records: peekActivityHistory(ownerId), loading: false,
+          error: error instanceof Error ? error.message : "unknown error" });
       }
     }
     void refresh();
@@ -183,7 +194,7 @@ export default function Activity() {
       const result = await deleteSelectedHistory([target], api, (ids) => removeAuditHistory(userId, ids));
       if (!result.deletedIds.includes(entry.id)) throw new Error("Deletion failed");
       if (entry.kind === "audit") setAudits((value) => value ? { ...value, records: value.records.filter((audit) => audit.id !== entry.audit.id) } : value);
-      else setHistory((value) => value ? { ...value, records: value.records.filter((item) => item.org_prompt_id !== entry.item.org_prompt_id) } : value);
+      else await removeCachedActivityPrompt(userId, entry.item.org_prompt_id);
     } catch {
       setNotice("Couldn't delete that entry. It's back in the list.");
     } finally {
@@ -229,25 +240,7 @@ export default function Activity() {
     }
   }
 
-  async function insert(target: string, text: string) {
-    setNotice((await insertIntoChat(target || "chatgpt", text)) ?? "Inserted into the chat. Review it and send.");
-  }
-
-  async function rerun(entry: Entry & { kind: "prompt" }) {
-    if (reruns[entry.id]?.loading) return;
-    setReruns((value) => ({ ...value, [entry.id]: { loading: true } }));
-    try {
-      const result = await rerunHistoryPrompt(entry.item, runOrchestrator, (stage) => setReruns((value) => ({
-        ...value, [entry.id]: { ...value[entry.id], loading: true, stage },
-      })));
-      setReruns((value) => ({ ...value, [entry.id]: { loading: false, result } }));
-      window.dispatchEvent(new Event("prompt-history-updated"));
-    } catch (error) {
-      setReruns((value) => ({ ...value, [entry.id]: { loading: false, error: error instanceof Error ? error.message : "Could not rerun this prompt." } }));
-    }
-  }
-
-  // / search, J/K or arrows move, Enter opens, C copy, R rerun, I insert, Backspace delete, [ and ] step the period
+  // / search, J/K or arrows move, Enter opens, C copy, R rerun, Backspace delete, [ and ] step the period
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -264,12 +257,12 @@ export default function Activity() {
       else if (key === "]") step(1);
       else if (key === "Escape") setOpenId(null);
       else if (!entry) return;
-      else if (key === "Enter") setOpenId((value) => value === entry.id ? null : entry.id);
+      else if (key === "Enter" && (event.target as HTMLElement | null)?.tagName !== "BUTTON") {
+        setOpenId((value) => value === entry.id ? null : entry.id);
+      }
       else if (key === "Backspace" || key === "Delete") { event.preventDefault(); remove(entry); }
       else if (key === "c") void copy(entry.kind === "prompt" ? entry.item.optimized_prompt_txt ?? entry.item.org_prompt_txt : entry.audit.prompt);
-      else if (key === "i") void insert(entry.kind === "prompt" ? entry.item.target : entry.audit.target,
-        entry.kind === "prompt" ? entry.item.optimized_prompt_txt ?? entry.item.org_prompt_txt : entry.audit.prompt);
-      else if (key === "r" && entry.kind === "prompt") void rerun(entry);
+      else if (key === "r" && entry.kind === "prompt") onRerun(entry.item);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -280,7 +273,7 @@ export default function Activity() {
     <main className="view activity">
       <div className="row"><div className="split">
         <div className="seg" role="group" aria-label="Period">
-          {(["day", "week", "month"] as const).map((item) => <button type="button" key={item} aria-pressed={range === item} onClick={() => choose(item)}>{item}</button>)}
+          {(["day", "week", "month"] as const).map((item) => <button type="button" key={item} aria-pressed={range === item} onClick={() => choose(item)}>{RANGE_LABELS[item]}</button>)}
         </div>
         <span className="split num">
           <button type="button" className="icon-btn" aria-label="Previous period" onClick={() => step(-1)}>‹</button>
@@ -290,32 +283,32 @@ export default function Activity() {
       </div></div>
 
       <div className="kpis" aria-label="Period totals" aria-busy={isLoading}>
-        <div className="kpi"><span className="kpi-v">{periodRecords.length}</span><span>prompts</span></div>
-        <div className="kpi"><span className="kpi-v">{formatTokens(saved)}</span><span>tokens saved</span></div>
-        <div className="kpi"><span className="kpi-v">{average}%</span><span>avg cut</span></div>
+        <div className="kpi"><span className="kpi-v">{periodRecords.length}</span><span>Prompts</span></div>
+        <div className="kpi"><span className="kpi-v">{formatTokens(saved)}</span><span>Tokens saved</span></div>
+        <div className="kpi"><span className="kpi-v">{average}%</span><span>Avg cut</span></div>
       </div>
       {loadError && <p className="row b" role="alert">{loadError}</p>}
 
       <div className="row">
         <label className="search">
           <span aria-hidden="true">⌕</span>
-          <input ref={search} type="search" value={query} placeholder="search prompts…" aria-label="Search prompts"
+          <input ref={search} type="search" value={query} placeholder="Search prompts…" aria-label="Search prompts"
             onChange={(event) => { setQuery(event.target.value); setSelected(0); }} />
           {query ? <button type="button" aria-label="Clear search" onClick={() => setQuery("")}>×</button> : <span className="kbd">/</span>}
         </label>
         <div className="pills" role="group" aria-label="Filter">
           {(["all", "prompts", "audits"] as const).filter((item) => item !== "audits" || counts.audits > 0).map((item) =>
             <button type="button" key={item} className="pill pill-o" aria-pressed={filter === item}
-              onClick={() => { setFilter(item); setSelected(0); }}>{item} {counts[item]}</button>)}
+              onClick={() => { setFilter(item); setSelected(0); }}>{FILTER_LABELS[item]} {counts[item]}</button>)}
         </div>
       </div>
 
-      {isLoading && !records.length ? <p className="row working" role="status">loading</p>
+      {isLoading && !records.length ? <p className="row working" role="status">Loading</p>
         : entries.length === 0 ? <div className="row">
-            <p className="big">{needle ? <>no<br />match.</> : <>nothing<br />yet.</>}</p>
+            <p className="big">{needle ? <>No<br />match.</> : <>Nothing<br />yet.</>}</p>
             <p>{needle ? `Nothing in this period contains “${query.trim()}”.` : "Clean a prompt from home and it shows up here."}</p>
             {(needle || filter !== "all") && <div className="btns">
-              <button type="button" className="btn btn-fill" onClick={() => { setQuery(""); setFilter("all"); }}>clear filters</button>
+              <button type="button" className="btn btn-fill" onClick={() => { setQuery(""); setFilter("all"); }}>Clear filters</button>
             </div>}
           </div>
         : <ul aria-label="Saved prompts">
@@ -325,48 +318,49 @@ export default function Activity() {
               lastDay = day;
               const open = openId === entry.id;
               const item = entry.kind === "prompt" ? entry.item : null;
+              const prompt = promptText(entry);
+              const optimized = item?.optimized_prompt_txt;
+              const hasRewrite = optimized && optimized !== prompt;
+              const showChanges = showChangesFor === entry.id;
+              const auditPrefix = entry.kind === "audit" ? "Audit · " : "";
               const percent = item?.percent_saved;
-              const run = reruns[entry.id];
               return <li key={entry.id} style={{ display: "contents" }}>
                 {heading}
                 <button type="button" className={`li${open || index === selected ? " li-open" : ""}`} aria-expanded={open}
                   aria-current={index === selected ? "true" : undefined}
                   onClick={() => { setSelected(index); setOpenId(open ? null : entry.id); }}>
                   <span className="li-time">{timeLabel(entry.createdAt)}</span>
-                  <span className="li-text">{entry.kind === "audit" ? "audit · " : ""}{firstLine(promptText(entry))}</span>
+                  <span className="li-text">
+                    {open && hasRewrite ? <DiffText as="span" original={prompt} result={optimized} showRemoved={showChanges} />
+                      : `${auditPrefix}${open ? prompt : firstLine(prompt)}`}
+                  </span>
                   <span className="li-v">{typeof percent === "number" && percent > 0 ? `−${Math.round(percent)}%` : "—"}</span>
                 </button>
                 {open && item && <div className="row">
-                  {item.optimized_prompt_txt && item.optimized_prompt_txt !== item.org_prompt_txt
-                    ? <DiffText original={item.org_prompt_txt} result={item.optimized_prompt_txt} />
-                    : <p className="result-prompt">{item.org_prompt_txt}</p>}
                   <p className="meta num">
-                    {typeof item.org_prompt_tokens === "number" ? `${formatTokens(item.org_prompt_tokens)} → ${formatTokens(item.optimized_prompt_tokens ?? item.org_prompt_tokens)} tokens` : "tokens not recorded"}
-                    {` · ${item.target || "chatgpt"}`}
+                    {typeof item.org_prompt_tokens === "number" ? `${formatTokens(item.org_prompt_tokens)} → ${formatTokens(item.optimized_prompt_tokens ?? item.org_prompt_tokens)} tokens` : "Tokens not recorded"}
+                    {` · ${(item.target || "chatgpt").toUpperCase()}`}
                   </p>
                   {Boolean(item.audit_issues?.length) && <ul className="findings">
                     {item.audit_issues?.slice(0, 3).map((issue, issueIndex) => <li key={issueIndex}><span>—</span><span>{issue}</span></li>)}
                   </ul>}
-                  <div className="btns">
-                    <button type="button" className="btn" onClick={() => void copy(item.optimized_prompt_txt ?? item.org_prompt_txt)}>copy <span className="key">C</span></button>
-                    <button type="button" className="btn" disabled={run?.loading} onClick={() => void rerun(entry as Entry & { kind: "prompt" })}>rerun <span className="key">R</span></button>
-                    <button type="button" className="btn" onClick={() => void insert(item.target, item.optimized_prompt_txt ?? item.org_prompt_txt)}>insert <span className="key">I</span></button>
-                    <button type="button" className="btn btn-fill" onClick={() => remove(entry)}>delete <span className="key">⌫</span></button>
+                  <div className="btns history-actions">
+                    <button type="button" className="btn" onClick={() => void copy(item.optimized_prompt_txt ?? item.org_prompt_txt)}>Copy <span className="key">C</span></button>
+                    <button type="button" className="btn" title="Rerun the original prompt in Home"
+                      onClick={() => onRerun(item)}>Rerun <span className="key">R</span></button>
+                    <button type="button" className="btn btn-fill" onClick={() => remove(entry)}>Delete <span className="key">⌫</span></button>
+                    {hasRewrite && <div className="history-diff-switch" title="Show removed text">
+                      <span aria-hidden="true">Changes</span>
+                      <OnOff label="Show removed text" value={showChanges}
+                        onChange={(enabled) => setShowChangesFor(enabled ? entry.id : null)} />
+                    </div>}
                   </div>
-                  {run?.loading && <p className="working">{STAGE_MESSAGES[run.stage ?? ""]?.toLowerCase() ?? "making clearer"}</p>}
-                  {run?.error && <p className="b" role="alert">{run.error}</p>}
-                  {run?.result && <div className="box">
-                    <p className="cap">rerun result</p>
-                    <p className="result-prompt">{run.result.finalPrompt}</p>
-                    <div className="btns"><button type="button" className="btn" onClick={() => void copy(run.result!.finalPrompt)}>copy new result</button></div>
-                  </div>}
                 </div>}
                 {open && entry.kind === "audit" && <div className="row">
-                  <p className="result-prompt">{entry.audit.prompt}</p>
                   <AuditFindings result={entry.audit.result} />
                   <div className="btns">
-                    <button type="button" className="btn" onClick={() => void copy(entry.audit.prompt)}>copy</button>
-                    <button type="button" className="btn btn-fill" onClick={() => remove(entry)}>delete <span className="key">⌫</span></button>
+                    <button type="button" className="btn" onClick={() => void copy(entry.audit.prompt)}>Copy</button>
+                    <button type="button" className="btn btn-fill" onClick={() => remove(entry)}>Delete <span className="key">⌫</span></button>
                   </div>
                 </div>}
               </li>;
@@ -381,12 +375,12 @@ export default function Activity() {
       </div>
 
       {pending && <div className="toast" role="status">
-        <span>deleted · {firstLine(promptText(pending)).slice(0, 32)}</span>
-        <button type="button" onClick={undo}>undo</button>
+        <span>Deleted · {firstLine(promptText(pending)).slice(0, 32)}</span>
+        <button type="button" onClick={undo}>Undo</button>
       </div>}
       {notice && !pending && <div className="toast" role="status">
         <span>{notice}</span>
-        <button type="button" onClick={() => setNotice("")}>ok</button>
+        <button type="button" onClick={() => setNotice("")}>OK</button>
       </div>}
     </main>
   );

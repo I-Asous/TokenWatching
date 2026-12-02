@@ -1,14 +1,16 @@
 import { useEffect, useState, type MouseEvent } from 'react';
-import { Show, SignIn, SignUp } from '@clerk/chrome-extension';
+import { Show, SignIn, SignUp, useAuth } from '@clerk/chrome-extension';
 import Chatbox from './pages/Chatbox';
 import Activity from './pages/Activity';
 import Settings from './pages/Settings';
 import PasswordStrength from './components/PasswordStrength';
 import Shortcuts from './components/Shortcuts';
 import GoogleTab from './GoogleTab';
+import type { PromptActivity } from './types';
 
 type View = 'home' | 'activity' | 'settings';
 const VIEWS: View[] = ['home', 'activity', 'settings'];
+const VIEW_LABELS: Record<View, string> = { home: 'Home', activity: 'Activity', settings: 'Settings' };
 
 // Google sign-in runs in its own tab (GoogleTab). When it's done that tab tells the side panel to reload with the
 // new session, then closes itself and goes back to the tab the person came from
@@ -29,7 +31,45 @@ function isTyping(target: EventTarget | null): boolean {
   return Boolean(element && (element.tagName === 'TEXTAREA' || element.tagName === 'INPUT' || element.isContentEditable));
 }
 
+function Workspace({ view, setView, shortcutsOpen, setShortcutsOpen }: {
+  view: View;
+  setView: (view: View) => void;
+  shortcutsOpen: boolean;
+  setShortcutsOpen: (open: boolean) => void;
+}) {
+  const [historyRuns, setHistoryRuns] = useState<PromptActivity[]>([]);
+
+  function rerunHistory(item: PromptActivity) {
+    setHistoryRuns((current) => [...current, { ...item }]);
+    setView('home');
+  }
+
+  return <>
+    <header className="topbar">
+      <span className="logo">[tw]</span>
+      <nav className="split" aria-label="Views" style={{ gap: 18 }}>
+        {VIEWS.map((item) => (
+          <button type="button" key={item} className="nav-item" aria-current={view === item ? 'page' : undefined}
+            onClick={() => setView(item)}>{VIEW_LABELS[item]}</button>
+        ))}
+      </nav>
+      <span className="spacer" />
+      <button type="button" className="icon-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"
+        onClick={() => setShortcutsOpen(true)}>?</button>
+    </header>
+    {/* Home stays mounted so a run in progress keeps going while the person looks at Activity or Settings. */}
+    <div className="view" hidden={view !== 'home'}>
+      <Chatbox active={view === 'home' && !shortcutsOpen} historyPrompt={historyRuns[0]}
+        onHistoryPromptStarted={() => setHistoryRuns((current) => current.slice(1))} />
+    </div>
+    {view === 'activity' && <Activity onRerun={rerunHistory} />}
+    {view === 'settings' && <Settings />}
+    {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
+  </>;
+}
+
 function App() {
+  const { userId } = useAuth();
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-in');
   const [view, setView] = useState<View>('home');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -68,10 +108,10 @@ function App() {
   return (
     <>
       <Show when="signed-out">
-        <header className="topbar"><span className="logo">[tw]</span><span>token watching</span></header>
+        <header className="topbar"><span className="logo">[tw]</span><span>Token Watching</span></header>
         <main className="view signin">
-          <div className="row"><p className="huge">count.<br />clean.<br />send.</p></div>
-          <div className="row"><p>See what a prompt costs in ChatGPT and Claude, and cut its filler for free.</p></div>
+          <div className="row"><p className="huge">Count.<br />Clean.<br />Send.</p></div>
+          <div className="row"><p>See what a prompt costs in CHATGPT and CLAUDE, and cut its filler for free.</p></div>
           <div className="row signin-clerk" onClickCapture={openWebAppSignIn}>
             {mode === 'sign-in' ? <SignIn routing="hash" /> : (
               <PasswordStrength>
@@ -81,31 +121,16 @@ function App() {
           </div>
           <div className="row">
             <button type="button" className="btn" onClick={() => setMode(mode === 'sign-in' ? 'sign-up' : 'sign-in')}>
-              {mode === 'sign-in' ? 'sign up instead' : 'sign in instead'}
+              {mode === 'sign-in' ? 'Sign up instead' : 'Sign in instead'}
             </button>
           </div>
-          <p className="row row-end meta">terms · privacy</p>
+          <p className="row row-end meta">Terms · Privacy</p>
         </main>
       </Show>
 
       <Show when="signed-in">
-        <header className="topbar">
-          <span className="logo">[tw]</span>
-          <nav className="split" aria-label="Views" style={{ gap: 18 }}>
-            {VIEWS.map((item) => (
-              <button type="button" key={item} className="nav-item" aria-current={view === item ? 'page' : undefined}
-                onClick={() => setView(item)}>{item}</button>
-            ))}
-          </nav>
-          <span className="spacer" />
-          <button type="button" className="icon-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"
-            onClick={() => setShortcutsOpen(true)}>?</button>
-        </header>
-        {/* home stays mounted so a run in progress keeps going while you look at activity or settings */}
-        <div className="view" hidden={view !== 'home'}><Chatbox active={view === 'home' && !shortcutsOpen} /></div>
-        {view === 'activity' && <Activity />}
-        {view === 'settings' && <Settings />}
-        {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
+        {userId && <Workspace key={userId} view={view} setView={setView}
+          shortcutsOpen={shortcutsOpen} setShortcutsOpen={setShortcutsOpen} />}
       </Show>
     </>
   );

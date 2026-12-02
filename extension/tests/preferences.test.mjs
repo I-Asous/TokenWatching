@@ -4,7 +4,8 @@ import { buildSync } from "esbuild";
 
 const { outputFiles } = buildSync({ entryPoints: [new URL("../src/settings.ts", import.meta.url).pathname],
   bundle: true, platform: "node", format: "esm", write: false });
-const { DEFAULT_PREFERENCES, normalizePreferences, loadPreferences, savePreferences, STRICTNESS_SCORES, strictnessFor } =
+const { DEFAULT_PREFERENCES, normalizePreferences, loadPreferences, savePreferences, STRICTNESS_SCORES, strictnessFor,
+  loadSkipCleanIntro, saveSkipCleanIntro } =
   await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
 
 test("existing preferences migrate with auto-fill off and retain validator and attempt settings", () => {
@@ -36,6 +37,22 @@ test("the token chip is on unless it was explicitly turned off", () => {
   assert.equal(normalizePreferences({}).showTokenChip, true);
   assert.equal(normalizePreferences({ showTokenChip: "false" }).showTokenChip, true);
   assert.equal(normalizePreferences({ showTokenChip: false }).showTokenChip, false);
+});
+
+test("the Clean popup opt-out persists alongside the other preferences", async () => {
+  const stored = {};
+  globalThis.chrome = { storage: { local: {
+    get: async () => stored, set: async (value) => { Object.assign(stored, structuredClone(value)); },
+  } } };
+  try {
+    assert.equal(await loadSkipCleanIntro(), false);
+    await saveSkipCleanIntro();
+    await savePreferences({ ...DEFAULT_PREFERENCES, showTokenChip: false });
+    assert.equal(await loadSkipCleanIntro(), true);
+    assert.equal((await loadPreferences()).showTokenChip, false);
+  } finally {
+    delete globalThis.chrome;
+  }
 });
 
 test("strictness words map to validator scores, and older saved scores show under the nearest word", () => {
