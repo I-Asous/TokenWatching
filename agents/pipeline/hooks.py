@@ -1,3 +1,4 @@
+from agents.analysis.vagueness import VaguenessReport
 from agents.audit.auditor import AuditResult
 from agents.rewrite.optimizer import OptimizationResult
 from agents.validate.validator import ValidationResult
@@ -12,6 +13,8 @@ class OrchestrationHooks:
     def saveAudit(self, result: AuditResult): pass
     def saveOptimization(self, result: OptimizationResult): pass
     def saveValidation(self, result: ValidationResult): pass
+    def savePromptTypes(self, promptTypes: list[str]): pass
+    def saveVagueness(self, vagueness: VaguenessReport): pass
 
     # USE WHEN AN AGENT MAKES AN API REQUEST (one per request, failed ones too). a validator call is
     # saved right before the validation it produced, so the backend can link the two
