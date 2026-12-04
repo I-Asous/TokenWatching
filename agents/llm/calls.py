@@ -128,6 +128,11 @@ def promptTokenPrice(path: Path = PRICES_FILE) -> float | None:
         logger.warning("Couldn't load the prompt token price from %s: %s", path, error)
         return None
 
+#The USD price of one input token on model (config/prices.yaml); None for no model or one the file doesn't list
+def modelInputPrice(model: str | None) -> float | None:
+    price = loadPrices().get(model) if model else None
+    return price["input_tokens"] if price else None
+
 def elapsedMs(started: float) -> int:
     return round((time.monotonic() - started) * 1000)
 

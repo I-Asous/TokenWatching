@@ -23,11 +23,11 @@ async function sessionToken(): Promise<string | null> {
 }
 
 // The free cleanup only: no LLM call and no API key. The run is saved to History like any other
-async function cleanForChip(prompt: string, target: string): Promise<ChipCleanResult> {
+async function cleanForChip(prompt: string, target: string, model: string | null): Promise<ChipCleanResult> {
   const token = await sessionToken();
   if (!token) return { ok: false, reason: 'signed-out' };
   try {
-    const result = await runOrchestration(API_BASE_URL, token, { prompt, target, optimizeFurther: false },
+    const result = await runOrchestration(API_BASE_URL, token, { prompt, target, model, optimizeFurther: false },
       () => {}, new AbortController().signal);
     if (result.error) return { ok: false, reason: 'failed', message: result.error };
     return { ok: true, finalPrompt: result.finalPrompt, wasOptimized: result.wasOptimized,
@@ -50,9 +50,9 @@ chrome.commands.onCommand.addListener((command, tab) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((message: { action?: string; prompt?: string; target?: string }, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message: { action?: string; prompt?: string; target?: string; model?: string | null }, sender, sendResponse) => {
   if (message?.action === 'chip_clean' && typeof message.prompt === 'string' && typeof message.target === 'string') {
-    void cleanForChip(message.prompt, message.target).then(sendResponse);
+    void cleanForChip(message.prompt, message.target, typeof message.model === 'string' ? message.model : null).then(sendResponse);
     return true;
   }
   if (message?.action === 'open_panel' && sender.tab?.windowId !== undefined) {

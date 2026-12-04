@@ -296,3 +296,15 @@ def test_execute_leaves_freeResultShown_to_the_pipeline(run, monkeypatch):
     monkeypatch.setattr(service, "runPipeline", lambda *args, **kwargs: seen.update(kwargs) or finished())
     runner.execute()
     assert "freeResultShown" not in seen and seen["llm"] is True
+
+
+#The model the extension read off the page goes to the pipeline, which counts and prices with it
+def test_execute_passes_the_model_to_the_pipeline(run, monkeypatch):
+    runner, _ = run
+    runner.model = "claude-opus-5-5"
+    monkeypatch.setattr(service, "create_prompt", lambda db, row: [{"prompt_id": 1}])
+    monkeypatch.setattr(service, "create_orchestration", lambda db, row: [{"run_id": 7}])
+    seen = {}
+    monkeypatch.setattr(service, "runPipeline", lambda *args, **kwargs: seen.update(kwargs) or finished())
+    runner.execute()
+    assert seen["model"] == "claude-opus-5-5"

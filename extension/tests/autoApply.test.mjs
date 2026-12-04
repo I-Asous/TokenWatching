@@ -134,14 +134,16 @@ function draftMock(url, capture) {
 
 test("pulling reads the chat draft even with auto-fill off, trimmed", async () => {
   const messages = draftMock("https://chatgpt.com/c/1",
-    { target: "chatgpt", pageUrl: "https://chatgpt.com/c/1", promptText: "\n  Summarize these notes \n" });
-  assert.deepEqual(await pullChatDraft(), { status: "pulled", target: "chatgpt", promptText: "Summarize these notes" });
+    { target: "chatgpt", pageUrl: "https://chatgpt.com/c/1", promptText: "\n  Summarize these notes \n", model: "gpt-5" });
+  assert.deepEqual(await pullChatDraft(),
+    { status: "pulled", target: "chatgpt", promptText: "Summarize these notes", model: "gpt-5" });
   assert.deepEqual(messages, [{ id: 7, message: { action: "get_prompt_text" } }]);
 });
 
+// a content script loaded before the model was read sends none: null
 test("an empty chat box is reported as empty", async () => {
   draftMock("https://claude.ai/new", { target: "claude", pageUrl: "https://claude.ai/new", promptText: "  \n" });
-  assert.deepEqual(await pullChatDraft(), { status: "empty", target: "claude" });
+  assert.deepEqual(await pullChatDraft(), { status: "empty", target: "claude", model: null });
 });
 
 test("a tab that isn't ChatGPT or Claude is never messaged", async () => {

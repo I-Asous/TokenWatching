@@ -400,8 +400,9 @@ def test_summarize_answers():
         return {"model": "m", "original": {"inputTokens": 10, "outputTokens": originalOutputs[0]},
                 "rewrite": {"inputTokens": 6, "outputTokens": rewriteOutput},
                 "repeat": {"inputTokens": 10, "outputTokens": originalOutputs[1]}}
-    records = [{"answers": answers(100, (90, 110))}, {"answers": answers(70, (60, 60))},
-               {"answers": {"model": "m", "error": "rewrite: stopped at refusal"}}, {}]
+    records = [{"answers": answers(100, (90, 110)), "outcome": "fillerOnly"},
+               {"answers": answers(70, (60, 60)), "outcome": "optimized"},
+               {"answers": {"model": "m", "error": "rewrite: stopped at refusal"}, "outcome": "optimized"}, {}]
     summary = eval_baseline.summarizeAnswers(records, prices)
     assert summary["answerCases"] == 2 and summary["answerErrors"] == 1 and summary["answerModel"] == "m"
     assert summary["answerInputSavedMean"] == 4
@@ -414,6 +415,14 @@ def test_summarize_answers():
     assert low <= 6.0 <= high
     #The first send of each original: inputs 10 + 10 out of (10 + 2*90) + (10 + 2*60)
     assert summary["answerInputShareOfCost"] == round(20 / 320, 3)
+    #The whole change is the answer's change (5 tokens at 2) less the input saved (4 tokens at 1)
+    assert (summary["answerInputSavedPerSendUsd"], summary["answerOutputCostChangePerSendUsd"]) == (4.0, 10.0)
+    #Each outcome gets the same numbers on its own records: the filler-only answer didn't change, the optimized one grew
+    byOutcome = summary["answerByOutcome"]
+    assert set(byOutcome) == {"fillerOnly", "optimized"}
+    assert byOutcome["fillerOnly"]["answerOutputChangeMean"] == 0 and byOutcome["fillerOnly"]["answerCostChangePerSendUsd"] == -4.0
+    assert byOutcome["optimized"]["answerOutputChangeMean"] == 10 and byOutcome["optimized"]["answerErrors"] == 1
+    assert set(byOutcome["optimized"]) == set(eval_baseline.ANSWER_KEYS)
     assert set(eval_baseline.summarizeAnswers([{}], prices).values()) == {None}
     #Every summary has the keys, so two runs compare key by key whether or not answers were measured
     assert "answerCases" in eval_baseline.summarize([], ({}, 0.0))

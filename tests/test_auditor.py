@@ -25,6 +25,18 @@ def test_estimateCost_scales_with_tokens():
     assert auditor.estimateCost(1_000_000) == pytest.approx(llm_calls.promptTokenPrice() * 1_000_000)
     assert auditor.estimateCost(2_000, rate_per_1k=0.5) == pytest.approx(1.0)
 
+#The cost is at the picked model's input price when the price file lists it, else at the default price; the
+#person's own rate still wins
+def test_estimateCost_prices_the_picked_model():
+    from agents.llm.tokens import countingFor
+    with countingFor("claude-haiku-5-5"):
+        assert auditor.estimateCost(1_000_000) == pytest.approx(0.10)
+        assert auditor.estimateCost(2_000, rate_per_1k=0.5) == pytest.approx(1.0)
+    with countingFor("claude-opus-5-5"):
+        assert auditor.estimateCost(1_000_000) == pytest.approx(4.00)
+    with countingFor("gpt-5"):
+        assert auditor.estimateCost(1_000_000) == pytest.approx(llm_calls.promptTokenPrice() * 1_000_000)
+
 #prices.yaml's prompt token price is its saved_token_model's input price, the one the eval values saved tokens at
 def test_promptTokenPrice_reads_the_saved_token_model():
     config = yaml.safe_load(llm_calls.PRICES_FILE.read_text(encoding="utf-8"))
@@ -281,7 +293,7 @@ def test_findWordyPhrases_skips_quoted_text():
 #its own count but audited like the same prompt for ChatGPT: on the Claude count, this ordinary sentence (1.13 local
 #tokens per word, 1.68 counted as Claude) tripped the 1.6 token ratio check
 def test_auditPrompt_decides_on_the_local_count_whatever_the_target(monkeypatch):
-    monkeypatch.setattr(tokens, "countClaudeTokens", lambda text: round(tokens.localTokenCount(text) * 1.48))
+    monkeypatch.setattr(tokens, "countClaudeTokens", lambda text, model=None: round(tokens.localTokenCount(text) * 1.48))
     prompt = "Write a short guide to watering tomato plants in hot weather for a first-time gardener."
     chatgpt, claude = auditor.auditPrompt(prompt, "chatgpt"), auditor.auditPrompt(prompt, "claude")
     assert claude.token_count > chatgpt.token_count

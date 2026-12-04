@@ -66,6 +66,8 @@ class RunOrchestrator(OrchestrationHooks):
     # the user's Anthropic key for this run's Optimizer and Validator requests
     api_key: str | None = None
     prompt_id: int | None = None
+    # the model picked on the site, when the extension could read it (OrchestrationRequest.model)
+    model: str | None = None
     db: Client = field(default_factory=get_supabase, init=False)
     run_id: int | None = field(default=None, init=False)
     status: str = field(default="pending", init=False)
@@ -96,7 +98,7 @@ class RunOrchestrator(OrchestrationHooks):
         keyToken = runApiKey.set(self.api_key)
         try:
             result = runPipeline(self.prompt, self.target, hook=self, conversation=self.conversation, llm=self.llm,
-                                 attachments=_attachmentNames(self.context))
+                                 attachments=_attachmentNames(self.context), model=self.model)
             if not result.wasOptimized:
                 result.finalPrompt = self.prompt
             return result

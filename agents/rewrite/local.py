@@ -3,8 +3,10 @@ from dataclasses import dataclass
 from agents.audit.auditor import (MAX_SPANS_SHOWN, HOPE_PATTERN, maskProtected, findWordyPhraseMatches,
                                   shortFormOf, runRuleCheck)
 from agents.text.patterns import CODE_BLOCK_RE
-from agents.rewrite.edits import cutsQuestionOpening
+from agents.rewrite.edits import cutsQuestionOpening, contentStems
 from agents.rewrite.optimizer import OptimizationResult, findRewriteProblems
+from agents.analysis.locks import stripSuffix
+from agents.analysis.style import STYLE_GROUPS, GROUP_OF, findStyle, styleIn
 from agents.llm.tokens import localSaving, savingCounts, DEFAULT_TARGET
 from agents.analysis.vagueness import findMaterialStart
 from agents.observability.tracing import traceable
@@ -107,6 +109,18 @@ REPEATED_MARKS_RE = re.compile(r"([!?])\1+")
 LIST_ITEM_RE = re.compile(r"(?:[-*•]|\d+[.)])\s")
 #A repeated sentence shorter than this ("Thanks!", "Yes.") is left alone
 MIN_REPEAT_WORDS = 3
+#Longest sentence consolidateRepeatedRequirements deletes: a sentence that only repeats a requirement is short, and a
+#longer one is likely to say something else too
+MAX_CONSOLIDATED_WORDS = 12
+#Words a sentence that only repeats a requirement may hold besides that requirement's own words, as content stems
+#("Make SURE it SOUNDS polished.", "It should be clear and easy to UNDERSTAND."). Stop words ("keep", "make", "too",
+#"either") are never content words, so they needn't be listed
+REQUIREMENT_FRAME_WORDS = frozenset(stripSuffix(word) for word in (
+    "sure", "sound", "use", "format", "follow", "understand", "read", "wording", "word", "tone", "language",
+    "answer", "response", "point", "list", "don't", "doesn't", "shouldn't", "isn't", "avoid"))
+#A word that points back at another sentence ("Don't make it too long EITHER.", "Make it short TOO."): once that
+#sentence is deleted, the one left says it to nothing, so a deletion that leaves one of these is skipped
+POINTS_BACK_RE = re.compile(r"\b(?:either|also|as well)\b|\btoo[.!]*$", re.IGNORECASE)
 
 @dataclass(frozen=True)
 class Deletion:
@@ -287,6 +301,71 @@ def deleteRepeatedSentences(text: str) -> tuple[str, list[str]]:
         text = text[:start] + text[end:]
     return text, deleted
 
+#Every word of the sentence is still asked for once it's gone: said in another sentence that repeats a requirement
+#(repeats), a word of a style group the rest of the prompt still asks for, or a word only framing the requirement
+#(REQUIREMENT_FRAME_WORDS). Not any word of the rest: in a long prompt nearly every word is said somewhere, and on
+#evals/hf/hf.jsonl that let "The list can be as long as you want." go from an article the person pasted
+def onlyRepeatsRequirements(sentence: str, rest: str, repeats: str) -> bool:
+    groups = {group for group, _ in styleIn(rest)}
+    styleWords = {stripSuffix(word) for _, group, words in STYLE_GROUPS if group in groups for word in words}
+    return contentStems(sentence) <= contentStems(repeats) | styleWords | REQUIREMENT_FRAME_WORDS
+
+#How many style words a sentence has: the one with fewer says less, so it's the one to delete
+def styleWordCount(sentence: str) -> int:
+    return sum(word.lower() in GROUP_OF for word in WORD_RE.findall(sentence))
+
+"""
+* @brief Deletes the sentences that only repeat a tone, wording, length or format requirement another sentence
+* states ("Keep it short. It shouldn't be long." -> "Keep it short."), and returns the text and the sentences deleted.
+* @post
+* 1. Only runs when style.findStyle finds a requirement asked in more than one sentence. Before 11/29/2026 these went
+*    to the Optimizer: 48 of the 57 "duplicates" prompts in evals/prompts.jsonl, where nearly every fix it made was
+*    deleting one of the sentences.
+* 2. A candidate is one of those sentences, read as findRepeatedSentences reads them: a finished prose sentence (. or
+*    !, no "?"), not a list item, with no code, quoted text, optional request or digit, before any pasted material,
+*    at most MAX_CONSOLIDATED_WORDS words, and never the prompt's first sentence.
+* 3. It's deleted only if every word in it is still asked for by the other repeating sentences
+*    (onlyRepeatsRequirements: "Keep the tone professional for investors." stays, since "investors" says more), and the prompt without it passes
+*    findRewriteProblems: every lock, task, option and style requirement, with its "not", is kept.
+* 3b. A deletion is skipped if a sentence left asking for the requirement points back at another (POINTS_BACK_RE:
+*    "Keep it brief. Don't make it too long either." keeps both, since only the "either" one could stay locally).
+* 4. Of the candidates that pass, the one with the fewest style words goes, the later one on a tie, and the search
+*    repeats until no repeat is left. The sentence kept is never edited, so nothing is reworded.
+"""
+def consolidateRepeatedRequirements(text: str) -> tuple[str, list[str]]:
+    deleted = []
+    while True:
+        repeating = {sentence for requirement in findStyle(text) if requirement.sentences > 1
+                     for sentence in requirement.sentenceTexts}
+        if not repeating:
+            return text, deleted
+        folded = text.replace("’", "'")
+        masked = maskProtected(folded)
+        materialStart = findMaterialStart(folded, masked)
+        best = None
+        for number, (start, end) in enumerate(sentenceRanges(masked)):
+            sentence = masked[start:end].strip()
+            if end > materialStart:
+                break
+            if (number == 0 or sentence not in repeating or masked[start:end] != folded[start:end]
+                    or not sentence.endswith((".", "!")) or LIST_ITEM_RE.match(sentence) or re.search(r"\d", sentence)
+                    or len(WORD_RE.findall(sentence)) > MAX_CONSOLIDATED_WORDS):
+                continue
+            rest = text[:start] + text[end:]
+            if any(POINTS_BACK_RE.search(other) for other in repeating if other != sentence):
+                continue
+            others = " ".join(other for other in repeating if other != sentence)
+            if not onlyRepeatsRequirements(sentence, rest, others) or findRewriteProblems(text, rest):
+                continue
+            key = (styleWordCount(sentence), -start)
+            if best is None or key < best[0]:
+                best = (key, start, end)
+        if best is None:
+            return text, deleted
+        _, start, end = best
+        deleted.append(text[start:end].strip())
+        text = text[:start] + text[end:]
+
 """
 * @brief Replaces each wordy phrase (auditor.WORDY_PHRASES) with its shorter form.
 * @post
@@ -311,7 +390,8 @@ def quoteSpans(spans: list[str]) -> str:
 * @brief Makes every edit that can't change what a prompt asks for, in order, and lists them.
 * @post
 * 1. Extra blank lines and repeated "!!" go (tidyWhitespace), then word-for-word repeated sentences
-*    (deleteRepeatedSentences), then wordy phrases are shortened (replaceWordyPhrases).
+*    (deleteRepeatedSentences), then sentences that only repeat a tone, wording, length or format requirement
+*    another sentence states (consolidateRepeatedRequirements), then wordy phrases are shortened (replaceWordyPhrases).
 * 2. Politeness and filler are deleted last (deleteFiller), however little there is: the edit is free, so even a
 *    lone "Please" is cut. (The Auditor's filler bar only decides whether it's worth an Optimizer call.) If
 *    deleting it would leave a fragment, the other edits are kept without it.
@@ -325,6 +405,9 @@ def localEdits(prompt: str) -> tuple[str, list[str]]:
     text, repeated = deleteRepeatedSentences(text)
     if repeated:
         changes.append(f"removed repeated sentences: {quoteSpans(repeated)}")
+    text, consolidated = consolidateRepeatedRequirements(text)
+    if consolidated:
+        changes.append(f"removed a requirement asked twice: {quoteSpans(consolidated)}")
     text, shortened = replaceWordyPhrases(text)
     if shortened:
         changes.append(f"shortened wordy phrases: {', '.join(shortened[:MAX_SPANS_SHOWN])}")
@@ -338,7 +421,7 @@ def localEdits(prompt: str) -> tuple[str, list[str]]:
 * @brief Rewrites a prompt without an LLM, when edits that can't change the request are all it needs.
 * @post
 * 1. The edits are made by localEdits: blank lines and repeated punctuation, word-for-word repeated sentences,
-*    wordy phrases, and politeness and filler.
+*    requirements asked twice, wordy phrases, and politeness and filler.
 * 2. The rewrite must pass findRewriteProblems, save tokens on the local count (tokens.localSaving, the count every
 *    decision uses), and, if requireClean, leave nothing for the rule checks to flag (minus skipChecks). Otherwise
 *    None is returned and the Optimizer handles the prompt.

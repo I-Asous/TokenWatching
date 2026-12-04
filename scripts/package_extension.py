@@ -1,13 +1,14 @@
 """
 Validates manifest.json and packages the browser extension into a zip.
 
-Only files referenced by the manifest (and local scripts/styles/images referenced
-by its HTML pages) are included, so the agents, dashboard, etc. never ship.
+The extension is built with Vite (`npm run build`), so this packages the build
+output in extension/dist/ rather than the sources, and the agents, dashboard, etc. never ship.
+Every file in the build output is included: Vite splits the code into chunks that
+load each other from inside JS, which the manifest and HTML never name. The files
+the manifest and its HTML pages reference are still checked to exist.
 
-The extension is built with Vite (`npm run build`), so by default this packages
-the build output in dist/ rather than the sources.
-
-Usage: python scripts/package_extension.py [--check-version vX.Y.Z] [--src dist] [--out dist]
+Usage: python scripts/package_extension.py [--check-version vX.Y.Z]
+       [--src extension/dist] [--out extension/dist]
 """
 import argparse
 import json
@@ -105,14 +106,20 @@ def collectFiles(root: Path, manifest: dict) -> tuple[set[Path], list[str]]:
     return files, errors
 
 
+def buildFiles(root: Path) -> list[Path]:
+    """Every file in the build output, minus dotfiles and zips (earlier packages)."""
+    return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix != ".zip"
+                  and not any(part.startswith(".") for part in p.relative_to(root).parts))
+
+
 def main() -> int:
     """Entry point."""
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--check-version",
                       help="fail unless manifest version matches (e.g. a git tag)")
-    args.add_argument("--src", default="dist",
+    args.add_argument("--src", default="extension/dist",
                       help="directory holding the built extension (run `npm run build` first)")
-    args.add_argument("--out", default="dist", help="output directory for the zip")
+    args.add_argument("--out", default="extension/dist", help="output directory for the zip")
     opts = args.parse_args()
 
     root = (REPO / opts.src).resolve()
@@ -130,20 +137,20 @@ def main() -> int:
     if opts.check_version and opts.check_version.lstrip("v") != version:
         errors.append(f"tag {opts.check_version} does not match manifest version {version}")
 
-    files, fileErrors = collectFiles(root, manifest)
+    _, fileErrors = collectFiles(root, manifest)
     errors.extend(fileErrors)
     if errors:
         for error in errors:
             print(f"::error::{error}")
         return 1
 
+    files = buildFiles(root)
     outDir = REPO / opts.out
     outDir.mkdir(parents=True, exist_ok=True)
     zipPath = outDir / f"token-watching-{version}.zip"
     with zipfile.ZipFile(zipPath, "w", zipfile.ZIP_DEFLATED) as bundle:
-        for path in sorted(files):
+        for path in files:
             bundle.write(path, path.relative_to(root))
-            print(f"  + {path.relative_to(root)}")
     print(f"Packaged {len(files)} files -> {zipPath}")
     return 0
 
