@@ -61,7 +61,7 @@ export async function autoApplyResult(source: PromptSource | null, result: Optim
     }) as { applied?: boolean; reason?: string; promptText?: string } | undefined;
     if (response?.applied) return {
       source: { ...source, promptText: response.promptText ?? result.finalPrompt },
-      message: `Optimized prompt added to ${target === "claude" ? "Claude" : "ChatGPT"}. Ready for you to review and send.`,
+      message: `Optimized prompt added to ${target === "claude" ? "CLAUDE" : "CHATGPT"}. Ready for you to review and send.`,
     };
     if (response?.reason === "permission-disabled") return unchanged();
     if (response?.reason === "draft-changed" || response?.reason === "page-changed") {

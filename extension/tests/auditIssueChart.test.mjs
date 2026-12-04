@@ -25,7 +25,7 @@ const render = (props = {}) => renderToStaticMarkup(createElement(AuditIssueChar
 test("names the highest-count category and renders accessible bars in descending order", () => {
   const unsorted = [counts[2], counts[0], counts[1]];
   const html = render({ counts: unsorted, auditCount: 10 });
-  assert.match(html, /Most Flagged Issues/);
+  assert.match(html, /Most flagged issues/);
   assert.match(html, /This Week/);
   assert.match(html, /Your most common source of unnecessary tokens: <strong>Politeness &amp; filler<\/strong>/);
   assert.match(html, /<ul[^>]+aria-label="History entries flagging each issue"/);

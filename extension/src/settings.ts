@@ -62,3 +62,14 @@ export async function saveApiKey(key: string): Promise<void> {
 export async function removeApiKey(): Promise<void> {
   await chrome.storage.local.remove(API_KEY_STORAGE);
 }
+
+const CLEAN_INTRO_STORAGE = "skipCleanIntro";
+
+export async function loadSkipCleanIntro(): Promise<boolean> {
+  const saved = await chrome.storage.local.get(CLEAN_INTRO_STORAGE);
+  return saved[CLEAN_INTRO_STORAGE] === true;
+}
+
+export async function saveSkipCleanIntro(): Promise<void> {
+  await chrome.storage.local.set({ [CLEAN_INTRO_STORAGE]: true });
+}

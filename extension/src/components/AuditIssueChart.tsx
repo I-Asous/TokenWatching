@@ -71,7 +71,7 @@ export default function AuditIssueChart({
       aria-busy={loading}
     >
       <div className="audit-issue-chart-heading">
-        <h4 id={headingId}>Most Flagged Issues</h4>
+        <h4 id={headingId}>Most flagged issues</h4>
         <span className="audit-issue-chart-period">{periodLabel}</span>
       </div>
 
