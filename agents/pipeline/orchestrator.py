@@ -509,6 +509,7 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
     promptTypes = detectPromptTypes(prompt)
     profile = combineProfiles(promptTypes)
     addMetadata(promptTypes=promptTypes)
+    hook.savePromptTypes(promptTypes)
 
     hook.updateStage("auditing")
     auditResult = auditPrompt(prompt, target, skipChecks=profile.skipChecks, inputTokenRate=inputTokenRate)
@@ -517,6 +518,7 @@ def runStages(prompt: str, target: str, hook: OrchestrationHooks | None, convers
     #Read with what the person said too, so a gap they filled isn't suggested as a question again
     #Attached files are material "fix this" can point to, so they aren't asked about either
     vagueness = findVagueness(guided, hasAttachments=bool(attachments))
+    hook.saveVagueness(vagueness)
 
     if not profile.optimize:
         orchestrationResult = unchangedResult(prompt, auditResult, vagueness, promptTypes)

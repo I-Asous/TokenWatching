@@ -3,11 +3,13 @@
 # from agents.pipeline.orchestrator import runPipeline 
 # from schema.orchestrator import OrchestrationResult
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from supabase import Client
 
+from agents.analysis.vagueness import VaguenessReport, splitOptions
 from agents.pipeline.hooks import OrchestrationHooks
 from agents.pipeline.orchestrator import runPipeline
 from agents.pipeline.results import OrchestrationResult
@@ -19,7 +21,10 @@ from repository.context import create_contexts
 from repository.llm_call import create_llm_call
 from repository.orchestration import create_orchestration, get_prompt_orchestrations, update_orchestration, update_orchestration_status
 from repository.prompts import create_prompt, get_user_input_prompt
+from repository.prompt_type import create_prompt_types
 from repository.optimized_prompts import create_optimized_prompt
+from repository.vagueness import create_vagueness
+from repository.vagueness_signal import create_vagueness_signals
 
 from repository.validation import create_validation
 from schema.clarifying_question import ClarifyingQuestionInsert
@@ -27,6 +32,9 @@ from schema.context import ContextCreate, ContextInsert
 from schema.optimized_prompts import OptimizedPromptInsert
 from schema.orchestration import OrchestrationInsert, OrchestrationUpdate
 from schema.prompts import PromptInsert
+from schema.prompt_type import PromptTypeInsert
+from schema.vagueness import VaguenessInsert
+from schema.vagueness_signal import VaguenessSignalInsert
 from service.audit import save_audit
 from service.context import checkContext
 from service.structure_response import structure_response
@@ -131,7 +139,7 @@ class RunOrchestrator(OrchestrationHooks):
 
             last = self.conversation[-1] if self.conversation else None
             reply = last.content.strip() if last and last.role == "user" and last.content.strip() else None
-            savedRun = create_orchestration(self.db, OrchestrationInsert(user_id=self.user_id, prompt_id=self.prompt_id, reply=reply))
+            savedRun = create_orchestration(self.db, OrchestrationInsert(user_id=self.user_id, prompt_id=self.prompt_id, reply=reply, ai_pass=self.llm))
             self.run_id = savedRun[0]["run_id"]
         except Exception:  # pylint: disable=broad-except
             self.failed_saves += 1
@@ -225,6 +233,22 @@ class RunOrchestrator(OrchestrationHooks):
         if result.needsClarification:
             self.saveQuestions(result.questions)
 
+    # saves the prompt types detected in the prompt
+    @defer_save
+    @ignore_db_errors
+    def savePromptTypes(self, promptTypes: list[str]):
+        rows = [PromptTypeInsert(user_id=self.user_id, prompt_id=self.prompt_id, prompt_type=t) for t in promptTypes]
+        create_prompt_types(self.db, rows)
+
+    # calls repostitry to save a vagueness report and for each signal, creates new row for each of them yay
+    @defer_save
+    @ignore_db_errors
+    def saveVagueness(self, vagueness: VaguenessReport):
+        saved = create_vagueness(self.db, VaguenessInsert(user_id=self.user_id, run_id=self.run_id, level=vagueness.level, score=vagueness.score))
+        rows = [VaguenessSignalInsert(user_id=self.user_id, vagueness_id=saved[0]["vagueness_id"], kind=s.kind, phrase=s.phrase, points=s.points, question=s.question) for s in vagueness.signals]
+        if rows:
+            create_vagueness_signals(self.db, rows)
+
     @defer_save
     @ignore_db_errors
     def saveQuestions(self, questions: list[str]):
@@ -238,14 +262,19 @@ class RunOrchestrator(OrchestrationHooks):
     def saveAnswers(self):
         if len(self.conversation) < 2:
             return
-        asked, reply = self.conversation[-2], self.conversation[-1]
-        if reply.role != "user" or not reply.content.strip() or not asked.questions:
+        asked, reply = self.conversation[-2:]
+        lines = reply.content.strip().split("\n")
+        if reply.role != "user" or len(lines) != len(asked.questions):
             return
-        wanted = {q.strip().lower() for q in asked.questions}
-        runIds = [run["run_id"] for run in get_prompt_orchestrations(self.db, self.prompt_id)]
-        for row in get_run_questions(self.db, runIds):
-            if row["answer"] is None and row["question"].strip().lower() in wanted:
-                answer_question(self.db, row["question_id"], reply.content.strip())
+        answers = {q.strip().lower(): _answerOf(q, line) for q, line in zip(asked.questions, lines)}
+        if None in answers.values():
+            return
+        rows = get_run_questions(self.db, [run["run_id"] for run in get_prompt_orchestrations(self.db, self.prompt_id)])
+        latest = max((row["run_id"] for row in rows), default=None)
+        for row in rows:
+            answer = answers.get(row["question"].strip().lower())
+            if answer and row["run_id"] == latest:
+                answer_question(self.db, row["question_id"], answer)
 
     @defer_save
     @ignore_db_errors
@@ -280,3 +309,12 @@ def _attachmentNames(context: list[ContextCreate]) -> list[str]:
             name = item.file_link.rsplit("/", 1)[-1]
         names.append(name.strip()[:MAX_ATTACHMENT_NAME])
     return names
+
+def _answerOf(question: str, line: str) -> str | None:
+    for shown in (question, splitOptions(question)[0]):
+        if line.startswith(shown + " "):
+            return line[len(shown) + 1:].strip() or None
+    label = re.match(r"^[^:\n]{1,24}: ", line)
+    if label:
+        return line[label.end():].strip() or None
+    return None

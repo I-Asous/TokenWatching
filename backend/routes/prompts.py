@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException
 
 from auth import UserDB
 from repository import prompts as prompt_repository
+from schema.prompt_details import PromptDetails
 from schema.prompts import Prompt, PromptCreate
 
 router = APIRouter()
@@ -22,6 +23,18 @@ def read_user_prompt_with_optimized(db: UserDB, prompt_id: int):
         result = prompt_repository.get_user_input_prompt(db, prompt_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=f"read_user_prompt_with_optimized: {exc}") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="Prompt not found")
+    return result
+
+# return details of everything about a prompts run:
+# ex. optimization, audit, runs, etc.
+@router.get("/{prompt_id}/details", response_model=PromptDetails)
+def read_prompt_details(db: UserDB, prompt_id: int):
+    try:
+        result = prompt_repository.get_prompt_details(db, prompt_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=f"read_prompt_details: {exc}") from exc
     if result is None:
         raise HTTPException(status_code=404, detail="Prompt not found")
     return result
