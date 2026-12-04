@@ -15,6 +15,7 @@ class Orchestration(BaseModel):
     error_stage: str | None = None
     error_message: str | None = None
     reply: str | None = None
+    ai_pass: bool | None = None
     started_at: datetime
     finished_at: datetime | None = None
     updated_at: datetime
@@ -32,6 +33,7 @@ class OrchestrationUpdate(BaseModel):
 class OrchestrationInsert(OrchestrationCreate):
     user_id: str
     reply: str | None = None
+    ai_pass: bool | None = None
 
 MAX_PROMPT_LENGTH = 20000
 # most messages in the chat about one prompt (the agent's and the person's together)
