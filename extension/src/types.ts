@@ -14,5 +14,5 @@ export type PromptActivity = {
   tokens_saved: number | null;
   percent_saved: number | null;
   severity?: string | null;
-  target: string;
+  target: string | null;
 };

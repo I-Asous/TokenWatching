@@ -229,8 +229,8 @@ export default function Activity() {
     }
   }
 
-  async function insert(target: string, text: string) {
-    setNotice((await insertIntoChat(target || "chatgpt", text)) ?? "Inserted into the chat. Review it and send.");
+  async function insert(target: string | null, text: string) {
+    setNotice((await insertIntoChat(target, text)) ?? "Inserted into the chat. Review it and send.");
   }
 
   async function rerun(entry: Entry & { kind: "prompt" }) {
@@ -342,7 +342,7 @@ export default function Activity() {
                     : <p className="result-prompt">{item.org_prompt_txt}</p>}
                   <p className="meta num">
                     {typeof item.org_prompt_tokens === "number" ? `${formatTokens(item.org_prompt_tokens)} → ${formatTokens(item.optimized_prompt_tokens ?? item.org_prompt_tokens)} tokens` : "tokens not recorded"}
-                    {` · ${item.target || "chatgpt"}`}
+                    {` · ${item.target || "no site"}`}
                   </p>
                   {Boolean(item.audit_issues?.length) && <ul className="findings">
                     {item.audit_issues?.slice(0, 3).map((issue, issueIndex) => <li key={issueIndex}><span>—</span><span>{issue}</span></li>)}

@@ -35,11 +35,11 @@ export async function pullChatDraft(): Promise<ChatDraft> {
   }
 }
 
-export async function prepareAutoApply(target: string): Promise<PromptSource | null> {
+export async function prepareAutoApply(target: string | null): Promise<PromptSource | null> {
   try {
     if (!(await loadPreferences()).autoApplyOptimizedPrompt) return null;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id || getPromptTarget(tab.url ?? "") !== target) return null;
+    if (!target || !tab?.id || getPromptTarget(tab.url ?? "") !== target) return null;
     const capture = await chrome.tabs.sendMessage(tab.id, { action: "get_prompt_text" }) as CapturedPrompt | undefined;
     if (!capture || capture.target !== target || typeof capture.promptText !== "string"
       || typeof capture.pageUrl !== "string" || getPromptTarget(capture.pageUrl) !== target) return null;
@@ -49,7 +49,7 @@ export async function prepareAutoApply(target: string): Promise<PromptSource | n
   }
 }
 
-export async function autoApplyResult(source: PromptSource | null, result: OptimizedResult, target: string) {
+export async function autoApplyResult(source: PromptSource | null, result: OptimizedResult, target: string | null) {
   const unchanged = (message: string | null = null) => ({ source, message });
   if (!result.wasOptimized || result.error || result.needsClarification || !result.finalPrompt.trim()) return unchanged();
   try {
@@ -75,12 +75,13 @@ export async function autoApplyResult(source: PromptSource | null, result: Optim
 
 // Puts text into the active ChatGPT or Claude chat box because the person pressed Insert (or I). Unlike the
 // automatic fill this needs no setting: it's their click. Resolves to a message to show, or null when it worked
-export async function insertIntoChat(target: string, text: string): Promise<string | null> {
-  const site = target === "claude" ? "Claude" : "ChatGPT";
+export async function insertIntoChat(target: string | null, text: string): Promise<string | null> {
+  const site = target === "claude" ? "Claude" : target ? "ChatGPT" : "ChatGPT or Claude";
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id || getPromptTarget(tab.url ?? "") !== target) return `Open the ${site} tab to insert this prompt.`;
-    const response = await chrome.tabs.sendMessage(tab.id, { action: "insert_prompt_text", target, promptText: text }) as
+    const tabTarget = getPromptTarget(tab?.url ?? "");
+    if (!tab?.id || !tabTarget || (target && tabTarget !== target)) return `Open the ${site} tab to insert this prompt.`;
+    const response = await chrome.tabs.sendMessage(tab.id, { action: "insert_prompt_text", target: tabTarget, promptText: text }) as
       { applied?: boolean } | undefined;
     return response?.applied ? null : `Couldn't fill the ${site} chat box. Copy the prompt instead.`;
   } catch {
