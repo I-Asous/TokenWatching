@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useClerk, useUser } from "@clerk/chrome-extension";
-import { DEFAULT_PREFERENCES, STRICTNESS_SCORES, loadPreferences, savePreferences, strictnessFor, type Strictness, type UserPreferences } from "../settings";
+import { DEFAULT_PREFERENCES, loadPreferences, savePreferences, type UserPreferences } from "../settings";
 import ApiKeySettings from "../components/ApiKeySettings";
-
-const STRICTNESS: Strictness[] = ["auto", "lenient", "standard", "strict"];
 
 type SaveState = { field: keyof UserPreferences; status: "saving" | "saved" | "failed" } | null;
 
@@ -69,7 +67,6 @@ export default function Settings() {
   const mark = (field: keyof UserPreferences) => save?.field === field
     ? <span role="status" className={save.status === "failed" ? "b" : "meta"}>{save.status === "saved" ? "✓" : save.status === "failed" ? "not saved" : "…"}</span>
     : null;
-  const strictness = strictnessFor(preferences.validatorPassScore);
   const email = user?.primaryEmailAddress?.emailAddress ?? "";
 
   return (
@@ -95,19 +92,6 @@ export default function Settings() {
                 onChange={(value) => void update("showTokenChip", { showTokenChip: value })} /></span>
           </div>
           <p className="meta">A token count and a Clean button on the chat box itself.</p>
-        </div>
-
-        <p className="row row-grey cap">quality</p>
-        <div className="row">
-          <div className="split"><span>rewrite strictness</span>{mark("validatorPassScore")}</div>
-          <div className="seg" role="group" aria-label="Rewrite strictness">
-            {STRICTNESS.map((option) => <button type="button" key={option} aria-pressed={strictness === option}
-              onClick={() => void update("validatorPassScore", { validatorPassScore: STRICTNESS_SCORES[option] })}>{option}</button>)}
-          </div>
-          <p className="meta">
-            {strictness === "auto" ? "Auto accepts at 6/10, or 7/10 for code and security prompts."
-              : `A rewrite needs ${preferences.validatorPassScore}/10 from the Validator to be accepted.`}
-          </p>
         </div>
 
         <p className="row row-grey cap">ai pass</p>

@@ -568,7 +568,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
       {(validationAttempt || details.error) && <div>
         <h3>validator</h3>
         {validationAttempt && <>
-          <ValidationScore score={validationAttempt.qualityScore} passed={validationAttempt.passed} promptTypes={details.promptTypes ?? []} />
+          <ValidationScore score={validationAttempt.qualityScore} passed={validationAttempt.passed} />
           <p>{validationAttempt.reasoning}</p>
           {validationAttempt.reactTrace ? <details><summary className="link">full review</summary><p className="why-prompt">{validationAttempt.reactTrace}</p></details> : null}
         </>}
