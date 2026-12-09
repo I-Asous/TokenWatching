@@ -1,22 +1,16 @@
 export type UserPreferences = {
-  maxOptimizationAttempts: number;
   autoApplyOptimizedPrompt: boolean;
   // the token chip on ChatGPT and Claude's own chat box
   showTokenChip: boolean;
 };
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
-  maxOptimizationAttempts: 2,
   autoApplyOptimizedPrompt: false,
   showTokenChip: true,
 };
 
 export function normalizePreferences(saved: Record<string, unknown>): UserPreferences {
-  const attempts = saved.maxOptimizationAttempts;
   return {
-    maxOptimizationAttempts: typeof attempts === "number" && attempts >= 1 && attempts <= 5
-      ? attempts
-      : DEFAULT_PREFERENCES.maxOptimizationAttempts,
     autoApplyOptimizedPrompt: saved.autoApplyOptimizedPrompt === true,
     showTokenChip: saved.showTokenChip !== false,
   };
