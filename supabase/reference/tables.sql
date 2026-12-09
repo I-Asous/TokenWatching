@@ -10,7 +10,7 @@ create table public.prompt (
   prompt_id bigint generated always as identity primary key,
   user_id text not null references public.users (user_id) on delete cascade,
   txt_prompt text not null check (length(txt_prompt) > 0),
-  target text not null check (target in ('chatgpt', 'claude')),  -- site + tokenizer
+  target text check (target in ('chatgpt', 'claude')),  -- site + tokenizer
   inputted_at timestamptz not null default now(),
   unique (user_id, prompt_id)
 );
