@@ -50,7 +50,7 @@ class ChatMessage(BaseModel):
 
 class OrchestrationRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
-    target: str
+    target: Literal["chatgpt", "claude"] | None = None
     # send the same prompt again with the whole chat so far; the agent replies and rewrites with it as guidance
     conversation: list[ChatMessage] = Field(default_factory=list, max_length=MAX_CONVERSATION_MESSAGES)
     # false (default): only the free local cleanup runs and the answer comes back at once, with canOptimizeFurther

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from supabase import Client
 
 from agents.analysis.vagueness import VaguenessReport, splitOptions
+from agents.llm.tokens import DEFAULT_TARGET
 from agents.pipeline.hooks import OrchestrationHooks
 from agents.pipeline.orchestrator import runPipeline
 from agents.pipeline.results import OrchestrationResult
@@ -55,7 +56,7 @@ logger = logging.getLogger(__name__)
 class RunOrchestrator(OrchestrationHooks):
     user_id: str
     prompt: str
-    target: str
+    target: str | None
     context: list[ContextCreate] = field(default_factory=list)
 
     # the chat about this prompt so far; it guides the rewrite and is never pasted into the prompt
@@ -103,8 +104,8 @@ class RunOrchestrator(OrchestrationHooks):
 
         keyToken = runApiKey.set(self.api_key)
         try:
-            result = runPipeline(self.prompt, self.target, hook=self, conversation=self.conversation, llm=self.llm,
-                                 attachments=_attachmentNames(self.context), model=self.model)
+            result = runPipeline(self.prompt, self.target or DEFAULT_TARGET, hook=self, conversation=self.conversation,
+                                 llm=self.llm, attachments=_attachmentNames(self.context), model=self.model)
             if not result.wasOptimized:
                 result.finalPrompt = self.prompt
             return result

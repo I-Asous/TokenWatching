@@ -18,5 +18,5 @@ class PromptWithOptimized(BaseModel):
     tokens_saved: int | None
     percent_saved: float | None
     severity: str | None
-    target: str
+    target: str | None
     context: list[Any] | None
