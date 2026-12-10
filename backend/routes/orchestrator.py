@@ -86,7 +86,8 @@ async def orchestrator_ws(websocket: WebSocket):
                           on_draft=send_draft, defer_saves=True)
     try:
         result = await to_thread.run_sync(run.execute)
-        reply = {"stage": "done", "result": {**jsonable_encoder(result), "prompt_id": run.prompt_id}}
+        reply = {"stage": "done", "result": {**jsonable_encoder(result), "prompt_id": run.prompt_id,
+                                                   "redactions": run.redactor.toValue}}
     except Exception:
         logger.exception("orchestrator websocket run failed")
         reply = {"stage": "failed"}
