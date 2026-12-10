@@ -16,6 +16,7 @@ class Orchestration(BaseModel):
     error_message: str | None = None
     reply: str | None = None
     ai_pass: bool | None = None
+    optimizer_skipped: str | None = None
     started_at: datetime
     finished_at: datetime | None = None
     updated_at: datetime
@@ -28,6 +29,7 @@ class OrchestrationUpdate(BaseModel):
     final_optimized_prompt_id: int | None = None
     error_stage: str | None = None
     error_message: str | None = None
+    optimizer_skipped: str | None = None
     finished_at: datetime | None = None
 
 class OrchestrationInsert(OrchestrationCreate):

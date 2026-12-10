@@ -49,6 +49,7 @@ create table public.orchestration (
   error_message text,
   reply text,
   ai_pass boolean,
+  optimizer_skipped text,
   started_at timestamptz not null default now(),
   finished_at timestamptz,
   updated_at timestamptz not null default now(),

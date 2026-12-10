@@ -80,6 +80,7 @@ erDiagram
     text error_message
     text reply
     boolean ai_pass
+    text optimizer_skipped
     timestamptz started_at
     timestamptz finished_at
     timestamptz updated_at
@@ -176,7 +177,7 @@ erDiagram
 | `prompt` | A prompt the user sent, and whether it was for ChatGPT or Claude (`target`, null when no AI site was open) |
 | `prompt_type` | One category label for a prompt (a prompt can have several) |
 | `context` | A file, text or URL attached to a prompt |
-| `orchestration` | One run of the pipeline on a prompt. `status` follows the stages: `pending` → `auditing` → `optimizing` → `validating` → `done` or `failed`. `final_optimized_prompt_id` is the rewrite that was kept (null means the original was kept). |
+| `orchestration` | One run of the pipeline on a prompt. `status` follows the stages: `pending` → `auditing` → `optimizing` → `validating` → `done` or `failed`. `final_optimized_prompt_id` is the rewrite that was kept (null means the original was kept). `optimizer_skipped` is why the Optimizer wasn't called (e.g. `tooShort`, `notEnglish`), null when it ran. |
 | `clarifying_question` | A question the pipeline asked the user during a run, plus their answer |
 | `vagueness` | How vague the prompt was for a run (`clear`, `somewhat vague`, `vague`) |
 | `vagueness_signal` | One phrase that made the prompt vague, and how many points it added |
