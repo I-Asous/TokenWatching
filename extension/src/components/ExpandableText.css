@@ -1,0 +1,4 @@
+.expandable { display: flex; flex-direction: column; gap: 8px; }
+.expandable > .link { align-self: flex-start; font-size: var(--fs-sm); }
+.expandable-clamp { max-height: 8.75em; overflow: hidden; }
+.expandable-fade { mask-image: linear-gradient(to bottom, #000 60%, transparent); }
