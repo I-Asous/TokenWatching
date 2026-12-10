@@ -199,7 +199,9 @@ class RunOrchestrator(OrchestrationHooks):
         self.last_validator_call_id = None
         llmCallId = self.last_optimizer_call_id
         self.last_optimizer_call_id = None
-        optimizationFormatted : OptimizedPromptInsert = structure_response(optimization, self.user_id, run_id=self.run_id, feedback_validation_id=self.last_rejected_validation_id,
+        feedbackValidationId = self.last_rejected_validation_id
+        self.last_rejected_validation_id = None
+        optimizationFormatted : OptimizedPromptInsert = structure_response(optimization, self.user_id, run_id=self.run_id, feedback_validation_id=feedbackValidationId,
                                                                            llm_call_id=llmCallId)
         savedOptimization = create_optimized_prompt(self.db, optimizationFormatted)
         self.last_optimized_prompt_id = savedOptimization[0]["optimized_prompt_id"]
