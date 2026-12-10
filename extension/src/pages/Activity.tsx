@@ -5,7 +5,8 @@ import type { PromptActivity } from "../types";
 import AuditIssueChart from "../components/AuditIssueChart";
 import AuditFindings from "../components/AuditFindings";
 import DiffText from "../components/DiffText";
-import { useAuditIssueStats } from "../hooks/useAuditIssueStats";
+import { issueCounts, useStats } from "../hooks/useStats";
+import { periodBounds, type Range } from "../period";
 import { loadAuditHistory, removeAuditHistory, type SavedAudit } from "../auditHistory";
 import { deleteSelectedHistory, type HistoryDeleteTarget } from "../historyDeletion";
 import { rerunHistoryPrompt } from "../historyRerun";
@@ -13,7 +14,6 @@ import { insertIntoChat } from "../autoApply";
 import { STAGE_MESSAGES, type OrchestrationResponse } from "../orchestrator";
 import { formatTokens } from "../tokenEstimate";
 
-type Range = "day" | "week" | "month";
 type Filter = "all" | "prompts" | "audits";
 type SavedHistory = { userId: string; records: PromptActivity[]; loading: boolean; error: string };
 type Entry =
@@ -22,20 +22,6 @@ type Entry =
 type Rerun = { loading: boolean; stage?: string; result?: OrchestrationResponse; error?: string };
 
 const UNDO_MS = 5000;
-
-// The period a range and offset cover: offset 0 is the current day, week (from Sunday) or month, -1 the one before
-export function periodBounds(range: Range, offset: number, now = new Date()): { start: Date; end: Date } {
-  const start = new Date(now);
-  start.setHours(0, 0, 0, 0);
-  if (range === "day") start.setDate(start.getDate() + offset);
-  else if (range === "week") start.setDate(start.getDate() - start.getDay() + offset * 7);
-  else { start.setDate(1); start.setMonth(start.getMonth() + offset); }
-  const end = new Date(start);
-  if (range === "day") end.setDate(end.getDate() + 1);
-  else if (range === "week") end.setDate(end.getDate() + 7);
-  else end.setMonth(end.getMonth() + 1);
-  return { start, end };
-}
 
 function periodLabel(range: Range, start: Date, end: Date): string {
   const short = { month: "short", day: "numeric" } as const;
@@ -139,10 +125,7 @@ export default function Activity() {
     return Number.isFinite(time) && time >= start.getTime() && time < end.getTime();
   };
   const periodRecords = records.filter((record) => inPeriod(record.org_prompt_input_time));
-  const saved = periodRecords.reduce((sum, record) => sum + Math.max(0, record.tokens_saved ?? 0), 0);
-  const original = periodRecords.reduce((sum, record) => sum + (record.org_prompt_tokens ?? 0), 0);
-  const average = original > 0 ? Math.round((saved / original) * 100) : 0;
-  const auditStats = useAuditIssueStats(records, start.getTime(), end.getTime());
+  const { stats, loading: statsLoading, error: statsError } = useStats(range, offset);
 
   const needle = query.trim().toLowerCase();
   const entries: Entry[] = [
@@ -289,11 +272,12 @@ export default function Activity() {
         </span>
       </div></div>
 
-      <div className="kpis" aria-label="Period totals" aria-busy={isLoading}>
-        <div className="kpi"><span className="kpi-v">{periodRecords.length}</span><span>prompts</span></div>
-        <div className="kpi"><span className="kpi-v">{formatTokens(saved)}</span><span>tokens saved</span></div>
-        <div className="kpi"><span className="kpi-v">{average}%</span><span>avg cut</span></div>
+      <div className="kpis" aria-label="Period totals" aria-busy={statsLoading}>
+        <div className="kpi"><span className="kpi-v">{stats?.prompts_sent ?? 0}</span><span>prompts</span></div>
+        <div className="kpi"><span className="kpi-v">{formatTokens(stats?.tokens_saved ?? 0)}</span><span>tokens saved</span></div>
+        <div className="kpi"><span className="kpi-v">{Math.round(stats?.avg_percent_saved ?? 0)}%</span><span>avg cut</span></div>
       </div>
+      {statsError && <p className="row b" role="alert">{statsError}</p>}
       {loadError && <p className="row b" role="alert">{loadError}</p>}
 
       <div className="row">
@@ -374,10 +358,8 @@ export default function Activity() {
           </ul>}
 
       <div className="row">
-        <AuditIssueChart counts={auditStats.counts} auditCount={auditStats.auditCount}
-          optimizationAuditCount={auditStats.optimizationAuditCount} auditOnlyCount={auditStats.auditOnlyCount}
-          missingOptimizationCount={auditStats.missingOptimizationCount} periodLabel={periodLabel(range, start, end)}
-          loading={auditStats.loading} error={auditStats.error} />
+        <AuditIssueChart counts={issueCounts(stats?.common_issues ?? [])} auditCount={stats?.prompts_sent ?? 0}
+          periodLabel={periodLabel(range, start, end)} loading={statsLoading} error={statsError} />
       </div>
 
       {pending && <div className="toast" role="status">
