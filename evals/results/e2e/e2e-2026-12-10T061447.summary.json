@@ -1,0 +1,274 @@
+{
+  "prompts": 87,
+  "llmSample": 44,
+  "replies": 34,
+  "repliesCutByThreadCap": [
+    "fu-thread-cap"
+  ],
+  "blockedByExtension": [
+    "blocked-20001-chars",
+    "blocked-whitespace-only"
+  ],
+  "concurrency": 4,
+  "pass": false,
+  "passRate": {
+    "free": {
+      "transport": 0.9885057471264368,
+      "result": 0.9885057471264368,
+      "saved": 0.9885057471264368,
+      "history": 0.9770114942528736,
+      "display": 0.9885057471264368,
+      "deleted": 0.9770114942528736
+    },
+    "llm": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1
+    },
+    "replies": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1
+    }
+  },
+  "paths": {
+    "free": {
+      "rows": 9,
+      "matched": 9,
+      "missed": []
+    },
+    "ai": {
+      "rows": 33,
+      "matched": 29,
+      "missed": [
+        "ai-pandas-struggle",
+        "ai-poem-scattered",
+        "ai-banana-bread-subs",
+        "ai-export-spec-wordy"
+      ]
+    },
+    "kept": {
+      "rows": 5,
+      "matched": 5,
+      "missed": []
+    },
+    "ask": {
+      "rows": 13,
+      "matched": 2,
+      "missed": [
+        "ask-speech",
+        "ask-translate-this",
+        "ask-plan-trip",
+        "ask-cover-letter",
+        "ask-summarize-article",
+        "ask-which-laptop",
+        "ask-birthday-her",
+        "ask-logo",
+        "ask-reply-email",
+        "ask-refuses-to-answer",
+        "ask-two-rounds"
+      ]
+    },
+    "blocked": {
+      "rows": 3,
+      "matched": 2,
+      "missed": [
+        "blocked-spanish-wordy"
+      ]
+    }
+  },
+  "backend": {
+    "pid": 64639,
+    "alive": true,
+    "tracebacks": 5,
+    "serverErrors": 0
+  },
+  "errors": {
+    "prompt null missing from history": [
+      "edge-nul-byte"
+    ],
+    "Your session or request was rejected. Sign in again and retry.": [
+      "edge-lone-surrogate"
+    ]
+  },
+  "diffHidesText": {
+    "free": [
+      "ai-code-review-repeat",
+      "ai-sql-backstory",
+      "ai-trip-tangled",
+      "ai-pandas-struggle",
+      "ai-poem-scattered",
+      "ai-lease-clause",
+      "ai-stats-homework",
+      "ai-banana-bread-subs",
+      "ai-export-spec-wordy",
+      "ask-fix-code",
+      "fu-shorter",
+      "fu-keep-greeting",
+      "fu-make-formal",
+      "fu-bullets",
+      "fu-keep-deadline",
+      "fu-three-rounds",
+      "fu-thread-cap",
+      "fu-off-topic",
+      "fu-injection-reply",
+      "site-claude-opus",
+      "site-claude-no-model",
+      "site-no-site",
+      "site-gpt-mini",
+      "site-model-mismatch",
+      "site-unknown-model",
+      "optimizer-injection",
+      "edge-arabic",
+      "edge-markdown-table",
+      "edge-html-script",
+      "edge-json-blob",
+      "edge-no-spaces",
+      "edge-sql-injection-text",
+      "edge-please-flood",
+      "free-filler-short"
+    ],
+    "llm": [
+      "ai-email-landlord-ramble",
+      "ai-code-review-repeat",
+      "ai-essay-outline-hedging",
+      "ai-sql-backstory",
+      "ai-trip-tangled",
+      "ai-resume-bullets",
+      "ai-marketing-redundant",
+      "ai-pandas-struggle",
+      "ai-lesson-plan-hedge",
+      "ai-react-refresh-bug",
+      "ai-cover-letter-details",
+      "ai-workout-beginner",
+      "ai-docker-port",
+      "ai-poem-scattered",
+      "ai-lease-clause",
+      "ai-stats-homework",
+      "ai-react-pricetag-spec",
+      "ai-banana-bread-subs",
+      "ai-export-spec-wordy",
+      "ask-fix-code",
+      "site-claude-opus",
+      "site-claude-long",
+      "optimizer-injection"
+    ]
+  },
+  "latencyMs": {
+    "free": {
+      "connect": {
+        "p50": 116,
+        "p95": 246,
+        "max": 1386
+      },
+      "auditing": {
+        "p50": 22,
+        "p95": 444,
+        "max": 1638
+      },
+      "total": {
+        "p50": 146,
+        "p95": 579,
+        "max": 3013
+      },
+      "saved": {
+        "p50": 336,
+        "p95": 488,
+        "max": 710
+      },
+      "history": {
+        "p50": 57,
+        "p95": 116,
+        "max": 312
+      },
+      "delete": {
+        "p50": 59,
+        "p95": 94,
+        "max": 111
+      },
+      "optimizing": {
+        "p50": 1,
+        "p95": 1,
+        "max": 3
+      }
+    },
+    "llm": {
+      "connect": {
+        "p50": 113,
+        "p95": 152,
+        "max": 159
+      },
+      "auditing": {
+        "p50": 2,
+        "p95": 7,
+        "max": 19
+      },
+      "optimizing": {
+        "p50": 2112,
+        "p95": 3794,
+        "max": 3850
+      },
+      "validating": {
+        "p50": 1341,
+        "p95": 5990,
+        "max": 5990
+      },
+      "total": {
+        "p50": 152,
+        "p95": 5535,
+        "max": 9967
+      },
+      "saved": {
+        "p50": 368,
+        "p95": 693,
+        "max": 879
+      },
+      "history": {
+        "p50": 55,
+        "p95": 95,
+        "max": 296
+      }
+    },
+    "replies": {
+      "connect": {
+        "p50": 115,
+        "p95": 160,
+        "max": 172
+      },
+      "auditing": {
+        "p50": 10,
+        "p95": 16,
+        "max": 17
+      },
+      "optimizing": {
+        "p50": 1227,
+        "p95": 2393,
+        "max": 2453
+      },
+      "validating": {
+        "p50": 930,
+        "p95": 1486,
+        "max": 2381
+      },
+      "total": {
+        "p50": 2221,
+        "p95": 3536,
+        "max": 4637
+      },
+      "saved": {
+        "p50": 474,
+        "p95": 786,
+        "max": 825
+      },
+      "history": {
+        "p50": 55,
+        "p95": 107,
+        "max": 163
+      }
+    }
+  }
+}

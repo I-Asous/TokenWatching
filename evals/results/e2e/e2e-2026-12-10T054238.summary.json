@@ -1,0 +1,128 @@
+{
+  "prompts": 20,
+  "llmSample": 20,
+  "concurrency": 4,
+  "pass": false,
+  "passRate": {
+    "free": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1,
+      "deleted": 1
+    },
+    "llm": {
+      "transport": 0.95,
+      "result": 0.95,
+      "saved": 0.95,
+      "history": 0.95,
+      "display": 0.95
+    }
+  },
+  "backend": {
+    "pid": 63719,
+    "alive": true,
+    "tracebacks": 19,
+    "serverErrors": 0
+  },
+  "errors": {
+    "Optimization failed. Please try again.": [
+      "multi-three-tasks"
+    ]
+  },
+  "diffHidesText": {
+    "free": [
+      "filler-dragon",
+      "multi-three-tasks",
+      "hc-inline-polite",
+      "hi-eslint-rules-polite",
+      "hn-avoid-jargon-polite",
+      "filler-git-undo-commit",
+      "filler-ram-storage",
+      "filler-light-correlation-ice-cream",
+      "filler-light-vlookup-price"
+    ],
+    "llm": [
+      "filler-dragon",
+      "hc-inline-polite",
+      "hi-eslint-rules-polite",
+      "hn-avoid-jargon-polite",
+      "filler-git-undo-commit",
+      "filler-ram-storage",
+      "filler-light-correlation-ice-cream",
+      "filler-light-vlookup-price"
+    ]
+  },
+  "latencyMs": {
+    "free": {
+      "connect": {
+        "p50": 163,
+        "p95": 1115,
+        "max": 1115
+      },
+      "auditing": {
+        "p50": 21,
+        "p95": 1590,
+        "max": 1590
+      },
+      "optimizing": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      },
+      "total": {
+        "p50": 188,
+        "p95": 2704,
+        "max": 2704
+      },
+      "saved": {
+        "p50": 463,
+        "p95": 1441,
+        "max": 1441
+      },
+      "history": {
+        "p50": 70,
+        "p95": 621,
+        "max": 621
+      },
+      "delete": {
+        "p50": 68,
+        "p95": 93,
+        "max": 93
+      }
+    },
+    "llm": {
+      "connect": {
+        "p50": 156,
+        "p95": 226,
+        "max": 226
+      },
+      "auditing": {
+        "p50": 2,
+        "p95": 7,
+        "max": 7
+      },
+      "optimizing": {
+        "p50": 1,
+        "p95": 1472,
+        "max": 1472
+      },
+      "total": {
+        "p50": 159,
+        "p95": 1595,
+        "max": 1595
+      },
+      "saved": {
+        "p50": 489,
+        "p95": 682,
+        "max": 682
+      },
+      "history": {
+        "p50": 64,
+        "p95": 104,
+        "max": 104
+      }
+    }
+  }
+}
