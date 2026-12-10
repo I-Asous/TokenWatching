@@ -5,6 +5,8 @@ import type { PromptActivity } from "../types";
 import AuditIssueChart from "../components/AuditIssueChart";
 import AuditFindings from "../components/AuditFindings";
 import DiffText from "../components/DiffText";
+import PromptDetails from "../components/PromptDetails";
+import ExpandableText from "../components/ExpandableText";
 import { useAuditIssueStats } from "../hooks/useAuditIssueStats";
 import { loadAuditHistory, removeAuditHistory, type SavedAudit } from "../auditHistory";
 import { deleteSelectedHistory, type HistoryDeleteTarget } from "../historyDeletion";
@@ -92,6 +94,8 @@ export default function Activity() {
   const [pending, setPending] = useState<Entry | null>(null);
   const [notice, setNotice] = useState("");
   const [reruns, setReruns] = useState<Record<string, Rerun>>({});
+  const [views, setViews] = useState<Record<string, "diff" | "clean">>({});
+  const [detailsId, setDetailsId] = useState<number | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingEntry = useRef<Entry | null>(null);
@@ -101,6 +105,7 @@ export default function Activity() {
   const isLoading = Boolean(userId) && (!current || current.loading);
   const loadError = current?.error ?? "";
   const auditRecords = audits && audits.userId === userId ? audits.records : [];
+  const detailsItem = records.find((record) => record.org_prompt_id === detailsId);
 
   // Saved runs from the API, scoped to this account; a refresh from an earlier account is dropped
   useEffect(() => {
@@ -251,6 +256,10 @@ export default function Activity() {
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (detailsId !== null) {
+        if (event.key === "Escape") setDetailsId(null);
+        return;
+      }
       if (isTyping(event.target)) {
         if (event.key === "Escape" && event.target === search.current) { setQuery(""); search.current?.blur(); }
         return;
@@ -270,6 +279,7 @@ export default function Activity() {
       else if (key === "i") void insert(entry.kind === "prompt" ? entry.item.target : entry.audit.target,
         entry.kind === "prompt" ? entry.item.optimized_prompt_txt ?? entry.item.org_prompt_txt : entry.audit.prompt);
       else if (key === "r" && entry.kind === "prompt") void rerun(entry);
+      else if (key === "d" && entry.kind === "prompt") setDetailsId(entry.item.org_prompt_id);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -338,8 +348,18 @@ export default function Activity() {
                 </button>
                 {open && item && <div className="row">
                   {item.optimized_prompt_txt && item.optimized_prompt_txt !== item.org_prompt_txt
-                    ? <DiffText original={item.org_prompt_txt} result={item.optimized_prompt_txt} />
-                    : <p className="result-prompt">{item.org_prompt_txt}</p>}
+                    ? <>
+                        <div className="seg" role="group" aria-label="Result view">
+                          <button type="button" aria-pressed={views[entry.id] !== "clean"} onClick={() => setViews((value) => ({ ...value, [entry.id]: "diff" }))}>diff</button>
+                          <button type="button" aria-pressed={views[entry.id] === "clean"} onClick={() => setViews((value) => ({ ...value, [entry.id]: "clean" }))}>clean</button>
+                        </div>
+                        <ExpandableText>
+                          {views[entry.id] === "clean"
+                            ? <p className="result-prompt">{item.optimized_prompt_txt}</p>
+                            : <DiffText original={item.org_prompt_txt} result={item.optimized_prompt_txt} />}
+                        </ExpandableText>
+                      </>
+                    : <ExpandableText><p className="result-prompt">{item.org_prompt_txt}</p></ExpandableText>}
                   <p className="meta num">
                     {typeof item.org_prompt_tokens === "number" ? `${formatTokens(item.org_prompt_tokens)} → ${formatTokens(item.optimized_prompt_tokens ?? item.org_prompt_tokens)} tokens` : "tokens not recorded"}
                     {` · ${item.target || "no site"}`}
@@ -353,6 +373,7 @@ export default function Activity() {
                     <button type="button" className="btn" onClick={() => void insert(item.target, item.optimized_prompt_txt ?? item.org_prompt_txt)}>insert <span className="key">I</span></button>
                     <button type="button" className="btn btn-fill" onClick={() => remove(entry)}>delete <span className="key">⌫</span></button>
                   </div>
+                  <button type="button" className="link" onClick={() => setDetailsId(item.org_prompt_id)}>details › <span className="key">D</span></button>
                   {run?.loading && <p className="working">{STAGE_MESSAGES[run.stage ?? ""]?.toLowerCase() ?? "making clearer"}</p>}
                   {run?.error && <p className="b" role="alert">{run.error}</p>}
                   {run?.result && <div className="box">
@@ -379,6 +400,14 @@ export default function Activity() {
           missingOptimizationCount={auditStats.missingOptimizationCount} periodLabel={periodLabel(range, start, end)}
           loading={auditStats.loading} error={auditStats.error} />
       </div>
+
+      {detailsItem && <PromptDetails item={detailsItem} rerunning={Boolean(reruns[`prompt-${detailsItem.org_prompt_id}`]?.loading)}
+        onClose={() => setDetailsId(null)} onCopy={(text) => void copy(text)} onInsert={(target, text) => void insert(target, text)}
+        onRerun={() => {
+          setDetailsId(null);
+          setOpenId(`prompt-${detailsItem.org_prompt_id}`);
+          void rerun({ kind: "prompt", id: `prompt-${detailsItem.org_prompt_id}`, createdAt: detailsItem.org_prompt_input_time, item: detailsItem });
+        }} />}
 
       {pending && <div className="toast" role="status">
         <span>deleted · {firstLine(promptText(pending)).slice(0, 32)}</span>
