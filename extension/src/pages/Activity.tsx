@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/chrome-extension";
 import { useApi, useOrchestrator } from "../api";
 import type { PromptActivity } from "../types";
+import { restoreRecords } from "../redactions";
 import AuditIssueChart from "../components/AuditIssueChart";
 import AuditFindings from "../components/AuditFindings";
 import DiffText from "../components/DiffText";
@@ -112,7 +113,7 @@ export default function Activity() {
       const request = ++version;
       setHistory((previous) => ({ userId: ownerId, records: previous?.userId === ownerId ? previous.records : [], loading: true, error: "" }));
       try {
-        const data: PromptActivity[] = await api("/prompt-w-optimized");
+        const data: PromptActivity[] = await restoreRecords(await api("/prompt-w-optimized"));
         if (active && request === version) setHistory({ userId: ownerId, loading: false, error: "",
           records: data.filter((record) => record.user_id === undefined || record.user_id === ownerId) });
       } catch (error: unknown) {
