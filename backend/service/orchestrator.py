@@ -84,6 +84,7 @@ class RunOrchestrator(OrchestrationHooks):
    
     # the validator call made since the last saved optimization, so the validation saved next links to it
     last_validator_call_id: int | None = field(default=None, init=False)
+    last_optimizer_call_id: int | None = field(default=None, init=False)
    
     # rows this run couldn't save (see ignore_db_errors)
     failed_saves: int = field(default=0, init=False)
@@ -196,7 +197,10 @@ class RunOrchestrator(OrchestrationHooks):
         # every validation comes after its optimization is saved, so a validator call from before this one
         # (a reply that couldn't be parsed, say) never gets linked to a validation it didn't make
         self.last_validator_call_id = None
-        optimizationFormatted : OptimizedPromptInsert = structure_response(optimization, self.user_id, run_id=self.run_id, feedback_validation_id=self.last_rejected_validation_id)
+        llmCallId = self.last_optimizer_call_id
+        self.last_optimizer_call_id = None
+        optimizationFormatted : OptimizedPromptInsert = structure_response(optimization, self.user_id, run_id=self.run_id, feedback_validation_id=self.last_rejected_validation_id,
+                                                                           llm_call_id=llmCallId)
         savedOptimization = create_optimized_prompt(self.db, optimizationFormatted)
         self.last_optimized_prompt_id = savedOptimization[0]["optimized_prompt_id"]
 
@@ -226,6 +230,8 @@ class RunOrchestrator(OrchestrationHooks):
         # the validation saved next is this call's verdict. a failed call raises before any validation is saved
         if call.agent == "validator" and call.succeeded:
             self.last_validator_call_id = savedCall[0]["call_id"]
+        if call.agent == "optimizer" and call.succeeded:
+            self.last_optimizer_call_id = savedCall[0]["call_id"]
 
     # orchestrator is done with it's job and we can update it with any necessary information
     def finishJob(self, result: OrchestrationResult):
