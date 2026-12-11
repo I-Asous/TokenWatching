@@ -13,6 +13,7 @@ import {
   SAVED_WAIT_MS, userMessage, type ChatMessage, type OrchestrationRequest, type OrchestrationResponse,
 } from "../../extension/src/orchestrator";
 import { advancePipelineRun, finishPipelineRun, startPipelineRun, type PipelineRun } from "../../extension/src/pipelineTrace";
+import { restoreRecords } from "../../extension/src/redactions";
 import type { PromptActivity } from "../../extension/src/types";
 import ChatReply from "../../extension/src/components/ChatReply";
 import DiffText from "../../extension/src/components/DiffText";
@@ -29,7 +30,7 @@ type Case = {
 type Pass = {
   // transport: an answer came back. result: it matches the backend's schema. saved: "saved" arrived. history: the prompt
   // is in GET /prompt-w-optimized. display: it renders. deleted: only on the free pass, set once per prompt
-  pass: { transport: boolean; result: boolean; saved: boolean; history: boolean; display: boolean; deleted?: boolean };
+  pass: { transport: boolean; result: boolean; saved: boolean; history: boolean; display: boolean; deleted?: boolean; redacted?: boolean };
   // false when the diff view doesn't read as the final prompt (DiffText hides added words); reported, not a check
   diffFaithful: boolean | null;
   error: string | null;
@@ -118,6 +119,19 @@ globalThis.WebSocket = class extends NativeWebSocket {
     super(url, { headers: { Origin: "chrome-extension://imjnnfejbooilgjlllcnkghkckcbmgdn" } } as never);
   }
 };
+
+const storage: Record<string, unknown> = {};
+Object.assign(globalThis, {
+  chrome: {
+    storage: {
+      local: {
+        get: async (keys: string | string[]) =>
+          Object.fromEntries([keys].flat().filter((key) => key in storage).map((key) => [key, storage[key]])),
+        set: async (items: Record<string, unknown>) => { Object.assign(storage, items); },
+      },
+    },
+  },
+});
 
 // useApi is a React hook, so it's called inside a render once to get the extension's real fetch helper
 // the returned function is a plain fetch wrapper that adds the token, so it keeps working after the render ends
@@ -225,21 +239,32 @@ async function check(body: OrchestrationRequest, label: string): Promise<Pass> {
   // the same request the History tab makes; this run's prompt must be in it
   const historyAt = Date.now();
   let item: PromptActivity | undefined;
+  let shown: PromptActivity | undefined;
   try {
     const history: PromptActivity[] = await api("/prompt-w-optimized");
     item = history.find((entry) => entry.org_prompt_id === result.prompt_id);
     outcome.pass.history = Boolean(item);
     if (!item) outcome.error ??= `prompt ${result.prompt_id} missing from history`;
+    if (item) [shown] = await restoreRecords([item]);
   } catch (error) {
     outcome.error ??= `history: ${(error as Error).message}`;
   }
   outcome.latency.history = Date.now() - historyAt;
 
+  const privateValues = Object.values(result.redactions ?? {});
+  if (item && shown && privateValues.length) {
+    const stored = `${item.org_prompt_txt}\n${item.optimized_prompt_txt ?? ""}`;
+    const leaked = privateValues.some((value) => stored.includes(value));
+    outcome.pass.redacted = !leaked && shown.org_prompt_txt === body.prompt;
+    if (leaked) outcome.error ??= "private value saved unmasked in history";
+    else if (!outcome.pass.redacted) outcome.error ??= "history prompt not restored to the original";
+  }
+
   try {
     // rendering throws if a component can't handle this result; an asked question must be visible
     const chat = visible(renderChat(body.prompt, result, traceRuns));
     const question = askedClarifications(result)[0]?.question;
-    if (item) renderHistory(item);
+    if (shown) renderHistory(shown);
     outcome.pass.display = !question || chat.includes(visible(question));
     if (!outcome.pass.display) outcome.error ??= "asked question not in rendered markup";
     // the diff view only exists when the prompt changed

@@ -12,6 +12,10 @@ as one real test user through RLS. It checks the stack, not how good the agents'
 4. **display**: the result renders in the components the extension uses (`DiffText`, `QuestionBlanks` or
    `ChatReply`, `ValidationScore`, `PipelineTrace`, and the History row), and an asked question is shown
 5. **deleted**: `DELETE /prompts/{id}` returned 2xx, so the test user's history ends up empty
+6. **redacted** (only when the result has `redactions`): none of the private values are in the History row as
+   saved, and `restoreRecords` turns the row back into the original prompt, the way Activity shows it. Node has
+   no `chrome`, so run.ts keeps `chrome.storage.local` in memory. This check isn't in `passRate`, but a failure
+   still shows under `errors` and fails the run
 
 The run passes when every check passes for every prompt, and the backend is still running at the end with no
 tracebacks and no 5xx responses in its log.
@@ -84,10 +88,10 @@ Every pass and reply goes through the same checks as above. Each row in the resu
 
 ## Output
 
-- `evals/results/e2e-<time>.jsonl`: one row per prompt with its checks, error and per-stage latency, plus the paid
+- `evals/results/e2e/e2e-<time>.jsonl`: one row per prompt with its checks, error and per-stage latency, plus the paid
   pass under `llm`
-- `evals/results/e2e-<time>.summary.json`: pass rates, errors grouped with prompt ids, backend health, and p50/p95/max
+- `evals/results/e2e/e2e-<time>.summary.json`: pass rates, errors grouped with prompt ids, backend health, and p50/p95/max
   latency per stage
-- `evals/results/e2e-<time>.backend.log`: the backend's output
+- `evals/results/e2e/e2e-<time>.backend.log`: the backend's output
 
 The script exits 1 when the run fails.
