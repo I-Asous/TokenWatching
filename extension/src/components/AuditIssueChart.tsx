@@ -1,9 +1,17 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { auditIssueDefinition } from "../auditIssueStats";
 
-function AuditIssueLabel({ label, definition }: { label: string; definition: string }) {
+function AuditIssueLabel({ rank, label, count, definition, top }: { rank: number; label: string; count: number; definition: string; top: boolean }) {
   const tooltipId = useId();
+  const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const [position, setPosition] = useState({ left: 0, top: 0 });
+
+  function toggle() {
+    const box = button.current!.getBoundingClientRect();
+    setPosition({ left: Math.max(8, Math.min(box.left, window.innerWidth - 268)), top: box.bottom + 4 });
+    setOpen((value) => !value);
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -15,18 +23,20 @@ function AuditIssueLabel({ label, definition }: { label: string; definition: str
   }, [open]);
 
   return (
-    <span className="audit-issue-chart-term"
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={(event) => {
-        if (!event.currentTarget.contains(document.activeElement)) setOpen(false);
-      }}>
-      <button type="button" className="audit-issue-chart-label"
-        aria-describedby={tooltipId}
-        onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
-        onClick={() => setOpen(true)}>
-        {label}
+    <span>
+      <button type="button" ref={button} className={top ? "audit-issue-chart-tag audit-issue-chart-tag-top" : "audit-issue-chart-tag"}
+        aria-describedby={tooltipId} aria-expanded={open}
+        onBlur={() => setOpen(false)}
+        onClick={toggle}>
+        <span>[{String(rank).padStart(2, "0")}] {label}</span>
+        <span>
+          {count.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+          <span className="audit-issue-chart-sr-only">
+            {count === 1 ? " saved entry" : " saved entries"}
+          </span>
+        </span>
       </button>
-      <span className="audit-issue-chart-tooltip" id={tooltipId} role="tooltip" hidden={!open}>
+      <span className="audit-issue-chart-tooltip" id={tooltipId} role="tooltip" hidden={!open} style={position}>
         {definition}
       </span>
     </span>
@@ -40,7 +50,6 @@ type AuditIssueChartProps = {
   auditOnlyCount?: number;
   missingOptimizationCount?: number;
   historyEntryCount?: number;
-  periodLabel: string;
   loading: boolean;
   error: string;
 };
@@ -49,44 +58,38 @@ export default function AuditIssueChart({
   counts,
   auditCount,
   missingOptimizationCount = 0,
-  periodLabel,
   loading,
   error,
 }: AuditIssueChartProps) {
   const headingId = useId();
-  const summaryId = useId();
-  const definitionId = useId();
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    if (!loading) return;
+    const timer = setTimeout(() => setSlow(true), 800);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [loading]);
+
   const flaggedCounts = counts
     .filter(({ count }) => count > 0)
     .sort((a, b) => b.count - a.count);
-  const topIssue = flaggedCounts[0];
-  const maximumCount = Math.max(1, ...flaggedCounts.map(({ count }) => count));
   const hasAuditData = auditCount > 0 || flaggedCounts.length > 0;
 
   return (
     <section
       className="audit-issue-chart"
       aria-labelledby={headingId}
-      aria-describedby={topIssue ? `${summaryId} ${definitionId}` : undefined}
       aria-busy={loading}
     >
       <div className="audit-issue-chart-heading">
-        <h4 id={headingId}>Most Flagged Issues</h4>
-        <span className="audit-issue-chart-period">{periodLabel}</span>
+        <h4 id={headingId}>Most flagged issues</h4>
+        {flaggedCounts.length > 0 && <span>({String(flaggedCounts.length).padStart(2, "0")}) →</span>}
       </div>
 
-      {topIssue && (
-        <>
-          <p className="audit-issue-chart-summary" id={summaryId}>
-            Your most common source of unnecessary tokens: <strong>{topIssue.label}</strong>.
-          </p>
-          <p className="audit-issue-chart-definition" id={definitionId}>
-            {auditIssueDefinition(topIssue.id)}
-          </p>
-        </>
-      )}
-
-      {loading && (
+      {slow && (
         <p className="audit-issue-chart-status" role="status">Loading audit history…</p>
       )}
       {error && (
@@ -96,24 +99,10 @@ export default function AuditIssueChart({
       )}
 
       {flaggedCounts.length > 0 ? (
-        <ul className="audit-issue-chart-list" aria-label="History entries flagging each issue">
-          {flaggedCounts.map(({ id, label, count }) => (
+        <ul className="audit-issue-chart-tags" aria-label="History entries flagging each issue">
+          {flaggedCounts.map(({ id, label, count }, index) => (
             <li key={id}>
-              <div className="audit-issue-chart-row">
-                <AuditIssueLabel label={label} definition={auditIssueDefinition(id)} />
-                <strong className="audit-issue-chart-count">
-                  {count.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                  <span className="audit-issue-chart-sr-only">
-                    {count === 1 ? " saved entry" : " saved entries"}
-                  </span>
-                </strong>
-              </div>
-              <div className="audit-issue-chart-track" aria-hidden="true">
-                <span
-                  className="audit-issue-chart-bar"
-                  style={{ width: `${(count / maximumCount) * 100}%` }}
-                />
-              </div>
+              <AuditIssueLabel rank={index + 1} label={label} count={count} definition={auditIssueDefinition(id)} top={index === 0} />
             </li>
           ))}
         </ul>

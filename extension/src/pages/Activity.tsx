@@ -277,6 +277,8 @@ export default function Activity() {
         <div className="kpi"><span className="kpi-v">{formatTokens(stats?.tokens_saved ?? 0)}</span><span>tokens saved</span></div>
         <div className="kpi"><span className="kpi-v">{Math.round(stats?.avg_percent_saved ?? 0)}%</span><span>avg cut</span></div>
       </div>
+      <AuditIssueChart counts={issueCounts(stats?.common_issues ?? [])} auditCount={stats?.prompts_sent ?? 0}
+        loading={statsLoading} error={statsError} />
       {statsError && <p className="row b" role="alert">{statsError}</p>}
       {loadError && <p className="row b" role="alert">{loadError}</p>}
 
@@ -356,11 +358,6 @@ export default function Activity() {
               </li>;
             })}
           </ul>}
-
-      <div className="row">
-        <AuditIssueChart counts={issueCounts(stats?.common_issues ?? [])} auditCount={stats?.prompts_sent ?? 0}
-          periodLabel={periodLabel(range, start, end)} loading={statsLoading} error={statsError} />
-      </div>
 
       {pending && <div className="toast" role="status">
         <span>deleted · {firstLine(promptText(pending)).slice(0, 32)}</span>
