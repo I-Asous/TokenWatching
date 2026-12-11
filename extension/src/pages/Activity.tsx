@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/chrome-extension";
 import { useApi, useOrchestrator } from "../api";
 import type { PromptActivity } from "../types";
+import { restoreRecords } from "../redactions";
 import AuditIssueChart from "../components/AuditIssueChart";
 import AuditFindings from "../components/AuditFindings";
 import DiffText from "../components/DiffText";
@@ -112,7 +113,7 @@ export default function Activity() {
       const request = ++version;
       setHistory((previous) => ({ userId: ownerId, records: previous?.userId === ownerId ? previous.records : [], loading: true, error: "" }));
       try {
-        const data: PromptActivity[] = await api("/prompt-w-optimized");
+        const data: PromptActivity[] = await restoreRecords(await api("/prompt-w-optimized"));
         if (active && request === version) setHistory({ userId: ownerId, loading: false, error: "",
           records: data.filter((record) => record.user_id === undefined || record.user_id === ownerId) });
       } catch (error: unknown) {
@@ -229,8 +230,8 @@ export default function Activity() {
     }
   }
 
-  async function insert(target: string, text: string) {
-    setNotice((await insertIntoChat(target || "chatgpt", text)) ?? "Inserted into the chat. Review it and send.");
+  async function insert(target: string | null, text: string) {
+    setNotice((await insertIntoChat(target, text)) ?? "Inserted into the chat. Review it and send.");
   }
 
   async function rerun(entry: Entry & { kind: "prompt" }) {
@@ -342,7 +343,7 @@ export default function Activity() {
                     : <p className="result-prompt">{item.org_prompt_txt}</p>}
                   <p className="meta num">
                     {typeof item.org_prompt_tokens === "number" ? `${formatTokens(item.org_prompt_tokens)} → ${formatTokens(item.optimized_prompt_tokens ?? item.org_prompt_tokens)} tokens` : "tokens not recorded"}
-                    {` · ${item.target || "chatgpt"}`}
+                    {` · ${item.target || "no site"}`}
                   </p>
                   {Boolean(item.audit_issues?.length) && <ul className="findings">
                     {item.audit_issues?.slice(0, 3).map((issue, issueIndex) => <li key={issueIndex}><span>—</span><span>{issue}</span></li>)}

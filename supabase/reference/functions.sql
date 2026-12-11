@@ -57,7 +57,7 @@ begin
   end if;
 
   with picked as (
-    select p.prompt_id, p.target, p.inputted_at, r.run_id, a.audit_id, a.token_count,
+    select p.prompt_id, p.target, p.inputted_at, r.run_id, a.audit_id, a.token_count, a.estimated_cost,
            o.optimized_prompt_id, o.tokens, o.tokens_saved
     from public.prompt p
     join lateral (
@@ -106,10 +106,7 @@ begin
     'tokens_used',           coalesce(sum(coalesce(tokens, token_count)), 0),
     'percent_saved',         coalesce(round(100.0 * sum(tokens_saved) / nullif(sum(token_count), 0), 2), 0),
     'avg_percent_saved',     coalesce(round(avg(100.0 * coalesce(tokens_saved, 0) / nullif(token_count, 0)), 2), 0),
-    'money_saved',           coalesce(sum(tokens_saved * case target
-                                                       when 'claude'  then 2.00
-                                                       when 'chatgpt' then 2.00
-                                                     end / 1000000), 0),
+    'money_saved',           coalesce(sum(tokens_saved * estimated_cost / nullif(token_count, 0)), 0),
     'common_issues',         coalesce((
       select json_agg(json_build_object('issue', issue, 'count', n, 'percent', percent) order by n desc, issue)
       from (
@@ -129,7 +126,7 @@ begin
           coalesce(sum(coalesce(pk.tokens, pk.token_count)), 0) as tokens_used,
           coalesce(round(100.0 * sum(pk.tokens_saved) / nullif(sum(pk.token_count), 0), 2), 0) as percent_saved,
           coalesce(round(avg(100.0 * coalesce(pk.tokens_saved, 0) / nullif(pk.token_count, 0)), 2), 0) as avg_percent_saved,
-          coalesce(sum(pk.tokens_saved * case pk.target when 'claude' then 2.00 when 'chatgpt' then 2.00 end / 1000000), 0) as money_saved
+          coalesce(sum(pk.tokens_saved * pk.estimated_cost / nullif(pk.token_count, 0)), 0) as money_saved
         from buckets b
         left join picked pk on pk.inputted_at >= b.bucket_start and pk.inputted_at < b.bucket_end
         group by b.bucket_start

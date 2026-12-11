@@ -28,7 +28,7 @@ type ChatTurn = {
   pass: Pass;
   prompt: string;
   submittedPrompt: string;
-  target: PromptTarget;
+  target: PromptTarget | null;
   // the model picked in the chat when this prompt was sent; missing on turns saved before it was read
   model?: string | null;
   result: string | null;
@@ -139,7 +139,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
   const [fileErrors, setFileErrors] = useState<Record<number, string>>({});
   const [fileNotices, setFileNotices] = useState<string[]>([]);
   const [chatTarget, setChatTarget] = useState<PromptTarget | null>(null);
-  const [target, setTarget] = useState<PromptTarget>("chatgpt");
+  const [target, setTarget] = useState<PromptTarget | null>(null);
   // the model picked in the linked chat's model menu, null when it can't be read or nothing is linked
   const [model, setModel] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
@@ -302,7 +302,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
   async function sendPrompt(pass: Pass = "free", previousTurn?: ChatTurn) {
     if (isSending) return;
     const txtPrompt = (previousTurn?.result ?? promptValue).trim();
-    const promptTarget = previousTurn?.target ?? target;
+    const promptTarget = previousTurn ? previousTurn.target : target;
     // a rerun keeps the model its prompt was sent for; a typed prompt only takes the chat's model for the chat's site
     const promptModel = previousTurn ? previousTurn.model ?? null : chatTarget === promptTarget ? model : null;
     if (!txtPrompt) {
@@ -473,7 +473,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
     if (!turn.result) return;
     const message = await insertIntoChat(turn.target, turn.result);
     setTurns((current) => current.map((item) => item.id === turn.id
-      ? { ...item, applyMessage: message ?? `Inserted into ${turn.target === "claude" ? "Claude" : "ChatGPT"}. Review it and send.` } : item));
+      ? { ...item, applyMessage: message ?? `Inserted into ${turn.target === "claude" ? "Claude" : turn.target ? "ChatGPT" : "the chat"}. Review it and send.` } : item));
   }
 
   async function copy(turn: ChatTurn) {
@@ -568,7 +568,7 @@ function Chatbox({ active = true }: { active?: boolean } = {}) {
       {(validationAttempt || details.error) && <div>
         <h3>validator</h3>
         {validationAttempt && <>
-          <ValidationScore score={validationAttempt.qualityScore} passed={validationAttempt.passed} promptTypes={details.promptTypes ?? []} />
+          <ValidationScore score={validationAttempt.qualityScore} passed={validationAttempt.passed} />
           <p>{validationAttempt.reasoning}</p>
           {validationAttempt.reactTrace ? <details><summary className="link">full review</summary><p className="why-prompt">{validationAttempt.reactTrace}</p></details> : null}
         </>}

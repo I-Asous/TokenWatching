@@ -1,0 +1,149 @@
+INFO:     Started server process [64030]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8765 (Press CTRL+C to quit)
+INFO:     127.0.0.1:61183 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61184 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61185 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61186 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61187 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61183 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61194 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61183 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61195 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61183 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61196 - "DELETE /prompts/471 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61183 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61197 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61196 - "DELETE /prompts/469 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61197 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61198 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61196 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61199 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61200 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61198 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61201 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61202 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61196 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61202 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61204 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61199 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61205 - "DELETE /prompts/472 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61199 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61202 - "DELETE /prompts/470 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61204 - "DELETE /prompts/473 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61206 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61202 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61207 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61204 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61207 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61208 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61209 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61204 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61209 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61209 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61210 - "DELETE /prompts/476 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61209 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61211 - "DELETE /prompts/475 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61212 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61213 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61210 - "DELETE /prompts/477 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61213 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61214 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61210 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61214 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61211 - "DELETE /prompts/474 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61215 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61216 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61210 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61216 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61217 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61216 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61216 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61218 - "DELETE /prompts/478 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61211 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61216 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61219 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61218 - "DELETE /prompts/479 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61219 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61218 - "DELETE /prompts/480 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61205 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61221 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61218 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61220 - "DELETE /prompts/481 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61222 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61221 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61223 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61220 - "DELETE /prompts/482 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61223 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61224 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61225 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61226 - "DELETE /prompts/483 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61227 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61226 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61228 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61229 - "DELETE /prompts/485 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61220 - "DELETE /prompts/484 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61228 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61230 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61231 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61229 - "DELETE /prompts/486 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61230 - "WebSocket /orchestrator/ws" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61232 - "DELETE /prompts/488 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61220 - "GET /prompt-w-optimized HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61232 - "DELETE /prompts/487 HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [64030]

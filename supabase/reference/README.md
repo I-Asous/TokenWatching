@@ -50,7 +50,7 @@ erDiagram
     bigint prompt_id PK
     text user_id FK
     text txt_prompt
-    text target "chatgpt or claude"
+    text target "chatgpt, claude or null"
     timestamptz inputted_at
   }
   prompt_type {
@@ -80,6 +80,7 @@ erDiagram
     text error_message
     text reply
     boolean ai_pass
+    text optimizer_skipped
     timestamptz started_at
     timestamptz finished_at
     timestamptz updated_at
@@ -173,10 +174,10 @@ erDiagram
 | Table | One row is |
 | --- | --- |
 | `users` | A Clerk user |
-| `prompt` | A prompt the user sent, and whether it was for ChatGPT or Claude (`target`) |
+| `prompt` | A prompt the user sent, and whether it was for ChatGPT or Claude (`target`, null when no AI site was open) |
 | `prompt_type` | One category label for a prompt (a prompt can have several) |
 | `context` | A file, text or URL attached to a prompt |
-| `orchestration` | One run of the pipeline on a prompt. `status` follows the stages: `pending` → `auditing` → `optimizing` → `validating` → `done` or `failed`. `final_optimized_prompt_id` is the rewrite that was kept (null means the original was kept). |
+| `orchestration` | One run of the pipeline on a prompt. `status` follows the stages: `pending` → `auditing` → `optimizing` → `validating` → `done` or `failed`. `final_optimized_prompt_id` is the rewrite that was kept (null means the original was kept). `optimizer_skipped` is why the Optimizer wasn't called (e.g. `tooShort`, `notEnglish`), null when it ran. |
 | `clarifying_question` | A question the pipeline asked the user during a run, plus their answer |
 | `vagueness` | How vague the prompt was for a run (`clear`, `somewhat vague`, `vague`) |
 | `vagueness_signal` | One phrase that made the prompt vague, and how many points it added |
@@ -194,7 +195,7 @@ Call these through Supabase's `rpc()`. Both run as the caller (`security invoker
 
 | Function | Who can call it | What it returns |
 | --- | --- | --- |
-| `get_user_stats(timeframe, period_start, period_end)` | Logged-in users | JSON dashboard stats for the current period. `timeframe` is `all`, `day`, `week`, `month` or `year`. The two dates are optional and override the period. Returns totals (prompts sent/optimized, tokens used/saved, percent and money saved), the most common audit issues, and per-bucket numbers for charts. Each prompt counts once, using its latest finished run. |
+| `get_user_stats(timeframe, period_start, period_end)` | Logged-in users | JSON dashboard stats for the current period. `timeframe` is `all`, `day`, `week`, `month` or `year`. The two dates are optional and override the period. Returns totals (prompts sent/optimized, tokens used/saved, percent and money saved, each prompt's savings priced at that prompt's own cost per token), the most common audit issues, and per-bucket numbers for charts. Each prompt counts once, using its latest finished run. |
 | `get_prompt_details(p_prompt_id)` | Logged-in users | Everything about one prompt as nested JSON: the prompt, its types and context, then every run with its questions, audit and issues, rewrite attempts and their validations, LLM calls, and vagueness signals. |
 ## Views
 

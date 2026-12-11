@@ -19,6 +19,7 @@ def structure_response(result, user_id: str, run_id=None, optimized_prompt_id=No
         return OptimizedPromptInsert(
             user_id=user_id,
             run_id=run_id,
+            llm_call_id=llm_call_id,
             feedback_validation_id=feedback_validation_id,
             txt_prompt=result.optimizedPrompt,
             tokens=result.optimizedTokens,
@@ -42,7 +43,7 @@ def structure_response(result, user_id: str, run_id=None, optimized_prompt_id=No
                              succeeded=result.succeeded, error_message=result.error)
     
     if isinstance(result, OrchestrationResult):
-        return OrchestrationUpdate(status="done", final_optimized_prompt_id=final_optimized_prompt_id,)
+        return OrchestrationUpdate(status="done", final_optimized_prompt_id=final_optimized_prompt_id, optimizer_skipped=result.optimizerSkipped)
 
     
     raise TypeError(f"{type(result).__name__} is not a value type to structure...")

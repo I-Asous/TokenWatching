@@ -1,0 +1,78 @@
+{
+  "prompts": 20,
+  "llmSample": 0,
+  "concurrency": 1,
+  "pass": true,
+  "passRate": {
+    "free": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1,
+      "deleted": 1
+    },
+    "llm": {}
+  },
+  "backend": {
+    "pid": 63915,
+    "alive": true,
+    "tracebacks": 0,
+    "serverErrors": 0
+  },
+  "errors": {},
+  "diffHidesText": {
+    "free": [
+      "filler-dragon",
+      "multi-three-tasks",
+      "hc-inline-polite",
+      "hi-eslint-rules-polite",
+      "hn-avoid-jargon-polite",
+      "filler-git-undo-commit",
+      "filler-ram-storage",
+      "filler-light-correlation-ice-cream",
+      "filler-light-vlookup-price"
+    ],
+    "llm": []
+  },
+  "latencyMs": {
+    "free": {
+      "connect": {
+        "p50": 117,
+        "p95": 876,
+        "max": 876
+      },
+      "auditing": {
+        "p50": 20,
+        "p95": 780,
+        "max": 780
+      },
+      "optimizing": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "total": {
+        "p50": 134,
+        "p95": 1656,
+        "max": 1656
+      },
+      "saved": {
+        "p50": 365,
+        "p95": 735,
+        "max": 735
+      },
+      "history": {
+        "p50": 71,
+        "p95": 142,
+        "max": 142
+      },
+      "delete": {
+        "p50": 70,
+        "p95": 83,
+        "max": 83
+      }
+    },
+    "llm": {}
+  }
+}

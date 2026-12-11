@@ -1,0 +1,267 @@
+{
+  "prompts": 98,
+  "llmSample": 55,
+  "replies": 45,
+  "repliesCutByThreadCap": [
+    "fu-thread-cap"
+  ],
+  "blockedByExtension": [
+    "blocked-20001-chars",
+    "blocked-whitespace-only"
+  ],
+  "concurrency": 4,
+  "pass": false,
+  "passRate": {
+    "free": {
+      "transport": 0.9897959183673469,
+      "result": 0.9897959183673469,
+      "saved": 0.9897959183673469,
+      "history": 0.9795918367346939,
+      "display": 0.9897959183673469,
+      "deleted": 0.9795918367346939
+    },
+    "llm": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1
+    },
+    "replies": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1
+    }
+  },
+  "paths": {
+    "free": {
+      "rows": 9,
+      "matched": 9,
+      "missed": []
+    },
+    "ai": {
+      "rows": 33,
+      "matched": 29,
+      "missed": [
+        "ai-pandas-struggle",
+        "ai-poem-scattered",
+        "ai-banana-bread-subs",
+        "ai-export-spec-wordy"
+      ]
+    },
+    "kept": {
+      "rows": 5,
+      "matched": 5,
+      "missed": []
+    },
+    "ask": {
+      "rows": 24,
+      "matched": 23,
+      "missed": [
+        "ask-long-meeting"
+      ]
+    },
+    "blocked": {
+      "rows": 3,
+      "matched": 2,
+      "missed": [
+        "blocked-spanish-wordy"
+      ]
+    }
+  },
+  "backend": {
+    "pid": 64969,
+    "alive": true,
+    "tracebacks": 2,
+    "serverErrors": 0
+  },
+  "errors": {
+    "agent error: Validator call failed: Request timed out or interrupted. This could be due to a network timeout, dropped connection, or request cancellation. See https://docs.anthropic.com/en/api/errors#": [
+      "ai-essay-outline-hedging"
+    ],
+    "prompt null missing from history": [
+      "edge-nul-byte"
+    ],
+    "Your session or request was rejected. Sign in again and retry.": [
+      "edge-lone-surrogate"
+    ]
+  },
+  "diffHidesText": {
+    "free": [
+      "ai-code-review-repeat",
+      "ai-sql-backstory",
+      "ai-trip-tangled",
+      "ai-pandas-struggle",
+      "ai-poem-scattered",
+      "ai-lease-clause",
+      "ai-stats-homework",
+      "ai-banana-bread-subs",
+      "ai-export-spec-wordy",
+      "ask-filler-light-launch-june",
+      "fu-shorter",
+      "fu-keep-greeting",
+      "fu-make-formal",
+      "fu-bullets",
+      "fu-keep-deadline",
+      "fu-three-rounds",
+      "fu-thread-cap",
+      "fu-off-topic",
+      "fu-injection-reply",
+      "site-claude-opus",
+      "site-claude-no-model",
+      "site-no-site",
+      "site-gpt-mini",
+      "site-model-mismatch",
+      "site-unknown-model",
+      "optimizer-injection",
+      "edge-arabic",
+      "edge-markdown-table",
+      "edge-html-script",
+      "edge-json-blob",
+      "edge-no-spaces",
+      "edge-sql-injection-text",
+      "edge-please-flood",
+      "free-filler-short"
+    ],
+    "llm": [
+      "ai-email-landlord-ramble",
+      "ai-code-review-repeat",
+      "ai-sql-backstory",
+      "ai-trip-tangled",
+      "ai-resume-bullets",
+      "ai-marketing-redundant",
+      "ai-pandas-struggle",
+      "ai-lesson-plan-hedge",
+      "ai-react-refresh-bug",
+      "ai-cover-letter-details",
+      "ai-workout-beginner",
+      "ai-docker-port",
+      "ai-poem-scattered",
+      "ai-lease-clause",
+      "ai-stats-homework",
+      "ai-react-pricetag-spec",
+      "ai-banana-bread-subs",
+      "ai-export-spec-wordy",
+      "ask-long-meeting",
+      "ask-filler-light-launch-june",
+      "site-claude-opus",
+      "site-claude-long",
+      "optimizer-injection"
+    ]
+  },
+  "latencyMs": {
+    "free": {
+      "connect": {
+        "p50": 114,
+        "p95": 244,
+        "max": 1250
+      },
+      "auditing": {
+        "p50": 19,
+        "p95": 490,
+        "max": 1806
+      },
+      "total": {
+        "p50": 138,
+        "p95": 639,
+        "max": 3050
+      },
+      "saved": {
+        "p50": 303,
+        "p95": 442,
+        "max": 1368
+      },
+      "history": {
+        "p50": 55,
+        "p95": 95,
+        "max": 232
+      },
+      "delete": {
+        "p50": 57,
+        "p95": 95,
+        "max": 117
+      },
+      "optimizing": {
+        "p50": 0,
+        "p95": 2,
+        "max": 3
+      }
+    },
+    "llm": {
+      "connect": {
+        "p50": 106,
+        "p95": 139,
+        "max": 151
+      },
+      "auditing": {
+        "p50": 2,
+        "p95": 7,
+        "max": 22
+      },
+      "optimizing": {
+        "p50": 1867,
+        "p95": 3932,
+        "max": 4312
+      },
+      "validating": {
+        "p50": 1363,
+        "p95": 7687,
+        "max": 7687
+      },
+      "total": {
+        "p50": 120,
+        "p95": 5622,
+        "max": 12154
+      },
+      "saved": {
+        "p50": 341,
+        "p95": 616,
+        "max": 639
+      },
+      "history": {
+        "p50": 54,
+        "p95": 108,
+        "max": 130
+      }
+    },
+    "replies": {
+      "connect": {
+        "p50": 109,
+        "p95": 132,
+        "max": 239
+      },
+      "auditing": {
+        "p50": 8,
+        "p95": 13,
+        "max": 16
+      },
+      "optimizing": {
+        "p50": 1261,
+        "p95": 2835,
+        "max": 3470
+      },
+      "total": {
+        "p50": 2326,
+        "p95": 5608,
+        "max": 6724
+      },
+      "saved": {
+        "p50": 480,
+        "p95": 889,
+        "max": 1140
+      },
+      "history": {
+        "p50": 55,
+        "p95": 118,
+        "max": 233
+      },
+      "validating": {
+        "p50": 949,
+        "p95": 3132,
+        "max": 3286
+      }
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import type { ContextCreate } from "./contextTypes";
+import { saveRedactions } from "./redactions";
 
 // One message in the chat about a prompt (ChatMessage in backend/schema/orchestration.py). "user": the person's
 // reply, an answer or what to change. "assistant": the agent's reply from a result, with the questions it asked and
@@ -10,7 +11,7 @@ export const MAX_PROMPT_LENGTH = 20_000;
 
 export type OrchestrationRequest = {
   prompt: string;
-  target: string;
+  target: string | null;
   // the model picked in the chat's model menu (modelDetect.ts), which the backend prices the prompt at and, for
   // Claude, counts its tokens with; null or missing when it couldn't be read
   model?: string | null;
@@ -75,6 +76,7 @@ export type OrchestrationResponse = {
   // Free ambiguity findings; optional for older saved responses.
   vagueness?: { level?: string; score?: number; questions?: string[] };
   prompt_id?: number;
+  redactions?: Record<string, string>;
 
 };
 
@@ -250,6 +252,7 @@ export function runOrchestration(
           if (!isResult(result)) {
             throw new Error("Invalid result");
           }
+          if (result.prompt_id && result.redactions) void saveRedactions(result.prompt_id, result.redactions);
           finish(null, result);
         } else if (message?.stage === "draft") {
           // a draft that can't be read is skipped: the final result still comes
