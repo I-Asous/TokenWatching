@@ -26,9 +26,18 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
   const applied = [];
   const uploads = [];
   const stageCallbacks = [];
+  let cleanIntroSaves = 0;
   let cursor = 0;
   let tree;
-  const mockReact = { ...React, useEffect() {}, useRef: (current) => ({ current }),
+  let historyPrompt;
+  let historyEffect;
+  const mockReact = { ...React,
+    useEffect(callback, deps) {
+      if (historyPrompt && deps?.includes(historyPrompt)) historyEffect = callback;
+    },
+    useEffectEvent: (callback) => callback,
+    useId: () => "clean-info",
+    useRef(initial) { return state[cursor++] ??= { current: initial }; },
     useState(initial) {
       const index = cursor++;
       if (!(index in state)) state[index] = initial;
@@ -38,7 +47,8 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
   const imports = {
     react: mockReact,
     "@clerk/chrome-extension": { useAuth: () => ({ userId: "user-test" }) },
-    "../settings": { loadApiKey: async () => "example-key" },
+    "../settings": { loadApiKey: async () => "example-key", loadSkipCleanIntro: async () => false,
+      saveSkipCleanIntro: async () => { cleanIntroSaves += 1; } },
     "../api": { useApi: () => async () => ({}), useOrchestrator: () => async (request, onStage) => {
       requests.push(request);
       stageCallbacks.push(onStage);
@@ -79,7 +89,10 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
   });
   const Component = compiled.exports.default;
   globalThis.window = { dispatchEvent() {} };
-  function update() { cursor = 0; tree = Component(); }
+  function update() {
+    cursor = 0;
+    tree = Component({ historyPrompt, onHistoryPromptStarted: () => { historyPrompt = undefined; } });
+  }
   function nodes(node) {
     if (!node || typeof node !== "object") return [];
     if (Array.isArray(node)) return node.flatMap(nodes);
@@ -133,7 +146,7 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
       update();
     },
     async reoptimize() {
-      nodes(tree).find((node) => node.type === "button" && node.props["aria-label"] === "Run again").props.onClick();
+      nodes(tree).find((node) => node.type === "button" && text(node) === "Rerun").props.onClick();
       await settle();
     },
     // each finished result carries its text on data-result, whichever view (diff or clean) is showing
@@ -151,20 +164,33 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
       update();
     },
     visibleResult: () => nodes(tree).some((node) => node.props?.["data-result"] === firstResult.finalPrompt),
-    // "Make clearer" (the AI pass); clean() is the free Enter path
-    async send(label = "Make clearer") {
+    cleanIntro: () => ({
+      trigger: nodes(tree).find((node) => node.props?.["aria-label"] === "Clean prompt"),
+      dialog: nodes(tree).find((node) => node.props?.className === "clean-intro"),
+      confirm: nodes(tree).find((node) => node.type === "button" && text(node) === "Run Clean"),
+      remember: nodes(tree).find((node) => node.type === "input" && node.props.type === "checkbox"),
+      close: nodes(tree).find((node) => node.type === "button" && text(node) === "Close"),
+      saves: cleanIntroSaves,
+    }),
+    async send(label = "Optimize prompt") {
       nodes(tree).find((node) => node.type === "textarea" && node.props.className === "composer-textarea").props.onChange({ target: { value: prompt } });
       update();
-      nodes(tree).find((node) => node.type === "button" && node.props["aria-label"] === label).props.onClick();
+      nodes(tree).find((node) => node.type === "button" && (node.props["aria-label"] ?? text(node)) === label).props.onClick();
       await settle();
     },
-    clean() { return this.send("Clean prompt"); },
+    clean() { return this.send("Run Clean"); },
+    async rerunHistory(item) {
+      historyPrompt = item;
+      update();
+      historyEffect();
+      await settle();
+    },
     clear(index = 0) {
       nodes(tree).filter((node) => node.type === "button" && node.props["aria-label"] === "Clear this result")[index].props.onClick();
       update();
     },
     clearAll() {
-      nodes(tree).find((node) => node.type === "button" && text(node) === "clear all").props.onClick();
+      nodes(tree).find((node) => node.type === "button" && text(node) === "Clear all").props.onClick();
       update();
     },
     async skipQuestions() {
@@ -173,6 +199,62 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
     },
   };
 }
+
+test("Clean opens its explanation and only Run Clean starts the free pass", async () => {
+  const app = chatbox([firstResult]);
+  const { trigger, dialog, confirm } = app.cleanIntro();
+  assert.equal(trigger.props.popoverTarget, dialog.props.id);
+  assert.equal(trigger.props.onClick, undefined);
+  assert.equal(trigger.props.disabled, true);
+  assert.equal(confirm.props.disabled, true);
+  assert.equal(app.requests.length, 0);
+  app.setDraft("  \n  ");
+  assert.equal(app.cleanIntro().trigger.props.disabled, true);
+  app.setDraft("A prompt to clean");
+  assert.equal(app.cleanIntro().trigger.props.disabled, false);
+  await app.clean();
+  assert.equal(app.requests[0].optimizeFurther, false);
+});
+
+test("opting out of the Clean explanation saves the choice and future clicks run directly", async () => {
+  const app = chatbox([firstResult]);
+  app.setDraft("A prompt to clean");
+  app.cleanIntro().remember.props.onChange({ target: { checked: true } });
+  await app.flush();
+  app.cleanIntro().close.props.onClick();
+  await app.flush();
+  assert.equal(app.cleanIntro().saves, 1);
+  assert.equal(app.cleanIntro().dialog, undefined);
+  assert.equal(app.cleanIntro().trigger.props.popoverTarget, undefined);
+  assert.equal(app.requests.length, 0);
+  await app.send("Clean prompt");
+  assert.equal(app.requests[0].optimizeFurther, false);
+  assert.equal(app.cleanIntro().trigger.props.disabled, true);
+});
+
+test("a History rerun pastes the saved original into Home and runs the full pass", async () => {
+  let resolve;
+  const pending = new Promise((done) => { resolve = done; });
+  const app = chatbox([pending]);
+  await app.rerunHistory({ org_prompt_txt: "Saved original", optimized_prompt_txt: "Prior result", target: "claude" });
+  assert.equal(app.conversationLayout().draft, "Saved original");
+  assert.deepEqual(app.requests, [{ prompt: "Saved original", target: "claude", optimizeFurther: true }]);
+  resolve(firstResult);
+  await app.flush();
+  assert.equal(app.conversationLayout().draft, "");
+  assert.deepEqual(app.results(), [firstResult.finalPrompt]);
+});
+
+test("a History rerun preserves a Home draft and its attachments", async () => {
+  const app = chatbox([firstResult]);
+  app.setDraft("My next prompt");
+  app.attach([{ name: "draft.txt" }]);
+  await app.rerunHistory({ org_prompt_txt: "Saved original", target: "chatgpt" });
+  assert.equal(app.requests[0].prompt, "Saved original");
+  assert.equal(app.conversationLayout().draft, "My next prompt");
+  assert.equal(app.files().length, 1);
+  assert.equal(app.uploads.length, 0);
+});
 
 test("Chatbox asks only the agent's own questions, in the chat, and waits to paste while it asks", async () => {
   const app = chatbox([askedResult]);

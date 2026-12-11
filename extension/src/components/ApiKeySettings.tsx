@@ -40,16 +40,16 @@ export default function ApiKeySettings() {
     <div className="row">
       {savedKey ? (
         <div className="split">
-          <span className="num">api key · sk-ant-…{savedKey.slice(-4)}</span>
-          <button type="button" className="link" onClick={() => void remove()}>remove</button>
+          <span className="num">API key · sk-ant-…{savedKey.slice(-4)}</span>
+          <button type="button" className="link" onClick={() => void remove()}>Remove</button>
         </div>
       ) : <>
-        <label htmlFor="anthropic-api-key">anthropic api key</label>
+        <label htmlFor="anthropic-api-key">Anthropic API key</label>
         <div className="split">
           <input id="anthropic-api-key" className="field" type="password" autoComplete="off" placeholder="sk-ant-..."
             value={draft} onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => { if (event.key === "Enter") void save(); }} />
-          <button type="button" className="btn btn-fill" onClick={() => void save()}>save</button>
+          <button type="button" className="btn btn-fill" onClick={() => void save()}>Save</button>
         </div>
       </>}
       <p className="meta">Pays for ✦ clearer. Get one at console.anthropic.com. It's stored only in this browser.</p>

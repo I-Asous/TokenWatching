@@ -27,14 +27,14 @@ export default function ValidationScore({ score, passed, promptTypes }: Validati
   const threshold = preferences?.validatorPassScore ?? automaticScore;
   const meetsScore = value !== null && preferences !== null
     && (threshold === null ? passed === true : value >= threshold);
-  const status = value === null ? "not scored"
-    : preferenceError ? "preference unavailable"
-    : preferences === null ? "loading…"
-    : threshold === null ? (passed ? "passed validation" : "did not pass validation")
-    : meetsScore ? "meets acceptance score" : "below acceptance score";
+  const status = value === null ? "Not scored"
+    : preferenceError ? "Preference unavailable"
+    : preferences === null ? "Loading…"
+    : threshold === null ? (passed ? "Passed validation" : "Did not pass validation")
+    : meetsScore ? "Meets acceptance score" : "Below acceptance score";
   const thresholdLabel = preferences === null ? null
-    : threshold !== null ? `acceptance ${threshold}/10${preferences.validatorPassScore === null ? " (auto)" : ""}`
-    : "auto · recorded result";
+    : threshold !== null ? `Acceptance ${threshold}/10${preferences.validatorPassScore === null ? " (auto)" : ""}`
+    : "Auto · recorded result";
 
   return (
     <div className="validator-score" role="img" aria-label={value === null

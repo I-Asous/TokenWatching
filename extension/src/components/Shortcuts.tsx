@@ -1,19 +1,18 @@
 const SHORTCUTS: Array<[string, string]> = [
-  ["⌥⇧O", "open the panel"],
-  ["⌥⇧K", "clean the chat draft"],
-  ["↵", "clean · free"],
-  ["⌘↵", "make clearer · ai"],
-  ["I", "insert into chat"],
-  ["C", "copy result"],
-  ["D", "diff or clean view"],
-  ["W", "why this result"],
-  ["X", "clear the result"],
-  ["1–4", "pick an answer to the open question"],
-  ["Esc", "stop the ai pass, close"],
-  ["/", "search activity"],
-  ["J K", "move selection"],
-  ["⌘1 ⌘2", "home · activity"],
-  ["⌘,", "settings"],
+  ["⌥⇧O", "Open the panel"],
+  ["⌥⇧K", "Clean the chat draft"],
+  ["↵", "Clean · free"],
+  ["⌘↵", "Optimize · AI"],
+  ["C", "Copy result"],
+  ["D", "Diff or clean view"],
+  ["W", "Why this result"],
+  ["X", "Clear the result"],
+  ["1–4", "Pick an answer to the open question"],
+  ["Esc", "Stop the AI pass, close"],
+  ["/", "Search activity"],
+  ["J K", "Move selection"],
+  ["⌘1 ⌘2", "Home · Activity"],
+  ["⌘,", "Settings"],
 ];
 
 // Every key in one ruled list (frame 15). Replaces the per-tab help popovers
@@ -21,9 +20,9 @@ export default function Shortcuts({ onClose }: { onClose: () => void }) {
   return <div className="overlay" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
     <div className="topbar">
       <span className="logo">[tw]</span>
-      <span className="nav-item" aria-current="page">shortcuts</span>
+      <span className="nav-item" aria-current="page">Shortcuts</span>
       <span className="spacer" />
-      <button type="button" className="nav-item" onClick={onClose} autoFocus>esc</button>
+      <button type="button" className="nav-item" onClick={onClose} autoFocus>Esc</button>
     </div>
     <ul>
       {SHORTCUTS.map(([keys, action]) => <li className="li" key={keys}>
