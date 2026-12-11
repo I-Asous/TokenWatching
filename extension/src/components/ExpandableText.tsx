@@ -12,9 +12,9 @@ export default function ExpandableText({ children }: { children: ReactNode }) {
   }, [children, open]);
 
   return <div className="expandable">
-    <div ref={box} className={open ? undefined : long ? "expandable-clamp expandable-fade" : "expandable-clamp"}>{children}</div>
+    <div ref={box} className={open ? undefined : long ? "expandable-clamp expandable-cut" : "expandable-clamp"}>{children}</div>
     {long && <button type="button" className="link" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-      {open ? "show less" : "show more"}
+      {open ? "[–] less" : "[+] more"}
     </button>}
   </div>;
 }

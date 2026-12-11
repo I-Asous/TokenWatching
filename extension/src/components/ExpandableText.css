@@ -1,4 +1,4 @@
 .expandable { display: flex; flex-direction: column; gap: 8px; }
-.expandable > .link { align-self: flex-start; font-size: var(--fs-sm); }
+.expandable > .link { align-self: flex-start; border-bottom: 0; font: var(--fs-xs)/1.2 var(--mono); text-transform: uppercase; letter-spacing: .08em; }
 .expandable-clamp { max-height: 8.75em; overflow: hidden; }
-.expandable-fade { mask-image: linear-gradient(to bottom, #000 60%, transparent); }
+.expandable-cut { border-bottom: 1px dashed var(--ink); }
