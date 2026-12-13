@@ -142,6 +142,9 @@ export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) 
   };
   const periodRecords = records.filter((record) => inPeriod(record.org_prompt_input_time));
   const { stats, loading: statsLoading, error: statsError } = useStats(range, offset);
+  const historySaved = periodRecords.reduce((sum, record) => sum + Math.max(0, record.tokens_saved ?? 0), 0);
+  const historyOriginal = periodRecords.reduce((sum, record) => sum + (record.org_prompt_tokens ?? 0), 0);
+  const average = stats?.avg_percent_saved ?? (historyOriginal > 0 ? (historySaved / historyOriginal) * 100 : 0);
 
   const needle = query.trim().toLowerCase();
   const entries: Entry[] = [
@@ -279,10 +282,10 @@ export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) 
         </span>
       </div></div>
 
-      <div className="kpis" aria-label="Period totals" aria-busy={statsLoading}>
-        <div className="kpi"><span className="kpi-v">{stats?.prompts_sent ?? 0}</span><span>Prompts</span></div>
-        <div className="kpi"><span className="kpi-v">{formatTokens(stats?.tokens_saved ?? 0)}</span><span>Tokens saved</span></div>
-        <div className="kpi"><span className="kpi-v">{Math.round(stats?.avg_percent_saved ?? 0)}%</span><span>Avg cut</span></div>
+      <div className="kpis" aria-label="Period totals" aria-busy={statsLoading && isLoading}>
+        <div className="kpi"><span className="kpi-v">{stats?.prompts_sent ?? periodRecords.length}</span><span>Prompts</span></div>
+        <div className="kpi"><span className="kpi-v">{formatTokens(stats?.tokens_saved ?? historySaved)}</span><span>Tokens saved</span></div>
+        <div className="kpi"><span className="kpi-v">{Math.round(average)}%</span><span>Avg cut</span></div>
       </div>
       <AuditIssueChart counts={issueCounts(stats?.common_issues ?? [])} auditCount={stats?.prompts_sent ?? 0}
         loading={statsLoading} error={statsError} />

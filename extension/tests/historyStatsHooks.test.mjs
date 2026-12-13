@@ -9,10 +9,11 @@ const require = createRequire(import.meta.url);
 const compile = (entry, external) => buildSync({ entryPoints: [new URL(entry, import.meta.url).pathname],
   bundle: true, platform: "node", format: "cjs", write: false, external }).outputFiles[0].text;
 const hookCode = compile("../src/hooks/useAuditIssueStats.ts", ["react", "@clerk/chrome-extension"]);
+const periodCode = compile("../src/period.ts", []);
 const diffCode = compile("../src/components/DiffText.tsx", ["react"]);
 const appCode = compile("../src/App.tsx", ["react", "@clerk/chrome-extension", "./pages/*", "./components/*", "./GoogleTab"]);
 const activityCode = compile("../src/pages/Activity.tsx", ["react", "@clerk/chrome-extension", "../api",
-  "../hooks/useAuditIssueStats", "../components/AuditIssueChart", "../components/AuditFindings", "../components/DiffText",
+  "../components/AuditFindings", "../components/DiffText", "../components/PromptDetails", "../components/AuditIssueChart", "../hooks/useStats",
   "../auditHistory"]);
 
 function runtime() {
@@ -209,27 +210,28 @@ test("newer local History refreshes win when reads finish out of order", async (
   app.unmount();
 });
 
-function activityPage(stored = {}, audits = []) {
+const { periodBounds } = load(periodCode, {});
+
+function activityPage(stored = {}, audits = [], cleanFlags = {}) {
   const app = runtime();
   let userId = "account-a";
   const requests = [];
-  const snapshots = [];
   const reruns = [];
-  const ChartView = () => null;
   const DiffView = () => null;
   const api = (path) => { const request = { path, ...deferred() }; requests.push(request); return request.promise; };
   const exports = load(activityCode, { react: app.react,
     "@clerk/chrome-extension": { useAuth: () => ({ userId }) },
     "../api": { useApi: () => api, useOrchestrator: () => async () => ({}) },
-    "../hooks/useAuditIssueStats": { useAuditIssueStats: (records, periodStart, periodEnd) => {
-      snapshots.push({ records, periodStart, periodEnd });
-      return { counts: [], auditCount: 0, missingOptimizationCount: records.length, loading: false, error: "" };
-    } },
-    "../components/AuditIssueChart": ChartView, "../components/AuditFindings": () => null, "../components/DiffText": DiffView,
+    "../components/AuditFindings": () => null, "../components/DiffText": DiffView,
+    "../components/PromptDetails": () => null, "../components/AuditIssueChart": () => null,
+    "../hooks/useStats": { useStats: () => ({ stats: null, loading: Boolean(userId) }), issueCounts: () => [] },
     "../auditHistory": { loadAuditHistory: async () => audits, removeAuditHistory: async (_owner, ids) => ids },
   });
   globalThis.window = new EventTarget();
-  globalThis.chrome = { storage: { session: {
+  globalThis.chrome = { storage: { local: {
+    get: async (keys) => Object.fromEntries(keys.map((key) => [key, cleanFlags[key]])),
+    remove: async (keys) => { keys.forEach((key) => delete cleanFlags[key]); },
+  }, session: {
     get: async (key) => ({ [key]: structuredClone(stored[key]) }),
     set: async (values) => { Object.assign(stored, structuredClone(values)); },
     remove: async (key) => { delete stored[key]; },
@@ -239,10 +241,10 @@ function activityPage(stored = {}, audits = []) {
   const textOf = (node) => node == null || typeof node === "boolean" ? "" : typeof node !== "object" ? String(node)
     : Array.isArray(node) ? node.map(textOf).join("") : textOf(node.props?.children);
   const page = () => nodes(app.render(() => exports.default({ onRerun: (item) => reruns.push(item) })));
-  return { requests, snapshots, reruns, periodBounds: exports.periodBounds, page,
+  return { requests, reruns, periodBounds, page,
     historyRows: () => page().filter((node) => node.type === "button" && node.props.className?.split(" ").includes("li")),
     diff: () => page().find((node) => node.type === DiffView),
-    chart: () => page().find((node) => node.type === ChartView).props,
+    periodLabel: () => page().find((node) => node.type === "button" && node.props.className === "link").props.children,
     totals: () => page().find((node) => node.props?.className === "kpis"),
     totalsText: () => textOf(page().find((node) => node.props?.className === "kpis")),
     button: (label) => page().find((node) => node.type === "button" && node.props["aria-label"] === label),
@@ -252,23 +254,19 @@ function activityPage(stored = {}, audits = []) {
   };
 }
 
-test("Activity forwards its actual saved API History rows and refreshes after deletion", async () => {
+test("Activity shows the current account's saved History and refreshes after deletion", async () => {
   const app = activityPage();
   assert.equal(app.totals().props["aria-busy"], true);
-  const saved = { org_prompt_id: 1, org_prompt_input_time: "2020-01-01T12:00:00Z", audit_issues: ["Wordiness"] };
-  const missing = { ...saved, org_prompt_id: 2, audit_issues: null };
+  const saved = { org_prompt_id: 1, org_prompt_input_time: new Date().toISOString(), org_prompt_txt: "Saved prompt", audit_issues: ["Wordiness"] };
+  const missing = { ...saved, org_prompt_id: 2, org_prompt_txt: "Prompt without findings", audit_issues: null };
   app.requests[0].resolve([saved, missing, { ...saved, org_prompt_id: 3, user_id: "account-b" }]);
   await settle();
-  const chart = app.chart();
-  assert.deepEqual(app.snapshots.at(-1).records, [saved, missing]);
-  assert.equal(app.snapshots.at(-1).records[0], saved, "Existing saved rows reach the hook directly");
-  assert.equal(chart.missingOptimizationCount, 2);
+  assert.deepEqual(app.historyRows().map((row) => row.props.children[1].props.children), [saved.org_prompt_txt, missing.org_prompt_txt]);
   assert.equal(app.totals().props["aria-busy"], false);
   window.dispatchEvent(new Event("prompt-history-updated"));
   app.requests[1].resolve([missing]);
   await settle();
-  app.page();
-  assert.deepEqual(app.snapshots.at(-1).records, [missing]);
+  assert.deepEqual(app.historyRows().map((row) => row.props.children[1].props.children), [missing.org_prompt_txt]);
   assert.ok(app.requests.every(({ path }) => path === "/prompt-w-optimized"));
   app.unmount();
 });
@@ -288,7 +286,7 @@ test("Activity shows cached history and metrics on reopen and keeps them if refr
   await settle();
   assert.equal(reopened.totals().props["aria-busy"], false);
   assert.match(reopened.totalsText(), /1Prompts20Tokens saved20%Avg cut/);
-  assert.deepEqual(reopened.snapshots.at(-1).records, [record]);
+  assert.equal(reopened.historyRows()[0].props.children[1].props.children, record.org_prompt_txt);
   reopened.requests[0].reject(new Error("Offline"));
   await settle();
   assert.match(reopened.alert(), /Showing cached data/);
@@ -380,7 +378,7 @@ test("a deletion committed when leaving Activity clears the cached prompt", asyn
   assert.deepEqual(stored["promptHistory:v1:account-a"], []);
 });
 
-test("week stepping updates the totals and the findings period together and stops at the current week", async () => {
+test("week stepping updates the totals and stops at the current week", async () => {
   const app = activityPage();
   app.page();
   const currentStart = new Date();
@@ -396,9 +394,6 @@ test("week stepping updates the totals and the findings period together and stop
   assert.equal(app.button("Next period").props.disabled, true);
   assert.match(app.totalsText(), /^1Prompts50Tokens saved5%Avg cut$/);
   app.button("Previous period").props.onClick();
-  app.page();
-  assert.equal(app.snapshots.at(-1).periodStart, previousStart.getTime());
-  assert.equal(app.snapshots.at(-1).periodEnd, currentStart.getTime());
   assert.match(app.totalsText(), /^2Prompts300Tokens saved15%Avg cut$/);
   assert.equal(app.button("Next period").props.disabled, false);
   app.button("Previous period").props.onClick();
@@ -409,8 +404,6 @@ test("week stepping updates the totals and the findings period together and stop
   reset.props.onClick();
   assert.match(app.totalsText(), /50Tokens saved/);
   app.button("Next period").props.onClick();
-  app.page();
-  assert.equal(app.snapshots.at(-1).periodStart, currentStart.getTime());
   assert.equal(app.button("Next period").props.disabled, true);
   assert.equal(app.requests.length, 1, "Browsing weeks reuses saved History without extra requests");
   app.unmount();
@@ -419,19 +412,17 @@ test("week stepping updates the totals and the findings period together and stop
 test("Activity isolates account snapshots, rejects delayed previous-account responses, and reports API failures", async () => {
   const app = activityPage();
   app.page();
-  const old = { org_prompt_id: 1, org_prompt_input_time: "2026-11-13T12:00:00Z", audit_issues: ["Wordiness"] };
+  const old = { org_prompt_id: 1, org_prompt_input_time: new Date().toISOString(), org_prompt_txt: "Previous account prompt" };
   app.requests[0].resolve([old]);
   await settle();
-  app.page();
-  assert.equal(app.snapshots.at(-1).records.length, 1);
+  assert.equal(app.historyRows().length, 1);
   window.dispatchEvent(new Event("prompt-history-updated"));
   app.account("account-b");
   assert.equal(app.totals().props["aria-busy"], true);
-  assert.deepEqual(app.snapshots.at(-1).records, [], "Legacy rows without user_id are hidden during an account switch");
+  assert.equal(app.historyRows().length, 0, "Legacy rows without user_id are hidden during an account switch");
   app.requests[1].resolve([old]);
   await settle();
-  app.page();
-  assert.deepEqual(app.snapshots.at(-1).records, []);
+  assert.equal(app.historyRows().length, 0);
   app.requests[2].reject(new Error("Access denied"));
   await settle();
   assert.equal(app.totals().props["aria-busy"], false);
@@ -454,13 +445,11 @@ test("periods cross month and year boundaries, and the month view steps back fro
   app.requests[0].resolve([]);
   await settle();
   app.range("Month").props.onClick();
-  app.page();
   const thisMonth = new Date();
-  assert.equal(app.snapshots.at(-1).periodStart, new Date(thisMonth.getFullYear(), thisMonth.getMonth(), 1).getTime());
+  const monthLabel = (date) => date.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  assert.equal(app.periodLabel(), monthLabel(thisMonth));
   assert.equal(app.button("Next period").props.disabled, true);
   app.button("Previous period").props.onClick();
-  app.page();
-  assert.equal(app.snapshots.at(-1).periodStart, new Date(thisMonth.getFullYear(), thisMonth.getMonth() - 1, 1).getTime());
-  assert.equal(app.snapshots.at(-1).periodEnd, new Date(thisMonth.getFullYear(), thisMonth.getMonth(), 1).getTime());
+  assert.equal(app.periodLabel(), monthLabel(new Date(thisMonth.getFullYear(), thisMonth.getMonth() - 1, 1)));
   app.unmount();
 });

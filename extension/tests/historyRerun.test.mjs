@@ -17,9 +17,9 @@ test("History reruns request the full pass using the original prompt and its pla
   }
 });
 
-test("old records without a platform retain the existing ChatGPT fallback", async () => {
-  await rerunHistoryPrompt({ org_prompt_txt: "Hello", target: "" }, async (request) => {
-    assert.equal(request.target, "chatgpt");
+test("old records without a platform rerun without a platform", async () => {
+  await rerunHistoryPrompt({ org_prompt_txt: "Hello", target: null }, async (request) => {
+    assert.equal(request.target, null);
     assert.equal(request.optimizeFurther, true);
     return { finalPrompt: "Hello", wasOptimized: false };
   }, () => {});

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth } from "@clerk/chrome-extension";
 import { useApi } from "../api";
 import { AUDIT_ISSUE_LABELS, type AuditIssueCategory, type AuditIssueCount } from "../auditIssueStats";
@@ -46,31 +46,34 @@ export function useStats(timeframe: Range, offset: number) {
   const { userId } = useAuth();
   const api = useApi();
   const [state, setState] = useState<{ key: string; stats: UserStats | null; loading: boolean; error: string } | null>(null);
-  const lastStats = useRef<UserStats | null>(null);
   const query = statsQuery(timeframe, offset);
   const key = `${userId}:${query}`;
 
   useEffect(() => {
     if (!userId) { setState(null); return; }
     let active = true;
+    let version = 0;
     const cacheKey = `stats:${key}`;
     async function refresh() {
+      const request = ++version;
       setState((previous) => ({ key, stats: previous?.key === key ? previous.stats : null, loading: true, error: "" }));
       try {
         const stats: UserStats = await api(`/users/stats?${query}`);
-        if (active) setState({ key, stats, loading: false, error: "" });
-        void chrome.storage.local.set({ [cacheKey]: stats });
+        if (!active || request !== version) return;
+        setState({ key, stats, loading: false, error: "" });
+        void chrome.storage.local.set({ [cacheKey]: stats }).catch(() => {});
       } catch (error: unknown) {
-        if (active) setState((previous) => ({ key, stats: previous?.key === key ? previous.stats : null, loading: false,
+        if (active && request === version) setState((previous) => ({ key, stats: previous?.key === key ? previous.stats : null, loading: false,
           error: `Could not load stats: ${error instanceof Error ? error.message : "unknown error"}` }));
       }
     }
     void chrome.storage.local.get(cacheKey).then((stored) => {
       const cached = stored[cacheKey] as UserStats | undefined;
       if (active && cached) setState((previous) => previous?.key === key && previous.stats ? previous
-        : { key, stats: cached, loading: previous?.key === key ? previous.loading : true, error: "" });
-    });
+        : { key, stats: cached, loading: previous?.key === key ? previous.loading : true, error: previous?.key === key ? previous.error : "" });
+    }).catch(() => {});
     void refresh().then(() => {
+      if (!active) return;
       const nearby = [statsQuery(timeframe, offset - 1),
         ...(["day", "week", "month"] as const).filter((range) => range !== timeframe).map((range) => statsQuery(range, 0))];
       for (const other of nearby) {
@@ -85,7 +88,5 @@ export function useStats(timeframe: Range, offset: number) {
   }, [api, userId, key, query, timeframe, offset]);
 
   const current = state?.key === key ? state : null;
-  if (!userId) lastStats.current = null;
-  else if (current?.stats) lastStats.current = current.stats;
-  return { stats: current?.stats ?? lastStats.current, loading: Boolean(userId) && (!current || (current.loading && !current.stats)), error: current?.error ?? "" };
+  return { stats: current?.stats ?? null, loading: Boolean(userId) && (!current || (current.loading && !current.stats)), error: current?.error ?? "" };
 }

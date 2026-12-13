@@ -10,7 +10,7 @@ import QuestionBlanks from "../components/QuestionBlanks";
 import ValidationScore from "../components/ValidationScore";
 import type { PromptTarget } from "../promptCapture";
 import { modelName } from "../modelDetect";
-import { autoApplyResult, prepareAutoApply, pullChatDraft, type PromptSource } from "../autoApply";
+import { autoApplyResult, insertIntoChat, prepareAutoApply, pullChatDraft, type PromptSource } from "../autoApply";
 import { loadApiKey, loadSkipCleanIntro, saveSkipCleanIntro } from "../settings";
 import PipelineTrace from "../components/PipelineTrace";
 import { advancePipelineRun, finishPipelineRun, startPipelineRun, pipelineStageLabel, type PipelineRun } from "../pipelineTrace";
@@ -534,10 +534,10 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
   }
 
   async function insert(turn: ChatTurn) {
-    if (!turn.result) return;
+    if (!turn.result?.trim()) return;
     const message = await insertIntoChat(turn.target, turn.result);
     setTurns((current) => current.map((item) => item.id === turn.id
-      ? { ...item, applyMessage: message ?? `Inserted into ${turn.target === "claude" ? "Claude" : turn.target ? "ChatGPT" : "the chat"}. Review it and send.` } : item));
+      ? { ...item, applyMessage: message ?? `Inserted into ${turn.target ? siteName(turn.target) : "the chat"}. Review it and send.` } : item));
   }
 
   async function copy(turn: ChatTurn) {
@@ -576,7 +576,7 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
     document.getElementById("root")?.classList.toggle("paused", paused);
   }, [paused]);
 
-  // Single keys act on the newest result when focus isn't in a text field: C copy, D diff, W why.
+  // Single keys act on the newest result when focus isn't in a text field: I insert, C copy, D diff, W why.
   // Esc stops a running AI pass, R retries after a connection failure
   useEffect(() => {
     function onKey(event: globalThis.KeyboardEvent) {
@@ -589,7 +589,8 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
       const key = event.key.toLowerCase();
       if (key === "r" && offline) { event.preventDefault(); void sendPrompt(lastRun.pass, lastRun.input); return; }
       if (!latest?.result) return;
-      if (key === "c") { event.preventDefault(); void copy(latest); }
+      if (key === "i") { event.preventDefault(); void insert(latest); }
+      else if (key === "c") { event.preventDefault(); void copy(latest); }
       else if (key === "d") setViews((current) => ({ ...current, [latest.id]: (current[latest.id] ?? "diff") === "diff" ? "clean" : "diff" }));
       else if (key === "x") { event.preventDefault(); clearTurns([latest.id]); }
       else if (key === "w" && latest.details) setWhy((current) => current?.id === latest.id ? null : { id: latest.id, followUp: false });
@@ -744,6 +745,9 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
               {turn.furtherMessage && <p role="status" className="note">{turn.furtherMessage}</p>}
               {turn.applyMessage && <p role="status" className="note">{turn.applyMessage}</p>}
               <div className="actions" role="group" aria-label="Result actions">
+                <button type="button" className="action action-primary" disabled={!turn.result?.trim()} onClick={() => void insert(turn)}>
+                  Insert into chat <span className="key">I</span>
+                </button>
                 <button type="button" className="action" disabled={!turn.result?.trim()} onClick={() => void copy(turn)}>
                   {copiedId === turn.id ? "✓ Copied" : <>Copy <span className="key">C</span></>}
                 </button>
