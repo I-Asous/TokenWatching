@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from supabase import Client
 
 from agents.analysis.vagueness import VaguenessReport, splitOptions
+from agents.llm.tokens import DEFAULT_TARGET
 from agents.pipeline.hooks import OrchestrationHooks
 from agents.pipeline.orchestrator import runPipeline
 from agents.pipeline.results import OrchestrationResult
@@ -42,6 +43,7 @@ from util.decorators import defer_save, deferred_saves, ignore_db_errors
 
 from agents.audit.auditor import AuditResult
 from agents.llm.calls import LLMCall, runApiKey
+from agents.llm.redaction import Redactor
 from agents.rewrite.optimizer import OptimizationResult
 from schema.validation import ValidationInsert
 
@@ -55,7 +57,7 @@ logger = logging.getLogger(__name__)
 class RunOrchestrator(OrchestrationHooks):
     user_id: str
     prompt: str
-    target: str
+    target: str | None
     context: list[ContextCreate] = field(default_factory=list)
 
     # the chat about this prompt so far; it guides the rewrite and is never pasted into the prompt
@@ -83,9 +85,11 @@ class RunOrchestrator(OrchestrationHooks):
    
     # the validator call made since the last saved optimization, so the validation saved next links to it
     last_validator_call_id: int | None = field(default=None, init=False)
+    last_optimizer_call_id: int | None = field(default=None, init=False)
    
     # rows this run couldn't save (see ignore_db_errors)
     failed_saves: int = field(default=0, init=False)
+    redactor: Redactor = field(default_factory=lambda: Redactor([]), init=False)
 
     # before we can run the pipeline, we save anything necessary beforehand and then we can continue (and actually run it!)
     def execute(self) -> OrchestrationResult:
@@ -98,13 +102,15 @@ class RunOrchestrator(OrchestrationHooks):
         else:
             checkContext(self.db, self.user_id, self.context)
 
+        self.redactor = Redactor([self.prompt, *(text for message in self.conversation
+                                                 for text in (message.content, message.prompt, *message.questions))])
         self.saveRun()
         self.saveAnswers()
 
         keyToken = runApiKey.set(self.api_key)
         try:
-            result = runPipeline(self.prompt, self.target, hook=self, conversation=self.conversation, llm=self.llm,
-                                 attachments=_attachmentNames(self.context), model=self.model)
+            result = runPipeline(self.prompt, self.target or DEFAULT_TARGET, hook=self, conversation=self.conversation,
+                                 llm=self.llm, attachments=_attachmentNames(self.context), model=self.model)
             if not result.wasOptimized:
                 result.finalPrompt = self.prompt
             return result
@@ -125,7 +131,7 @@ class RunOrchestrator(OrchestrationHooks):
         try:
             # unless the user asked questions and we start a new run, we have to save the prompt
             if not self.prompt_id:
-                promptFormatted : PromptInsert = PromptInsert(user_id=self.user_id, txt_prompt=self.prompt, target=self.target)
+                promptFormatted : PromptInsert = PromptInsert(user_id=self.user_id, txt_prompt=self.redactor.mask(self.prompt), target=self.target)
                 savedPrompt = create_prompt(self.db, promptFormatted)
                 self.prompt_id = savedPrompt[0]["prompt_id"]
 
@@ -139,7 +145,7 @@ class RunOrchestrator(OrchestrationHooks):
 
             last = self.conversation[-1] if self.conversation else None
             reply = last.content.strip() if last and last.role == "user" and last.content.strip() else None
-            savedRun = create_orchestration(self.db, OrchestrationInsert(user_id=self.user_id, prompt_id=self.prompt_id, reply=reply, ai_pass=self.llm))
+            savedRun = create_orchestration(self.db, OrchestrationInsert(user_id=self.user_id, prompt_id=self.prompt_id, reply=self.redactor.mask(reply), ai_pass=self.llm))
             self.run_id = savedRun[0]["run_id"]
         except Exception:  # pylint: disable=broad-except
             self.failed_saves += 1
@@ -195,7 +201,13 @@ class RunOrchestrator(OrchestrationHooks):
         # every validation comes after its optimization is saved, so a validator call from before this one
         # (a reply that couldn't be parsed, say) never gets linked to a validation it didn't make
         self.last_validator_call_id = None
-        optimizationFormatted : OptimizedPromptInsert = structure_response(optimization, self.user_id, run_id=self.run_id, feedback_validation_id=self.last_rejected_validation_id)
+        llmCallId = self.last_optimizer_call_id
+        self.last_optimizer_call_id = None
+        feedbackValidationId = self.last_rejected_validation_id
+        self.last_rejected_validation_id = None
+        optimizationFormatted : OptimizedPromptInsert = structure_response(optimization, self.user_id, run_id=self.run_id, feedback_validation_id=feedbackValidationId,
+                                                                           llm_call_id=llmCallId)
+        self.masked(optimizationFormatted, "txt_prompt", "changes", "preserved_constraints")
         savedOptimization = create_optimized_prompt(self.db, optimizationFormatted)
         self.last_optimized_prompt_id = savedOptimization[0]["optimized_prompt_id"]
 
@@ -213,6 +225,7 @@ class RunOrchestrator(OrchestrationHooks):
 
         validationFormated : ValidationInsert = structure_response(validation, self.user_id, optimized_prompt_id=self.last_optimized_prompt_id,
                                                                    llm_call_id=llmCallId)
+        self.masked(validationFormated, "reasoning", "react_trace")
         savedValidation = create_validation(self.db, validationFormated)
         if not validation.passed:
             self.last_rejected_validation_id = savedValidation[0]["validation_id"]
@@ -225,6 +238,8 @@ class RunOrchestrator(OrchestrationHooks):
         # the validation saved next is this call's verdict. a failed call raises before any validation is saved
         if call.agent == "validator" and call.succeeded:
             self.last_validator_call_id = savedCall[0]["call_id"]
+        if call.agent == "optimizer" and call.succeeded:
+            self.last_optimizer_call_id = savedCall[0]["call_id"]
 
     # orchestrator is done with it's job and we can update it with any necessary information
     def finishJob(self, result: OrchestrationResult):
@@ -245,14 +260,14 @@ class RunOrchestrator(OrchestrationHooks):
     @ignore_db_errors
     def saveVagueness(self, vagueness: VaguenessReport):
         saved = create_vagueness(self.db, VaguenessInsert(user_id=self.user_id, run_id=self.run_id, level=vagueness.level, score=vagueness.score))
-        rows = [VaguenessSignalInsert(user_id=self.user_id, vagueness_id=saved[0]["vagueness_id"], kind=s.kind, phrase=s.phrase, points=s.points, question=s.question) for s in vagueness.signals]
+        rows = [VaguenessSignalInsert(user_id=self.user_id, vagueness_id=saved[0]["vagueness_id"], kind=s.kind, phrase=self.redactor.mask(s.phrase), points=s.points, question=self.redactor.mask(s.question)) for s in vagueness.signals]
         if rows:
             create_vagueness_signals(self.db, rows)
 
     @defer_save
     @ignore_db_errors
     def saveQuestions(self, questions: list[str]):
-        rows = [ClarifyingQuestionInsert(user_id=self.user_id, run_id=self.run_id, question=q.strip())
+        rows = [ClarifyingQuestionInsert(user_id=self.user_id, run_id=self.run_id, question=self.redactor.mask(q.strip()))
                 for q in questions if q.strip()]
         if rows:
             create_questions(self.db, rows)
@@ -266,7 +281,7 @@ class RunOrchestrator(OrchestrationHooks):
         lines = reply.content.strip().split("\n")
         if reply.role != "user" or len(lines) != len(asked.questions):
             return
-        answers = {q.strip().lower(): _answerOf(q, line) for q, line in zip(asked.questions, lines)}
+        answers = {self.redactor.mask(q).strip().lower(): _answerOf(q, line) for q, line in zip(asked.questions, lines)}
         if None in answers.values():
             return
         rows = get_run_questions(self.db, [run["run_id"] for run in get_prompt_orchestrations(self.db, self.prompt_id)])
@@ -274,7 +289,7 @@ class RunOrchestrator(OrchestrationHooks):
         for row in rows:
             answer = answers.get(row["question"].strip().lower())
             if answer and row["run_id"] == latest:
-                answer_question(self.db, row["question_id"], answer)
+                answer_question(self.db, row["question_id"], self.redactor.mask(answer))
 
     @defer_save
     @ignore_db_errors
@@ -294,8 +309,15 @@ class RunOrchestrator(OrchestrationHooks):
         prompt = get_user_input_prompt(self.db, self.prompt_id)
         if not prompt or prompt["user_id"] != self.user_id:
             raise Exception("this is not your prompt")
-        self.prompt = prompt["txt_prompt"]
+        stored = prompt["txt_prompt"]
+        if Redactor([stored]).mask(stored) != Redactor([self.prompt]).mask(self.prompt):
+            self.prompt = stored
         self.target = prompt["target"]
+
+    def masked(self, row, *fields):
+        for name in fields:
+            value = getattr(row, name)
+            setattr(row, name, [self.redactor.mask(v) for v in value] if isinstance(value, list) else self.redactor.mask(value))
 
 ### HELPER FUNCTIONS
 

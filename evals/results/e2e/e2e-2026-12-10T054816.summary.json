@@ -1,0 +1,86 @@
+{
+  "prompts": 40,
+  "llmSample": 0,
+  "concurrency": 8,
+  "pass": true,
+  "passRate": {
+    "free": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1,
+      "deleted": 1
+    },
+    "llm": {}
+  },
+  "backend": {
+    "pid": 64061,
+    "alive": true,
+    "tracebacks": 0,
+    "serverErrors": 0
+  },
+  "errors": {},
+  "diffHidesText": {
+    "free": [
+      "filler-dragon",
+      "multi-compare",
+      "multi-three-tasks",
+      "hb-short-heavy",
+      "hc-inline-polite",
+      "hi-eslint-rules-polite",
+      "en-global-warming-polite",
+      "hn-avoid-jargon-polite",
+      "filler-c-null-pointer",
+      "filler-git-undo-commit",
+      "filler-oslo-packing",
+      "filler-ram-storage",
+      "filler-subject-spring-sale",
+      "filler-light-correlation-ice-cream",
+      "filler-light-names-bamboo-cup",
+      "filler-light-vlookup-price",
+      "wordy-frost-planting"
+    ],
+    "llm": []
+  },
+  "latencyMs": {
+    "free": {
+      "connect": {
+        "p50": 141,
+        "p95": 602,
+        "max": 634
+      },
+      "auditing": {
+        "p50": 26,
+        "p95": 6654,
+        "max": 6735
+      },
+      "optimizing": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      },
+      "total": {
+        "p50": 219,
+        "p95": 6952,
+        "max": 6984
+      },
+      "saved": {
+        "p50": 433,
+        "p95": 1116,
+        "max": 1171
+      },
+      "history": {
+        "p50": 66,
+        "p95": 593,
+        "max": 758
+      },
+      "delete": {
+        "p50": 62,
+        "p95": 160,
+        "max": 597
+      }
+    },
+    "llm": {}
+  }
+}
