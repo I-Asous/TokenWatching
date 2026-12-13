@@ -69,3 +69,16 @@ def test_package_rejects_bad_versions(tmp_path, monkeypatch, version):
     dist = tmp_path / "dist"
     makeBuild(dist, {"manifest_version": 3, "name": "Token Watching", "version": version})
     assert runPackager(monkeypatch, dist, dist) == (0 if version == "1.2" else 1)
+
+
+# The zipped manifest drops "key" and the localhost hosts for the Chrome Web Store; the build's own stays as is
+def test_package_makes_a_store_manifest(tmp_path, monkeypatch):
+    dist = tmp_path / "dist"
+    makeBuild(dist, {"manifest_version": 3, "name": "Token Watching", "version": "1.2.3", "key": "abc",
+                     "host_permissions": ["http://localhost:5173/*", "http://127.0.0.1:8000/*",
+                                          "https://claude.ai/*"]})
+    assert runPackager(monkeypatch, dist, dist) == 0
+    with zipfile.ZipFile(dist / "token-watching-1.2.3.zip") as bundle:
+        zipped = json.loads(bundle.read("manifest.json"))
+    assert "key" not in zipped and zipped["host_permissions"] == ["https://claude.ai/*"]
+    assert "key" in json.loads((dist / "manifest.json").read_text())

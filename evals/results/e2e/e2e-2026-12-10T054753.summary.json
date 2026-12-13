@@ -1,0 +1,125 @@
+{
+  "prompts": 20,
+  "llmSample": 20,
+  "concurrency": 4,
+  "pass": true,
+  "passRate": {
+    "free": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1,
+      "deleted": 1
+    },
+    "llm": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1
+    }
+  },
+  "backend": {
+    "pid": 64030,
+    "alive": true,
+    "tracebacks": 0,
+    "serverErrors": 0
+  },
+  "errors": {},
+  "diffHidesText": {
+    "free": [
+      "filler-dragon",
+      "multi-three-tasks",
+      "hc-inline-polite",
+      "hi-eslint-rules-polite",
+      "hn-avoid-jargon-polite",
+      "filler-git-undo-commit",
+      "filler-ram-storage",
+      "filler-light-correlation-ice-cream",
+      "filler-light-vlookup-price"
+    ],
+    "llm": [
+      "filler-dragon",
+      "multi-three-tasks",
+      "hc-inline-polite",
+      "hi-eslint-rules-polite",
+      "hn-avoid-jargon-polite",
+      "filler-git-undo-commit",
+      "filler-ram-storage",
+      "filler-light-correlation-ice-cream",
+      "filler-light-vlookup-price"
+    ]
+  },
+  "latencyMs": {
+    "free": {
+      "connect": {
+        "p50": 125,
+        "p95": 750,
+        "max": 750
+      },
+      "auditing": {
+        "p50": 20,
+        "p95": 1583,
+        "max": 1583
+      },
+      "optimizing": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1
+      },
+      "total": {
+        "p50": 153,
+        "p95": 2333,
+        "max": 2333
+      },
+      "saved": {
+        "p50": 376,
+        "p95": 564,
+        "max": 564
+      },
+      "history": {
+        "p50": 67,
+        "p95": 266,
+        "max": 266
+      },
+      "delete": {
+        "p50": 67,
+        "p95": 258,
+        "max": 258
+      }
+    },
+    "llm": {
+      "connect": {
+        "p50": 119,
+        "p95": 197,
+        "max": 197
+      },
+      "auditing": {
+        "p50": 2,
+        "p95": 5,
+        "max": 5
+      },
+      "optimizing": {
+        "p50": 0,
+        "p95": 1420,
+        "max": 1420
+      },
+      "total": {
+        "p50": 122,
+        "p95": 1568,
+        "max": 1568
+      },
+      "saved": {
+        "p50": 355,
+        "p95": 751,
+        "max": 751
+      },
+      "history": {
+        "p50": 75,
+        "p95": 124,
+        "max": 124
+      }
+    }
+  }
+}

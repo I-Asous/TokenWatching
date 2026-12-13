@@ -1,0 +1,20 @@
+// only for the editor and `tsc -p tests/e2e`: the test is built by esbuild in run.sh, which ignores this file.
+// same settings as extension/tsconfig.json, except it adds Node types (process, Buffer) and leaves out
+// noUncheckedIndexedAccess and exactOptionalPropertyTypes, which flag a lot of safe test code
+{
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "target": "esnext",
+    "types": ["node", "chrome"],
+    "strict": true,
+    "jsx": "react-jsx",
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  // vite-env.d.ts declares import.meta.env for the extension files run.ts imports
+  "include": ["*.ts", "../../extension/src/vite-env.d.ts"]
+}

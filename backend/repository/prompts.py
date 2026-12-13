@@ -26,6 +26,15 @@ def get_user_input_prompt(db: Client, prompt_id: int):
    except Exception as e:
       raise RuntimeError(f"Database error: {str(e)}")
 
+# gets the prompt details for a specific prompt, including the optimized prompt and the history of runs
+# prob should include some sort of response body so you know how this looks like...
+def get_prompt_details(db: Client, prompt_id: int) -> dict | None:
+   try:
+      response = db.rpc("get_prompt_details", {"p_prompt_id": prompt_id}).execute()
+      return response.data
+   except Exception as e:
+      raise RuntimeError(f"Database error: {str(e)}")
+
 
 ### POST METHODS
 

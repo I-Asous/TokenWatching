@@ -112,6 +112,15 @@ def buildFiles(root: Path) -> list[Path]:
                   and not any(part.startswith(".") for part in p.relative_to(root).parts))
 
 
+def storeManifest(manifest: dict) -> dict:
+    """The manifest for the Chrome Web Store: no "key" (the store refuses it and gives its own ID)
+    and no localhost hosts (only the local dev backend and sign-in page live there)."""
+    store = {k: v for k, v in manifest.items() if k != "key"}
+    store["host_permissions"] = [host for host in manifest.get("host_permissions", [])
+                                 if not re.match(r"https?://(localhost|127\.0\.0\.1)[:/]", host)]
+    return store
+
+
 def main() -> int:
     """Entry point."""
     args = argparse.ArgumentParser(description=__doc__)
@@ -150,7 +159,10 @@ def main() -> int:
     zipPath = outDir / f"token-watching-{version}.zip"
     with zipfile.ZipFile(zipPath, "w", zipfile.ZIP_DEFLATED) as bundle:
         for path in files:
-            bundle.write(path, path.relative_to(root))
+            if path == root / "manifest.json":
+                bundle.writestr("manifest.json", json.dumps(storeManifest(manifest), indent=2))
+            else:
+                bundle.write(path, path.relative_to(root))
     print(f"Packaged {len(files)} files -> {zipPath}")
     return 0
 

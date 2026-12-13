@@ -2,17 +2,20 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/chrome-extension";
 import { useApi } from "../api";
 import type { PromptActivity } from "../types";
+import { restoreRecords } from "../redactions";
 import AuditIssueChart from "../components/AuditIssueChart";
 import AuditFindings from "../components/AuditFindings";
 import DiffText from "../components/DiffText";
 import OnOff from "../components/OnOff";
-import { useAuditIssueStats } from "../hooks/useAuditIssueStats";
+import PromptDetails from "../components/PromptDetails";
+import { insertIntoChat } from "../autoApply";
+import { issueCounts, useStats } from "../hooks/useStats";
+import { periodBounds, type Range } from "../period";
 import { loadAuditHistory, removeAuditHistory, type SavedAudit } from "../auditHistory";
 import { deleteSelectedHistory, type HistoryDeleteTarget } from "../historyDeletion";
 import { formatTokens } from "../tokenEstimate";
 import { cacheActivityHistory, loadActivityHistory, peekActivityHistory, removeCachedActivityPrompt } from "../activityHistoryCache";
 
-type Range = "day" | "week" | "month";
 type Filter = "all" | "prompts" | "audits";
 const RANGE_LABELS: Record<Range, string> = { day: "Day", week: "Week", month: "Month" };
 const FILTER_LABELS: Record<Filter, string> = { all: "All", prompts: "Prompts", audits: "Audits" };
@@ -22,20 +25,6 @@ type Entry =
   | { kind: "audit"; id: string; createdAt: string; audit: SavedAudit };
 
 const UNDO_MS = 5000;
-
-// The period a range and offset cover: offset 0 is the current day, week (from Sunday) or month, -1 the one before
-export function periodBounds(range: Range, offset: number, now = new Date()): { start: Date; end: Date } {
-  const start = new Date(now);
-  start.setHours(0, 0, 0, 0);
-  if (range === "day") start.setDate(start.getDate() + offset);
-  else if (range === "week") start.setDate(start.getDate() - start.getDay() + offset * 7);
-  else { start.setDate(1); start.setMonth(start.getMonth() + offset); }
-  const end = new Date(start);
-  if (range === "day") end.setDate(end.getDate() + 1);
-  else if (range === "week") end.setDate(end.getDate() + 7);
-  else end.setMonth(end.getMonth() + 1);
-  return { start, end };
-}
 
 function periodLabel(range: Range, start: Date, end: Date): string {
   const short = { month: "short", day: "numeric" } as const;
@@ -91,6 +80,7 @@ export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) 
   const [selected, setSelected] = useState(0);
   const [pending, setPending] = useState<Entry | null>(null);
   const [notice, setNotice] = useState("");
+  const [detailsId, setDetailsId] = useState<number | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingEntry = useRef<Entry | null>(null);
@@ -103,6 +93,7 @@ export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) 
     ? `Could not load saved history: ${current.error}`
     : `Could not refresh saved history: ${current.error}. Showing cached data.`);
   const auditRecords = audits && audits.userId === userId ? audits.records : [];
+  const detailsItem = records.find((record) => record.org_prompt_id === detailsId);
 
   // Show the account's last snapshot while the API refreshes in the background.
   useEffect(() => {
@@ -122,8 +113,8 @@ export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) 
       setHistory({ userId: ownerId, records: peekActivityHistory(ownerId), loading: true, error: "" });
       try {
         const data: PromptActivity[] = await api("/prompt-w-optimized");
+        const fresh = await restoreRecords(data.filter((record) => record.user_id === undefined || record.user_id === ownerId));
         if (!active || request !== version) return;
-        const fresh = data.filter((record) => record.user_id === undefined || record.user_id === ownerId);
         cacheActivityHistory(ownerId, fresh);
         setHistory({ userId: ownerId, records: fresh, loading: false, error: "" });
       } catch (error: unknown) {
@@ -150,10 +141,7 @@ export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) 
     return Number.isFinite(time) && time >= start.getTime() && time < end.getTime();
   };
   const periodRecords = records.filter((record) => inPeriod(record.org_prompt_input_time));
-  const saved = periodRecords.reduce((sum, record) => sum + Math.max(0, record.tokens_saved ?? 0), 0);
-  const original = periodRecords.reduce((sum, record) => sum + (record.org_prompt_tokens ?? 0), 0);
-  const average = original > 0 ? Math.round((saved / original) * 100) : 0;
-  const auditStats = useAuditIssueStats(records, start.getTime(), end.getTime());
+  const { stats, loading: statsLoading, error: statsError } = useStats(range, offset);
 
   const needle = query.trim().toLowerCase();
   const entries: Entry[] = [
@@ -240,10 +228,18 @@ export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) 
     }
   }
 
-  // / search, J/K or arrows move, Enter opens, C copy, R rerun, Backspace delete, [ and ] step the period
+  async function insert(target: string | null, text: string) {
+    setNotice((await insertIntoChat(target, text)) ?? "Inserted into the chat. Review it and send.");
+  }
+
+  // / search, J/K or arrows move, Enter opens, C copy, R rerun, D details, Backspace delete, [ and ] step the period
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (detailsId !== null) {
+        if (event.key === "Escape") setDetailsId(null);
+        return;
+      }
       if (isTyping(event.target)) {
         if (event.key === "Escape" && event.target === search.current) { setQuery(""); search.current?.blur(); }
         return;
@@ -263,6 +259,7 @@ export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) 
       else if (key === "Backspace" || key === "Delete") { event.preventDefault(); remove(entry); }
       else if (key === "c") void copy(entry.kind === "prompt" ? entry.item.optimized_prompt_txt ?? entry.item.org_prompt_txt : entry.audit.prompt);
       else if (key === "r" && entry.kind === "prompt") onRerun(entry.item);
+      else if (key === "d" && entry.kind === "prompt") setDetailsId(entry.item.org_prompt_id);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -282,11 +279,14 @@ export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) 
         </span>
       </div></div>
 
-      <div className="kpis" aria-label="Period totals" aria-busy={isLoading}>
-        <div className="kpi"><span className="kpi-v">{periodRecords.length}</span><span>Prompts</span></div>
-        <div className="kpi"><span className="kpi-v">{formatTokens(saved)}</span><span>Tokens saved</span></div>
-        <div className="kpi"><span className="kpi-v">{average}%</span><span>Avg cut</span></div>
+      <div className="kpis" aria-label="Period totals" aria-busy={statsLoading}>
+        <div className="kpi"><span className="kpi-v">{stats?.prompts_sent ?? 0}</span><span>Prompts</span></div>
+        <div className="kpi"><span className="kpi-v">{formatTokens(stats?.tokens_saved ?? 0)}</span><span>Tokens saved</span></div>
+        <div className="kpi"><span className="kpi-v">{Math.round(stats?.avg_percent_saved ?? 0)}%</span><span>Avg cut</span></div>
       </div>
+      <AuditIssueChart counts={issueCounts(stats?.common_issues ?? [])} auditCount={stats?.prompts_sent ?? 0}
+        loading={statsLoading} error={statsError} />
+      {statsError && <p className="row b" role="alert">{statsError}</p>}
       {loadError && <p className="row b" role="alert">{loadError}</p>}
 
       <div className="row">
@@ -355,6 +355,7 @@ export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) 
                         onChange={(enabled) => setShowChangesFor(enabled ? entry.id : null)} />
                     </div>}
                   </div>
+                  <button type="button" className="link" onClick={() => setDetailsId(item.org_prompt_id)}>Details › <span className="key">D</span></button>
                 </div>}
                 {open && entry.kind === "audit" && <div className="row">
                   <AuditFindings result={entry.audit.result} />
@@ -367,12 +368,12 @@ export default function Activity({ onRerun }: { onRerun: (item: PromptActivity) 
             })}
           </ul>}
 
-      <div className="row">
-        <AuditIssueChart counts={auditStats.counts} auditCount={auditStats.auditCount}
-          optimizationAuditCount={auditStats.optimizationAuditCount} auditOnlyCount={auditStats.auditOnlyCount}
-          missingOptimizationCount={auditStats.missingOptimizationCount} periodLabel={periodLabel(range, start, end)}
-          loading={auditStats.loading} error={auditStats.error} />
-      </div>
+      {detailsItem && <PromptDetails item={detailsItem} rerunning={false}
+        onClose={() => setDetailsId(null)} onCopy={(text) => void copy(text)} onInsert={(target, text) => void insert(target, text)}
+        onRerun={() => {
+          setDetailsId(null);
+          onRerun(detailsItem);
+        }} />}
 
       {pending && <div className="toast" role="status">
         <span>Deleted · {firstLine(promptText(pending)).slice(0, 32)}</span>

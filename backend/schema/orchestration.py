@@ -15,6 +15,8 @@ class Orchestration(BaseModel):
     error_stage: str | None = None
     error_message: str | None = None
     reply: str | None = None
+    ai_pass: bool | None = None
+    optimizer_skipped: str | None = None
     started_at: datetime
     finished_at: datetime | None = None
     updated_at: datetime
@@ -27,11 +29,13 @@ class OrchestrationUpdate(BaseModel):
     final_optimized_prompt_id: int | None = None
     error_stage: str | None = None
     error_message: str | None = None
+    optimizer_skipped: str | None = None
     finished_at: datetime | None = None
 
 class OrchestrationInsert(OrchestrationCreate):
     user_id: str
     reply: str | None = None
+    ai_pass: bool | None = None
 
 MAX_PROMPT_LENGTH = 20000
 # most messages in the chat about one prompt (the agent's and the person's together)
@@ -48,7 +52,7 @@ class ChatMessage(BaseModel):
 
 class OrchestrationRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
-    target: str
+    target: Literal["chatgpt", "claude"] | None = None
     # send the same prompt again with the whole chat so far; the agent replies and rewrites with it as guidance
     conversation: list[ChatMessage] = Field(default_factory=list, max_length=MAX_CONVERSATION_MESSAGES)
     # false (default): only the free local cleanup runs and the answer comes back at once, with canOptimizeFurther

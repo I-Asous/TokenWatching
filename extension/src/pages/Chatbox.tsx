@@ -31,7 +31,7 @@ type ChatTurn = {
   prompt: string;
   submittedPrompt: string;
   fromHistory?: boolean;
-  target: PromptTarget;
+  target: PromptTarget | null;
   // the model picked in the chat when this prompt was sent; missing on turns saved before it was read
   model?: string | null;
   result: string | null;
@@ -146,7 +146,7 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
   const [fileErrors, setFileErrors] = useState<Record<number, string>>({});
   const [fileNotices, setFileNotices] = useState<string[]>([]);
   const [chatTarget, setChatTarget] = useState<PromptTarget | null>(null);
-  const [target, setTarget] = useState<PromptTarget>("chatgpt");
+  const [target, setTarget] = useState<PromptTarget | null>(null);
   // the model picked in the linked chat's model menu, null when it can't be read or nothing is linked
   const [model, setModel] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
@@ -348,7 +348,8 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
     const previousTurn = input.kind === "result" ? input.turn : null;
     const saved = input.kind === "history" ? input.item : null;
     const txtPrompt = (saved?.org_prompt_txt ?? previousTurn?.result ?? promptValue).trim();
-    const promptTarget = saved ? (saved.target === "claude" ? "claude" : "chatgpt") : previousTurn?.target ?? target;
+    const promptTarget = saved ? (saved.target === "claude" ? "claude" : saved.target === "chatgpt" ? "chatgpt" : null)
+      : previousTurn ? previousTurn.target : target;
     // a rerun keeps the model its prompt was sent for; a typed prompt only takes the chat's model for the chat's site
     const promptModel = saved ? null : previousTurn ? previousTurn.model ?? null : chatTarget === promptTarget ? model : null;
     if (!txtPrompt) {
@@ -532,6 +533,13 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
     }
   }
 
+  async function insert(turn: ChatTurn) {
+    if (!turn.result) return;
+    const message = await insertIntoChat(turn.target, turn.result);
+    setTurns((current) => current.map((item) => item.id === turn.id
+      ? { ...item, applyMessage: message ?? `Inserted into ${turn.target === "claude" ? "Claude" : turn.target ? "ChatGPT" : "the chat"}. Review it and send.` } : item));
+  }
+
   async function copy(turn: ChatTurn) {
     if (!turn.result) return;
     try {
@@ -623,7 +631,7 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
       {(validationAttempt || details.error) && <div>
         <h3>Validator</h3>
         {validationAttempt && <>
-          <ValidationScore score={validationAttempt.qualityScore} passed={validationAttempt.passed} promptTypes={details.promptTypes ?? []} />
+          <ValidationScore score={validationAttempt.qualityScore} passed={validationAttempt.passed} />
           <p>{validationAttempt.reasoning}</p>
           {validationAttempt.reactTrace ? <details><summary className="link">Full review</summary><p className="why-prompt">{validationAttempt.reactTrace}</p></details> : null}
         </>}

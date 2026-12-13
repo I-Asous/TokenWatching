@@ -8,5 +8,5 @@ export function rerunHistoryPrompt(
   run: RunOrchestrator,
   onStage: (stage: string) => void,
 ): Promise<OrchestrationResponse> {
-  return run({ prompt: item.org_prompt_txt, target: item.target || "chatgpt", optimizeFurther: true }, onStage);
+  return run({ prompt: item.org_prompt_txt, target: item.target, optimizeFurther: true }, onStage);
 }

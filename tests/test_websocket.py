@@ -8,6 +8,8 @@ import time
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
+from agents.llm.redaction import Redactor
+
 import routes.orchestrator
 from conftest import EXTENSION_ORIGIN, make_token
 
@@ -31,6 +33,7 @@ class FakeRun:  # pylint: disable=too-few-public-methods
         self.user_id, self.llm, self.api_key, self.on_stage, self.model = user_id, llm, api_key, on_stage, model
         self.input_token_rate, self.conversation, self.prompt_id = input_token_rate, conversation, prompt_id
         self.on_draft, self.defer_saves, self.flushed = on_draft, defer_saves, 0
+        self.redactor = Redactor([])
         FakeRun.runs.append(self)
 
     def execute(self):
@@ -67,7 +70,7 @@ def test_streams_stages_then_result_then_closes(client, fake_run):
         ws.send_json({"token": make_token(), **PROMPT})
         assert ws.receive_json() == {"stage": "auditing"}
         assert ws.receive_json() == {"stage": "optimizing"}
-        assert ws.receive_json() == {"stage": "done", "result": {"finalPrompt": "hi!", "prompt_id": None}}
+        assert ws.receive_json() == {"stage": "done", "result": {"finalPrompt": "hi!", "prompt_id": None, "redactions": {}}}
         # the history is written after the result is sent, and the server says so before it closes
         assert ws.receive_json() == {"stage": "saved"}
         with pytest.raises(WebSocketDisconnect):

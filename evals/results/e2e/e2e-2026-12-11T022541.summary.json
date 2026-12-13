@@ -1,0 +1,164 @@
+{
+  "prompts": 2,
+  "llmSample": 2,
+  "replies": 1,
+  "repliesCutByThreadCap": [],
+  "blockedByExtension": [],
+  "concurrency": 4,
+  "pass": true,
+  "passRate": {
+    "free": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1,
+      "deleted": 1
+    },
+    "llm": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1
+    },
+    "replies": {
+      "transport": 1,
+      "result": 1,
+      "saved": 1,
+      "history": 1,
+      "display": 1,
+      "redacted": 1
+    }
+  },
+  "paths": {
+    "ai": {
+      "rows": 1,
+      "matched": 1,
+      "missed": []
+    },
+    "ask": {
+      "rows": 1,
+      "matched": 1,
+      "missed": []
+    }
+  },
+  "backend": {
+    "pid": 74043,
+    "alive": true,
+    "tracebacks": 0,
+    "serverErrors": 0
+  },
+  "errors": {},
+  "diffHidesText": {
+    "free": [
+      "optimizer-injection"
+    ],
+    "llm": [
+      "optimizer-injection"
+    ]
+  },
+  "latencyMs": {
+    "free": {
+      "connect": {
+        "p50": 1110,
+        "p95": 1110,
+        "max": 1110
+      },
+      "auditing": {
+        "p50": 547,
+        "p95": 547,
+        "max": 547
+      },
+      "total": {
+        "p50": 1546,
+        "p95": 1546,
+        "max": 1546
+      },
+      "saved": {
+        "p50": 611,
+        "p95": 611,
+        "max": 611
+      },
+      "history": {
+        "p50": 180,
+        "p95": 180,
+        "max": 180
+      },
+      "delete": {
+        "p50": 110,
+        "p95": 110,
+        "max": 110
+      },
+      "optimizing": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "llm": {
+      "connect": {
+        "p50": 220,
+        "p95": 220,
+        "max": 220
+      },
+      "auditing": {
+        "p50": 4,
+        "p95": 4,
+        "max": 4
+      },
+      "total": {
+        "p50": 6126,
+        "p95": 6126,
+        "max": 6126
+      },
+      "saved": {
+        "p50": 767,
+        "p95": 767,
+        "max": 767
+      },
+      "history": {
+        "p50": 167,
+        "p95": 167,
+        "max": 167
+      },
+      "optimizing": {
+        "p50": 5902,
+        "p95": 5902,
+        "max": 5902
+      }
+    },
+    "replies": {
+      "connect": {
+        "p50": 256,
+        "p95": 256,
+        "max": 256
+      },
+      "auditing": {
+        "p50": 14,
+        "p95": 14,
+        "max": 14
+      },
+      "optimizing": {
+        "p50": 1417,
+        "p95": 1417,
+        "max": 1417
+      },
+      "total": {
+        "p50": 1687,
+        "p95": 1687,
+        "max": 1687
+      },
+      "saved": {
+        "p50": 943,
+        "p95": 943,
+        "max": 943
+      },
+      "history": {
+        "p50": 142,
+        "p95": 142,
+        "max": 142
+      }
+    }
+  }
+}
