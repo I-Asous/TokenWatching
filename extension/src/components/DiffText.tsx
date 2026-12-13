@@ -8,11 +8,11 @@ export default function DiffText({ original, result, as: Element = "p", showRemo
   showRemoved?: boolean;
 }) {
   const parts = useMemo(() => removedPromptParts(original, result), [original, result]);
-  return <Element className="diff" aria-label={showRemoved ? "Original prompt with removed text marked" : undefined}>
+  return <Element className="diff" aria-label={showRemoved ? "Original prompt with removed text highlighted" : undefined}>
     {parts.map((part, index) => {
       const marked = showRemoved && part.removed;
       return <span className={marked ? "del" : undefined} key={index} title={marked ? "Removed" : undefined}>
-        {marked && Element === "p" && <>−&#8239;</>}{part.text}
+        {part.text}
       </span>;
     })}
   </Element>;

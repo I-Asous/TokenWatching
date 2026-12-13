@@ -1,7 +1,7 @@
-import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useAuth } from "@clerk/chrome-extension";
 import { useApi, useOrchestrator } from "../api";
-import { agentMessage, askedClarifications, askedQuestions, canReply, keepsPreviousResult, openClarification, userMessage, MAX_PROMPT_LENGTH, optimizationMessage, STAGE_MESSAGES, type ChatMessage, type Clarification, type OrchestrationRequest, type OrchestrationResponse } from "../orchestrator";
+import { agentMessage, askedClarifications, askedQuestions, canReply, keepsPreviousResult, openClarification, userMessage, MAX_PROMPT_LENGTH, optimizationMessage, STAGE_MESSAGES, type ChatMessage, type Clarification, type OrchestrationResponse } from "../orchestrator";
 import { addAttachments, contextName, uploadContextFiles } from "../context";
 import type { ContextCreate } from "../contextTypes";
 import AttachmentChips, { AttachButton } from "../components/AttachmentPicker";
@@ -18,19 +18,17 @@ import DiffText from "../components/DiffText";
 import { estimateTokens, formatTokens } from "../tokenEstimate";
 import { loadSessionTurns, saveSessionTurns } from "../sessionTurns";
 import type { PromptActivity } from "../types";
-import { rerunHistoryPrompt } from "../historyRerun";
 
 // "free": the local cleanup (Clean, Enter). "ai": the Optimizer and Validator (Optimize, ⌘Enter), paid with the
 // person's own Anthropic key
 type Pass = "free" | "ai";
-type PromptInput = { kind: "composer" } | { kind: "result"; turn: ChatTurn } | { kind: "history"; item: PromptActivity };
+type PromptInput = { kind: "composer" } | { kind: "result"; turn: ChatTurn };
 
 type ChatTurn = {
   id: number;
   pass: Pass;
   prompt: string;
   submittedPrompt: string;
-  fromHistory?: boolean;
   target: PromptTarget | null;
   // the model picked in the chat when this prompt was sent; missing on turns saved before it was read
   model?: string | null;
@@ -133,11 +131,7 @@ function isTyping(target: EventTarget | null): boolean {
 }
 
 // active: home is the view on screen. It stays mounted behind the other views, but its keys only work while shown
-function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
-  active?: boolean;
-  historyPrompt?: PromptActivity | undefined;
-  onHistoryPromptStarted?: () => void;
-} = {}) {
+function Chatbox({ active = true }: { active?: boolean } = {}) {
   const { userId } = useAuth();
   const api = useApi();
   const runOrchestrator = useOrchestrator();
@@ -160,7 +154,6 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
   const [rememberCleanChoice, setRememberCleanChoice] = useState(false);
   const [offline, setOffline] = useState(false);
   const [lastRun, setLastRun] = useState<{ pass: Pass; input: PromptInput }>({ pass: "free", input: { kind: "composer" } });
-  const [historyResultId, setHistoryResultId] = useState<number | null>(null);
   const [weekSaved, setWeekSaved] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [, setTick] = useState(0);
@@ -171,8 +164,6 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const cleanPopover = useRef<HTMLDivElement>(null);
   const cleanPopoverId = useId();
-  const startedHistoryPrompt = useRef<PromptActivity | null>(null);
-  const pastedHistory = useRef<string | null>(null);
   // set once the person types in the panel: the chat draft stops overwriting the box until they re-pull
   const edited = useRef(false);
   const cancels = useRef(new Map<number, AbortController>());
@@ -181,22 +172,6 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
   useEffect(() => {
     void loadSkipCleanIntro().then((skip) => { if (skip) setSkipCleanIntro(true); }).catch(() => {});
   }, []);
-
-  const startHistoryPrompt = useEffectEvent((item: PromptActivity) => {
-    onHistoryPromptStarted?.();
-    void sendPrompt("ai", { kind: "history", item });
-  });
-  useEffect(() => {
-    if (!active || isSending || !historyPrompt || startedHistoryPrompt.current === historyPrompt) return;
-    startedHistoryPrompt.current = historyPrompt;
-    startHistoryPrompt(historyPrompt);
-  }, [active, historyPrompt, isSending]);
-
-  useEffect(() => {
-    if (!active || historyResultId === null) return;
-    document.getElementById(`history-result-${historyResultId}`)?.scrollIntoView({ block: "start" });
-    setHistoryResultId(null);
-  }, [active, historyResultId]);
 
   // re-checked whenever home comes back into view, so a key just added in settings counts
   useEffect(() => {
@@ -346,12 +321,10 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
   async function sendPrompt(pass: Pass = "free", input: PromptInput = { kind: "composer" }) {
     if (isSending) return;
     const previousTurn = input.kind === "result" ? input.turn : null;
-    const saved = input.kind === "history" ? input.item : null;
-    const txtPrompt = (saved?.org_prompt_txt ?? previousTurn?.result ?? promptValue).trim();
-    const promptTarget = saved ? (saved.target === "claude" ? "claude" : saved.target === "chatgpt" ? "chatgpt" : null)
-      : previousTurn ? previousTurn.target : target;
-    // a rerun keeps the model its prompt was sent for; a typed prompt only takes the chat's model for the chat's site
-    const promptModel = saved ? null : previousTurn ? previousTurn.model ?? null : chatTarget === promptTarget ? model : null;
+    const txtPrompt = (previousTurn?.result ?? promptValue).trim();
+    const promptTarget = previousTurn ? previousTurn.target : target;
+    // A rerun keeps the model used for the previous result.
+    const promptModel = previousTurn ? previousTurn.model ?? null : chatTarget === promptTarget ? model : null;
     if (!txtPrompt) {
       setSendError("Enter a prompt first.");
       setSendMessage("");
@@ -362,20 +335,11 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
       setSendMessage("");
       return;
     }
-    const pastedHistoryPrompt = Boolean(saved && files.length === 0
-      && (!promptValue.trim() || (pastedHistory.current === txtPrompt && promptValue.trim() === txtPrompt)));
-    if (pastedHistoryPrompt) {
-      pastedHistory.current = txtPrompt;
-      edited.current = true;
-      setPromptValue(txtPrompt);
-    }
-
     setIsSending(true);
     setSendError("");
     setSendMessage("");
     setLastRun({ pass, input });
     const turnId = Math.max(Date.now(), (turns.at(-1)?.id ?? 0) + 1);
-    if (saved) setHistoryResultId(turnId);
     const label = pass === "ai" ? (input.kind === "composer" ? "Optimization" : "Reoptimization") : (previousTurn ? "Clean again" : "Cleanup");
     const cancel = new AbortController();
     if (pass === "ai") cancels.current.set(turnId, cancel);
@@ -385,11 +349,11 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
         wasOptimized: null, optimizationMessage: null, details: null, stage: null,
         optimizingFurther: false, furtherDetails: null, furtherMessage: null,
         promptSource: null, applyMessage: null, thread: [], questions: [], clarifications: [], context: previousTurn?.context ?? [],
-        traceRuns: [startPipelineRun(label)], promptId: null, startedAt: Date.now(), fromHistory: Boolean(saved) },
+        traceRuns: [startPipelineRun(label)], promptId: null, startedAt: Date.now() },
     ]);
 
     try {
-      const promptSource = saved ? null : await prepareAutoApply(promptTarget);
+      const promptSource = await prepareAutoApply(promptTarget);
       // files are uploaded once, here, and the same uploads are sent with every later run of this prompt
       let context: ContextCreate[] = previousTurn?.context ?? [];
       if (input.kind === "composer" && files.length) {
@@ -407,17 +371,15 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
         setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, context } : turn));
       }
       // the free cleanup is shown as soon as the backend has it, while the AI rewrite still runs
-      const onStage = (stage: string) => recordStage(turnId, stage);
-      const run = (request: OrchestrationRequest, stage: (stage: string) => void) => runOrchestrator(request, stage,
+      const result = await runOrchestrator(
+        { prompt: txtPrompt, target: promptTarget, model: promptModel, context, optimizeFurther: pass === "ai" },
+        (stage) => recordStage(turnId, stage),
         (draft) => {
-          if (saved && draft.finalPrompt.trim() === txtPrompt) return;
           setTurns((current) => current.map((turn) => turn.id === turnId && turn.status === "processing"
             ? { ...turn, result: draft.finalPrompt } : turn));
         },
-        pass === "ai" ? cancel.signal : undefined);
-      const result = saved
-        ? await rerunHistoryPrompt({ org_prompt_txt: txtPrompt, target: promptTarget }, run, onStage)
-        : await run({ prompt: txtPrompt, target: promptTarget, model: promptModel, context, optimizeFurther: pass === "ai" }, onStage);
+        pass === "ai" ? cancel.signal : undefined,
+      );
       const questions = askedQuestions(result);
       setOffline(false);
       window.dispatchEvent(new Event("prompt-history-updated"));
@@ -440,18 +402,15 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
             }
           : turn,
       ));
-      if (input.kind === "composer" || pastedHistoryPrompt) {
-        setPromptValue((current) => current.trim() === txtPrompt ? "" : current);
-        pastedHistory.current = null;
-      }
       if (input.kind === "composer") {
+        setPromptValue((current) => current.trim() === txtPrompt ? "" : current);
         setFiles([]);
         setFileErrors({});
         setFileNotices([]);
         edited.current = true;
       }
       setSendMessage(questions.length ? "Answer the questions below, or skip them." : "");
-      if (!saved && !questions.length) {
+      if (!questions.length) {
         const applied = await autoApplyResult(promptSource, result, promptTarget);
         setTurns((current) => current.map((turn) => turn.id === turnId
           ? { ...turn, promptSource: applied.source, applyMessage: applied.message } : turn));
@@ -663,7 +622,7 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
               {edited.current ? "Re-pull ⟲" : "Linked ⟲"}
             </button>
           </div></div>
-        : <div className="row row-grey"><p className="b">○ No chat detected</p><p>Open CHATGPT or CLAUDE to link the draft automatically.</p></div>}
+        : <div className="row row-grey"><p className="b">○ no chat detected</p><p>Open CHATGPT or CLAUDE to link the draft automatically.</p></div>}
 
       {offline && <div className="box" role="alert">
         <p className="b">⚠ Server unreachable</p>
@@ -675,7 +634,7 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
       {turns.length === 0 && weekSaved !== null && <div className="row">
         <p className="cap">This week</p>
         <p className="big">{formatTokens(weekSaved)}</p>
-        <p>Tokens saved</p>
+        <p>tokens saved</p>
       </div>}
 
       {turns.length > 0 && <section className="prompt-results-section" aria-label="Results">
@@ -689,7 +648,7 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
           const aiActive = turn.pass === "ai" && (running || turn.optimizingFurther);
           const elapsed = ((Date.now() - turn.startedAt) / 1000).toFixed(1);
           const whyDetails = why?.id === turn.id ? (why.followUp ? turn.furtherDetails : turn.details) : null;
-          return <div className="chat-turn" key={turn.id} id={turn.fromHistory ? `history-result-${turn.id}` : undefined}>
+          return <div className="chat-turn" key={turn.id}>
             <div className="row">
               <div className="split">
                 <span className="b">{running ? (turn.result ? "Free cleanup ready" : turn.pass === "ai" ? "Optimizing" : "Cleaning") : turn.status === "error" ? "No result" : "Result"}</span>
@@ -699,10 +658,9 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
                     onClick={() => clearTurns([turn.id])}>×</button>
                 </span>
               </div>
-              {turn.fromHistory && running && promptValue.trim() !== turn.submittedPrompt && <p className="result-prompt">{turn.submittedPrompt}</p>}
               {turn.status === "complete" && turn.result && turn.submittedPrompt !== turn.result && <div className="seg" role="group" aria-label="Result view">
-                <button type="button" aria-pressed={view === "diff"} onClick={() => setViews((current) => ({ ...current, [turn.id]: "diff" }))}>Diff</button>
-                <button type="button" aria-pressed={view === "clean"} onClick={() => setViews((current) => ({ ...current, [turn.id]: "clean" }))}>Clean</button>
+                <button type="button" aria-pressed={view === "diff"} onClick={() => setViews((current) => ({ ...current, [turn.id]: "diff" }))}>diff</button>
+                <button type="button" aria-pressed={view === "clean"} onClick={() => setViews((current) => ({ ...current, [turn.id]: "clean" }))}>clean</button>
               </div>}
               {turn.result !== null && <div data-result={turn.result}>
                 {turn.status === "complete" && view === "diff" && turn.submittedPrompt !== turn.result
@@ -746,23 +704,27 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
               {turn.applyMessage && <p role="status" className="note">{turn.applyMessage}</p>}
               <div className="actions" role="group" aria-label="Result actions">
                 <button type="button" className="action action-primary" disabled={!turn.result?.trim()} onClick={() => void insert(turn)}>
-                  Insert into chat <span className="key">I</span>
+                  insert into chat <span className="key">I</span>
                 </button>
                 <button type="button" className="action" disabled={!turn.result?.trim()} onClick={() => void copy(turn)}>
-                  {copiedId === turn.id ? "✓ Copied" : <>Copy <span className="key">C</span></>}
+                  {copiedId === turn.id ? "✓ copied" : <>copy <span className="key">C</span></>}
                 </button>
-                <button type="button" className="action" disabled={isSending || !turn.result?.trim()}
-                  title={turn.pass === "ai" ? "Optimize this result again" : "Clean this result again"}
-                  onClick={() => void sendPrompt(turn.pass, { kind: "result", turn })}>Rerun</button>
+                <button type="button" className={turn.pass === "free" ? "action action-clearer" : "action"}
+                  disabled={isSending || !turn.result?.trim() || (turn.pass === "free" && hasApiKey === false)}
+                  title={turn.pass === "ai" ? "Make this result clearer again"
+                    : hasApiKey === false ? "Add your Anthropic API key in Settings" : "Make the cleaned prompt clearer with AI"}
+                  onClick={() => void sendPrompt("ai", { kind: "result", turn })}>
+                  {turn.pass === "free" ? "make cleaner" : "rerun"}
+                </button>
               </div>
               <div className="btns">
                 {turn.details && <button type="button" className="link" aria-label="Show why" aria-expanded={why?.id === turn.id && !why.followUp}
                   onClick={() => setWhy((current) => current?.id === turn.id && !current.followUp ? null : { id: turn.id, followUp: false })}>
-                  {why?.id === turn.id && !why.followUp ? "▾" : "▸"} Why
+                  {why?.id === turn.id && !why.followUp ? "▾" : "▸"} why
                 </button>}
                 {turn.furtherDetails && <button type="button" className="link" aria-label="Show follow-up why" aria-expanded={why?.id === turn.id && why.followUp}
                   onClick={() => setWhy((current) => current?.id === turn.id && current.followUp ? null : { id: turn.id, followUp: true })}>
-                  {why?.id === turn.id && why.followUp ? "▾" : "▸"} Follow-up why
+                  {why?.id === turn.id && why.followUp ? "▾" : "▸"} follow-up why
                 </button>}
               </div>
             </div>}
@@ -783,8 +745,8 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
             value={promptValue}
             aria-label="Enter a prompt"
             placeholder={chatTarget ? `Start typing in ${siteName(chatTarget)}, or here.` : "Paste or type a prompt…"}
-            title="Enter cleans · ⌘Enter optimizes · Shift+Enter adds a line"
-            onChange={(event) => { edited.current = true; pastedHistory.current = null; setPromptValue(event.target.value); }}
+            title="Enter cleans · ⌘Enter makes it clearer · Shift+Enter adds a line"
+            onChange={(event) => { edited.current = true; setPromptValue(event.target.value); }}
             onKeyDown={sendOnEnter}
           />
           {fileNotices.map((notice) => <p key={notice} className="b" role="alert">{notice}</p>)}
@@ -797,18 +759,18 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
           </span>
         </div></div>
         <div className="row">
-          {hasApiKey === false && <p className="meta">Add your Anthropic API key in Settings to use Optimize.</p>}
+          {hasApiKey === false && <p className="meta">Add your Anthropic API key in Settings to use ✦ clearer.</p>}
           <div className="btns">
             <button type="button" className="btn btn-fill" aria-label="Clean prompt"
               disabled={!canRunClean} aria-haspopup={skipCleanIntro ? undefined : "dialog"}
               title={skipCleanIntro ? "Free local cleanup" : "About free cleanup"}
               popoverTarget={skipCleanIntro ? undefined : cleanPopoverId}
               onClick={skipCleanIntro ? () => void sendPrompt("free") : undefined}>
-              Clean · free <span className="key">↵</span>
+              clean · free <span className="key">↵</span>
             </button>
-            <button type="button" className="btn" aria-label="Optimize prompt" title="AI rewrite with your API key (⌘Enter)"
+            <button type="button" className="btn" aria-label="Make clearer" title="AI rewrite with your API key (⌘Enter)"
               disabled={isSending || isTooLong || !promptValue.trim() || hasApiKey === false} onClick={() => void sendPrompt("ai")}>
-              ✦ Optimize <span className="key">⌘↵</span>
+              ✦ clearer <span className="key">⌘↵</span>
             </button>
           </div>
           {active && !skipCleanIntro && <div className="clean-intro" ref={cleanPopover} id={cleanPopoverId} popover="auto" role="dialog"
@@ -823,15 +785,15 @@ function Chatbox({ active = true, historyPrompt, onHistoryPromptStarted }: {
               Don’t show this again
             </label>
             <div className="btns">
-              <button type="button" className="btn" onClick={() => closeCleanIntro()}>Close</button>
+              <button type="button" className="btn" onClick={() => closeCleanIntro()}>close</button>
               <button type="button" className="btn btn-fill" disabled={!canRunClean}
-                onClick={() => closeCleanIntro(true)}>Run Clean</button>
+                onClick={() => closeCleanIntro(true)}>run clean</button>
             </div>
           </div>}
           {sendError && <p className="b" role="alert">{sendError}</p>}
         </div>
       </section>
-      <p className="row row-end meta">↵ Cleans · ⌘↵ Optimizes · ? Shortcuts</p>
+      <p className="row row-end meta">↵ cleans · ⌘↵ makes it clearer · ? shortcuts</p>
     </main>
   );
 }

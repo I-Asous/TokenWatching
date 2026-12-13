@@ -2,7 +2,8 @@ const SHORTCUTS: Array<[string, string]> = [
   ["⌥⇧O", "Open the panel"],
   ["⌥⇧K", "Clean the chat draft"],
   ["↵", "Clean · free"],
-  ["⌘↵", "Optimize · AI"],
+  ["⌘↵", "make clearer · ai"],
+  ["I", "Insert result into chat from Home"],
   ["C", "Copy result"],
   ["D", "Diff or clean view"],
   ["W", "Why this result"],
@@ -20,9 +21,9 @@ export default function Shortcuts({ onClose }: { onClose: () => void }) {
   return <div className="overlay" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
     <div className="topbar">
       <span className="logo">[tw]</span>
-      <span className="nav-item" aria-current="page">Shortcuts</span>
+      <span className="nav-item" aria-current="page">shortcuts</span>
       <span className="spacer" />
-      <button type="button" className="nav-item" onClick={onClose} autoFocus>Esc</button>
+      <button type="button" className="nav-item" onClick={onClose} autoFocus>esc</button>
     </div>
     <ul>
       {SHORTCUTS.map(([keys, action]) => <li className="li" key={keys}>

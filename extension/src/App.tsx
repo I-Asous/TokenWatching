@@ -6,11 +6,9 @@ import Settings from './pages/Settings';
 import PasswordStrength from './components/PasswordStrength';
 import Shortcuts from './components/Shortcuts';
 import GoogleTab from './GoogleTab';
-import type { PromptActivity } from './types';
 
 type View = 'home' | 'activity' | 'settings';
 const VIEWS: View[] = ['home', 'activity', 'settings'];
-const VIEW_LABELS: Record<View, string> = { home: 'Home', activity: 'Activity', settings: 'Settings' };
 
 // Google sign-in runs in its own tab (GoogleTab). When it's done that tab tells the side panel to reload with the
 // new session, then closes itself and goes back to the tab the person came from
@@ -37,20 +35,13 @@ function Workspace({ view, setView, shortcutsOpen, setShortcutsOpen }: {
   shortcutsOpen: boolean;
   setShortcutsOpen: (open: boolean) => void;
 }) {
-  const [historyRuns, setHistoryRuns] = useState<PromptActivity[]>([]);
-
-  function rerunHistory(item: PromptActivity) {
-    setHistoryRuns((current) => [...current, { ...item }]);
-    setView('home');
-  }
-
   return <>
     <header className="topbar">
       <span className="logo">[tw]</span>
       <nav className="split" aria-label="Views" style={{ gap: 18 }}>
         {VIEWS.map((item) => (
           <button type="button" key={item} className="nav-item" aria-current={view === item ? 'page' : undefined}
-            onClick={() => setView(item)}>{VIEW_LABELS[item]}</button>
+            onClick={() => setView(item)}>{item}</button>
         ))}
       </nav>
       <span className="spacer" />
@@ -59,10 +50,9 @@ function Workspace({ view, setView, shortcutsOpen, setShortcutsOpen }: {
     </header>
     {/* Home stays mounted so a run in progress keeps going while the person looks at Activity or Settings. */}
     <div className="view" hidden={view !== 'home'}>
-      <Chatbox active={view === 'home' && !shortcutsOpen} historyPrompt={historyRuns[0]}
-        onHistoryPromptStarted={() => setHistoryRuns((current) => current.slice(1))} />
+      <Chatbox active={view === 'home' && !shortcutsOpen} />
     </div>
-    {view === 'activity' && <Activity onRerun={rerunHistory} />}
+    {view === 'activity' && <Activity />}
     {view === 'settings' && <Settings />}
     {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
   </>;
@@ -86,6 +76,7 @@ function App() {
     }
     function onMessage(message: { action?: string }) {
       if (message?.action === 'auth-changed') window.location.reload();
+      else if (message?.action === 'prompt-history-updated') window.dispatchEvent(new Event('prompt-history-updated'));
     }
     window.addEventListener('keydown', onKey);
     chrome.runtime?.onMessage?.addListener(onMessage);

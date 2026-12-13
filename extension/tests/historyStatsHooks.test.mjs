@@ -9,11 +9,12 @@ const require = createRequire(import.meta.url);
 const compile = (entry, external) => buildSync({ entryPoints: [new URL(entry, import.meta.url).pathname],
   bundle: true, platform: "node", format: "cjs", write: false, external }).outputFiles[0].text;
 const hookCode = compile("../src/hooks/useAuditIssueStats.ts", ["react", "@clerk/chrome-extension"]);
+const statsHookCode = compile("../src/hooks/useStats.ts", ["react", "@clerk/chrome-extension", "../api"]);
 const periodCode = compile("../src/period.ts", []);
 const diffCode = compile("../src/components/DiffText.tsx", ["react"]);
 const appCode = compile("../src/App.tsx", ["react", "@clerk/chrome-extension", "./pages/*", "./components/*", "./GoogleTab"]);
 const activityCode = compile("../src/pages/Activity.tsx", ["react", "@clerk/chrome-extension", "../api",
-  "../components/AuditFindings", "../components/DiffText", "../components/PromptDetails", "../components/AuditIssueChart", "../hooks/useStats",
+  "../components/AuditFindings", "../components/AuditIssueChart", "../components/DiffText", "../components/PromptDetails", "../hooks/useStats",
   "../auditHistory"]);
 
 function runtime() {
@@ -62,7 +63,7 @@ function load(code, imports) {
   return compiled.exports;
 }
 
-test("routing a History rerun opens the existing Home view with the saved prompt", () => {
+test("lowercase navigation opens Activity and keeps Home mounted", () => {
   const app = runtime();
   const Show = () => null;
   const Chatbox = () => null;
@@ -85,16 +86,11 @@ test("routing a History rerun opens the existing Home view with the saved prompt
   const panel = (items) => items.find((node) => node?.props?.children?.type === Chatbox);
   const initial = workspace();
   initial[0].props.children.find((node) => node.type === "nav").props.children
-    .find((node) => node.props.children === "Activity").props.onClick();
+    .find((node) => node.props.children === "activity").props.onClick();
   const history = workspace();
   assert.equal(panel(history).props.hidden, true);
-  const saved = { org_prompt_txt: "Saved original", target: "claude" };
-  history.find((node) => node?.type === Activity).props.onRerun(saved);
-  const home = panel(workspace());
-  assert.equal(home.props.hidden, false);
-  assert.deepEqual(home.props.children.props.historyPrompt, saved);
-  home.props.children.props.onHistoryPromptStarted();
-  assert.equal(panel(workspace()).props.children.props.historyPrompt, undefined);
+  assert.equal(panel(history).props.children.props.active, false);
+  assert.ok(history.some((node) => node?.type === Activity));
   app.unmount();
 });
 
@@ -211,20 +207,27 @@ test("newer local History refreshes win when reads finish out of order", async (
 });
 
 const { periodBounds } = load(periodCode, {});
+const { issueCounts } = load(statsHookCode, { react: React, "@clerk/chrome-extension": {}, "../api": {} });
 
-function activityPage(stored = {}, audits = [], cleanFlags = {}) {
+function activityPage(stored = {}, audits = [], cleanFlags = {}, stats = null) {
   const app = runtime();
   let userId = "account-a";
   const requests = [];
   const reruns = [];
+  const AuditChart = () => null;
   const DiffView = () => null;
   const api = (path) => { const request = { path, ...deferred() }; requests.push(request); return request.promise; };
   const exports = load(activityCode, { react: app.react,
     "@clerk/chrome-extension": { useAuth: () => ({ userId }) },
-    "../api": { useApi: () => api, useOrchestrator: () => async () => ({}) },
+    "../api": { useApi: () => api, useOrchestrator: () => (body, onStage) => {
+      const request = { body, onStage, ...deferred() };
+      reruns.push(request);
+      return request.promise;
+    } },
     "../components/AuditFindings": () => null, "../components/DiffText": DiffView,
-    "../components/PromptDetails": () => null, "../components/AuditIssueChart": () => null,
-    "../hooks/useStats": { useStats: () => ({ stats: null, loading: Boolean(userId) }), issueCounts: () => [] },
+    "../components/AuditIssueChart": AuditChart,
+    "../components/PromptDetails": () => null,
+    "../hooks/useStats": { issueCounts, useStats: () => ({ stats, loading: Boolean(userId) && !stats, error: "" }) },
     "../auditHistory": { loadAuditHistory: async () => audits, removeAuditHistory: async (_owner, ids) => ids },
   });
   globalThis.window = new EventTarget();
@@ -240,8 +243,9 @@ function activityPage(stored = {}, audits = [], cleanFlags = {}) {
     ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
   const textOf = (node) => node == null || typeof node === "boolean" ? "" : typeof node !== "object" ? String(node)
     : Array.isArray(node) ? node.map(textOf).join("") : textOf(node.props?.children);
-  const page = () => nodes(app.render(() => exports.default({ onRerun: (item) => reruns.push(item) })));
-  return { requests, reruns, periodBounds, page,
+  const page = () => nodes(app.render(() => exports.default()));
+  return { requests, reruns, periodBounds, page, textOf,
+    auditChart: () => page().find((node) => node.type === AuditChart),
     historyRows: () => page().filter((node) => node.type === "button" && node.props.className?.split(" ").includes("li")),
     diff: () => page().find((node) => node.type === DiffView),
     periodLabel: () => page().find((node) => node.type === "button" && node.props.className === "link").props.children,
@@ -253,6 +257,18 @@ function activityPage(stored = {}, audits = [], cleanFlags = {}) {
     account: (value) => { userId = value; }, unmount: app.unmount,
   };
 }
+
+test("Activity shows flagged issues from the selected period's stats", () => {
+  const app = activityPage({}, [], {}, {
+    prompts_sent: 4, tokens_saved: 31, avg_percent_saved: 10,
+    common_issues: [{ issue: "filler", count: 3, percent: 75 }],
+  });
+  assert.deepEqual(app.auditChart().props, {
+    counts: [{ id: "politeness", label: "Politeness & filler", count: 3 }],
+    auditCount: 4, loading: false, error: "",
+  });
+  app.unmount();
+});
 
 test("Activity shows the current account's saved History and refreshes after deletion", async () => {
   const app = activityPage();
@@ -285,12 +301,12 @@ test("Activity shows cached history and metrics on reopen and keeps them if refr
   reopened.page();
   await settle();
   assert.equal(reopened.totals().props["aria-busy"], false);
-  assert.match(reopened.totalsText(), /1Prompts20Tokens saved20%Avg cut/);
+  assert.match(reopened.totalsText(), /1prompts20tokens saved20%avg cut/);
   assert.equal(reopened.historyRows()[0].props.children[1].props.children, record.org_prompt_txt);
   reopened.requests[0].reject(new Error("Offline"));
   await settle();
   assert.match(reopened.alert(), /Showing cached data/);
-  assert.match(reopened.totalsText(), /20Tokens saved/);
+  assert.match(reopened.totalsText(), /20tokens saved/);
   reopened.unmount();
 });
 
@@ -322,9 +338,6 @@ test("expanded Activity History replaces each preview with full text in the same
     if (index === 1) {
       const actions = app.page().find((node) => node.props?.className === "btns history-actions");
       assert.equal(actions.props.children.at(-1).props.className, "history-diff-switch");
-      actions.props.children.find((node) => node.props?.children?.[0]?.trim?.() === "Rerun").props.onClick();
-      assert.deepEqual(app.reruns, [optimized]);
-      assert.equal(app.requests.length, 1, "History hands the prompt off without running it locally");
       const [on, off] = toggle().props.children;
       assert.equal(toggle().props.className, "seg");
       assert.deepEqual([on, off].map((node) => node.props.children), ["On", "Off"]);
@@ -349,33 +362,110 @@ test("expanded Activity History replaces each preview with full text in the same
   app.unmount();
 });
 
-test("History strike-through marks the same text without adding layout characters", () => {
+test("Activity reruns the saved original inline and refreshes History on completion", async () => {
+  const app = activityPage();
+  const record = { org_prompt_id: 10, org_prompt_input_time: new Date().toISOString(),
+    org_prompt_txt: "Saved original", optimized_prompt_txt: "Prior result", target: "claude" };
+  app.page();
+  app.requests[0].resolve([record]);
+  await settle();
+
+  app.historyRows()[0].props.onClick();
+  const rerunButton = () => app.page().find((node) => node.type === "button" && app.textOf(node).trim() === "rerun R");
+  rerunButton().props.onClick();
+  assert.equal(rerunButton().props.disabled, true);
+  assert.deepEqual(app.reruns[0].body, { prompt: "Saved original", target: "claude", optimizeFurther: true });
+  assert.match(app.textOf(app.page().find((node) => node.props?.className === "working")), /making clearer/);
+  app.reruns[0].onStage("auditing");
+  assert.match(app.textOf(app.page().find((node) => node.props?.className === "working")), /audit/i);
+
+  app.reruns[0].resolve({ finalPrompt: "A new result", wasOptimized: true });
+  await settle();
+  assert.equal(app.historyRows()[0].props["aria-expanded"], true);
+  assert.equal(rerunButton().props.disabled, false);
+  assert.match(app.textOf(app.page().find((node) => node.props?.className === "box")), /A new result/);
+  assert.deepEqual(app.requests.map(({ path }) => path), ["/prompt-w-optimized", "/prompt-w-optimized"]);
+  app.requests[1].resolve([record]);
+
+  rerunButton().props.onClick();
+  app.reruns[1].reject(new Error("Rerun failed"));
+  await settle();
+  assert.match(app.alert(), /Rerun failed/);
+  assert.equal(rerunButton().props.disabled, false);
+  app.unmount();
+});
+
+test("the diff highlights removed words without changing the original text", () => {
   const DiffText = load(diffCode, { react: React }).default;
   const original = "Please write an outline.";
   const result = "Write an outline.";
-  const markup = (showRemoved) => renderToStaticMarkup(React.createElement(DiffText, { original, result, as: "span", showRemoved }));
   const text = (html) => html.replace(/<[^>]+>/g, "");
-  assert.equal(text(markup(false)), original);
-  assert.equal(text(markup(true)), original);
-  assert.doesNotMatch(markup(false), /class="del"/);
-  assert.match(markup(true), /class="del"/);
+  for (const as of ["span", "p"]) {
+    const markup = (showRemoved) => renderToStaticMarkup(React.createElement(DiffText, { original, result, as, showRemoved }));
+    const plain = markup(false);
+    const highlighted = markup(true);
+    assert.equal(text(plain), original);
+    assert.equal(text(highlighted), original);
+    assert.doesNotMatch(plain, /class="del"/);
+    assert.match(highlighted, /class="del"/);
+  }
 });
 
-test("a deletion committed when leaving Activity clears the cached prompt", async () => {
+test("the Clean filter shows only prompts marked as Clean for the signed-in account", async () => {
+  const app = activityPage({}, [], { "cleanHistory:v1:account-a:10": true, "cleanHistory:v1:account-b:11": true });
+  const now = new Date().toISOString();
+  app.page();
+  app.requests[0].resolve([
+    { org_prompt_id: 10, org_prompt_input_time: now, org_prompt_txt: "Cleaned draft" },
+    { org_prompt_id: 11, org_prompt_input_time: now, org_prompt_txt: "Unmarked draft" },
+  ]);
+  await settle();
+  app.page();
+  await settle();
+  assert.equal(app.historyRows().length, 2);
+  const clean = app.page().find((node) => node.type === "button" && node.props.children?.[0] === "clean");
+  assert.equal(clean.props.children.at(-1), 1);
+  clean.props.onClick();
+  assert.deepEqual(app.historyRows().map((row) => row.props.children[1].props.children), ["Clean · Cleaned draft"]);
+  app.unmount();
+});
+
+test("Activity deletes only checked rows from the filter toolbar and clears those prompts from the cache", async () => {
   const stored = {};
   const app = activityPage(stored);
   const record = { org_prompt_id: 42, org_prompt_txt: "Prompt to delete", org_prompt_input_time: new Date().toISOString(),
     org_prompt_tokens: 100, tokens_saved: 20, target: "chatgpt" };
+  const second = { ...record, org_prompt_id: 43, org_prompt_txt: "Another to delete" };
+  const keep = { ...record, org_prompt_id: 44, org_prompt_txt: "Keep this one" };
+  const checks = () => app.page().filter((node) => node.props?.type === "checkbox");
+  const deleteSelected = () => app.page().find((node) => node.type === "button" && node.props.children?.[0] === "Delete selected (");
+  function selectTwo() {
+    app.range("Delete").props.onClick();
+    assert.equal(app.historyRows().length, 0);
+    assert.equal(deleteSelected().props.disabled, true);
+    checks()[0].props.onChange({ target: { checked: true } });
+    checks()[1].props.onChange({ target: { checked: true } });
+    assert.equal(deleteSelected().props.disabled, false);
+    deleteSelected().props.onClick();
+    assert.equal(app.historyRows().length, 1);
+  }
   app.page();
-  app.requests[0].resolve([record]);
+  app.requests[0].resolve([record, second, keep]);
   await settle();
-  app.page().find((node) => node.type === "button" && node.props.className?.split(" ").includes("li")).props.onClick();
-  app.page().find((node) => node.type === "button" && node.props.className === "btn btn-fill").props.onClick();
+  app.historyRows()[0].props.onClick();
+  assert.equal(app.page().filter((node) => node.type === "button" && node.props.children === "Delete").length, 1);
+  assert.ok(!app.page().some((node) => node.props?.className === "btn btn-fill"));
+  selectTwo();
+  app.range("Undo").props.onClick();
+  assert.equal(app.historyRows().length, 3);
+  assert.equal(app.requests.length, 1);
+  selectTwo();
   app.unmount();
-  assert.equal(app.requests[1].path, "/prompts/42");
-  app.requests[1].resolve({});
+  const deletions = app.requests.slice(1);
+  assert.deepEqual(deletions.map(({ path }) => path), ["/prompts/42", "/prompts/43"]);
+  deletions.forEach((request) => request.resolve({}));
   await settle();
-  assert.deepEqual(stored["promptHistory:v1:account-a"], []);
+  assert.deepEqual(stored["promptHistory:v1:account-a"], [keep]);
 });
 
 test("week stepping updates the totals and stops at the current week", async () => {
@@ -392,17 +482,17 @@ test("week stepping updates the totals and stops at the current week", async () 
   app.requests[0].resolve([saved(1, currentStart, 50), saved(2, previousStart, 100), saved(3, previousEnd, 200)]);
   await settle();
   assert.equal(app.button("Next period").props.disabled, true);
-  assert.match(app.totalsText(), /^1Prompts50Tokens saved5%Avg cut$/);
+  assert.match(app.totalsText(), /^1prompts50tokens saved5%avg cut$/);
   app.button("Previous period").props.onClick();
-  assert.match(app.totalsText(), /^2Prompts300Tokens saved15%Avg cut$/);
+  assert.match(app.totalsText(), /^2prompts300tokens saved15%avg cut$/);
   assert.equal(app.button("Next period").props.disabled, false);
   app.button("Previous period").props.onClick();
-  assert.match(app.totalsText(), /^0Prompts0Tokens saved0%Avg cut$/);
+  assert.match(app.totalsText(), /^0prompts0tokens saved0%avg cut$/);
   app.button("Next period").props.onClick();
-  assert.match(app.totalsText(), /300Tokens saved/);
+  assert.match(app.totalsText(), /300tokens saved/);
   const reset = app.page().find((node) => node.type === "button" && node.props.className === "link");
   reset.props.onClick();
-  assert.match(app.totalsText(), /50Tokens saved/);
+  assert.match(app.totalsText(), /50tokens saved/);
   app.button("Next period").props.onClick();
   assert.equal(app.button("Next period").props.disabled, true);
   assert.equal(app.requests.length, 1, "Browsing weeks reuses saved History without extra requests");
@@ -444,7 +534,7 @@ test("periods cross month and year boundaries, and the month view steps back fro
   app.page();
   app.requests[0].resolve([]);
   await settle();
-  app.range("Month").props.onClick();
+  app.range("month").props.onClick();
   const thisMonth = new Date();
   const monthLabel = (date) => date.toLocaleDateString(undefined, { month: "long", year: "numeric" });
   assert.equal(app.periodLabel(), monthLabel(thisMonth));

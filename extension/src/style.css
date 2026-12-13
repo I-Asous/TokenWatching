@@ -1,4 +1,4 @@
-/* Token Watching: brutalist side panel. One ink, gray rules, sentence-case labels, pills, square corners.
+/* Token Watching: brutalist side panel. One ink, gray rules, lowercase chrome, pills, square corners.
    Always black ink on a white frame, whatever the system theme. Every color is a token below */
 :root {
   --ink: #0A0A0A;
@@ -41,7 +41,7 @@ a { color: inherit; }
 .sr-only, .audit-issue-chart-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* ---------- type ---------- */
-.cap { font-size: var(--fs-xs); line-height: 1.3; letter-spacing: .06em; }
+.cap { font-size: var(--fs-xs); line-height: 1.3; text-transform: uppercase; letter-spacing: .06em; }
 .b { font-weight: 700; }
 .meta { color: var(--ink-2); }
 .num { font-variant-numeric: tabular-nums; }
@@ -72,7 +72,7 @@ a { color: inherit; }
 .box { margin: var(--pad-y) var(--pad-x) 0; padding: var(--pad-y) var(--pad-x); border: 2px solid var(--ink); display: flex; flex-direction: column; gap: var(--gap); }
 
 /* ---------- pills, buttons, segments ---------- */
-.pill { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); line-height: 1.3; letter-spacing: .06em;
+.pill { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); line-height: 1.3; text-transform: uppercase; letter-spacing: .06em;
   padding: 5px 12px; border-radius: 999px; background: var(--ink); color: var(--paper); border: 1px solid var(--ink); white-space: nowrap; }
 .pill-o { background: transparent; color: var(--ink); }
 button.pill-o:hover, button.pill-o[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
@@ -115,13 +115,12 @@ button.li:hover { background: var(--panel); }
 
 /* ---------- diff ---------- */
 .diff { line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
-.del { background: var(--highlight); color: var(--ink); padding: 1px 4px; }
+.diff .del { background: var(--highlight); color: var(--ink); }
 .result-prompt { white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--lh); }
 
 /* ---------- home ---------- */
 .prompt-results-section { display: flex; flex-direction: column; }
 .chat-turn { display: flex; flex-direction: column; border-bottom: 2px solid var(--ink); }
-.chat-turn[id] { scroll-margin-top: 58px; }
 .clean-intro {
   position: fixed;
   inset: 0;
@@ -146,7 +145,7 @@ button.li:hover { background: var(--panel); }
 .working::after { content: "▍"; animation: blink 1s steps(2, start) infinite; margin-left: 2px; }
 @keyframes blink { to { visibility: hidden; } }
 .why { display: flex; flex-direction: column; gap: 16px; }
-.why h3 { font-size: var(--fs-xs); letter-spacing: .06em; font-weight: 400; }
+.why h3 { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; font-weight: 400; }
 .why ul { display: flex; flex-direction: column; }
 .why li { padding: 6px 0; border-top: 1px solid var(--rule); }
 .why-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -156,7 +155,7 @@ button.li:hover { background: var(--panel); }
 .chat-bubble p { white-space: pre-line; }
 .chat-bubble ul { padding-left: 0; }
 .chat-bubble li::before { content: "— "; }
-.message-label { font-size: var(--fs-xs); letter-spacing: .06em; color: var(--ink-2); }
+.message-label { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); }
 /* the reply: one square bar, the box growing with the text (up to about six lines), ↵ joined to its right edge */
 .chat-reply { display: flex; flex-direction: column; gap: 8px; }
 .reply-bar { display: flex; align-items: stretch; border: 1px solid var(--ink); background: var(--paper); }
@@ -175,8 +174,12 @@ button.li:hover { background: var(--panel); }
 .action { flex: 1; min-width: 0; min-height: var(--target); display: inline-flex; align-items: center; justify-content: center;
   gap: 6px; padding: 0 10px; font-size: var(--fs-sm); white-space: nowrap; }
 .action + .action { border-left: 1px solid var(--ink); }
+.action-primary { flex: 1.8; background: var(--ink); color: var(--paper); }
+.action-clearer { flex: 1.5; text-align: center; white-space: normal; }
 .action:hover:not(:disabled) { background: var(--panel); }
+.action-primary:hover:not(:disabled) { background: var(--ink-2); }
 .action:disabled { color: var(--off); }
+.action-primary:disabled { background: var(--panel); }
 
 /* ---------- paused: the agent waits on answers ---------- */
 /* the panel's edge turns yellow while questions are open; yellow marks only what still needs an answer */
@@ -237,7 +240,11 @@ button.li:hover { background: var(--panel); }
 .validator-score-bar span.on { background: var(--ink); }
 
 /* ---------- activity ---------- */
-.activity .diff .del { padding: 0; text-decoration: line-through; }
+.activity-filter-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+.activity-delete-actions { justify-content: flex-end; }
+.activity-delete-actions button:disabled { opacity: .45; }
+.activity-delete-entry { cursor: pointer; }
+.activity-delete-entry input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--ink); }
 .history-actions { flex-wrap: nowrap; align-items: center; gap: 6px; }
 .history-actions > .btn { min-height: 36px; padding-inline: 8px; gap: 4px; font-size: var(--fs-xs); }
 .history-diff-switch { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: auto; font-size: var(--fs-xs); }
@@ -268,8 +275,8 @@ button.li:hover { background: var(--panel); }
 .audit-issue-chart-status, .audit-issue-chart-empty, .audit-issue-chart-error { padding: 10px var(--pad-x) var(--pad-y); color: var(--ink-2); }
 .audit-findings { display: flex; flex-direction: column; gap: var(--gap); }
 .audit-metrics { display: flex; gap: 16px; }
-.audit-metrics dt { font-size: var(--fs-xs); letter-spacing: .06em; color: var(--ink-2); }
-.audit-findings h4 { font-size: var(--fs-xs); letter-spacing: .06em; font-weight: 400; }
+.audit-metrics dt { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); }
+.audit-findings h4 { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; font-weight: 400; }
 .auditor-issue-list li { padding: 6px 0; border-top: 1px solid var(--rule); }
 .audit-only-caption, .optimization-audit-summary p { color: var(--ink-2); }
 .optimization-audit-summary summary { cursor: pointer; }
@@ -292,4 +299,4 @@ button.li:hover { background: var(--panel); }
 .password-strength { display: flex; flex-direction: column; gap: 6px; padding: 0 var(--pad-x) var(--gap); }
 .password-strength-track { height: 8px; border: 1px solid var(--ink); }
 .password-strength-fill { height: 100%; background: var(--ink); }
-.password-strength-labels { display: flex; justify-content: space-between; font-size: var(--fs-xs); letter-spacing: .06em; }
+.password-strength-labels { display: flex; justify-content: space-between; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; }

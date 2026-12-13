@@ -43,10 +43,11 @@ async function persistActivityHistory(userId: string, records: PromptActivity[])
   }
 }
 
-export async function removeCachedActivityPrompt(userId: string, promptId: number): Promise<void> {
+export async function removeCachedActivityPrompts(userId: string, promptIds: ReadonlySet<number>): Promise<void> {
+  if (promptIds.size === 0) return;
   await loadActivityHistory(userId);
   const current = peekActivityHistory(userId);
-  if (current?.some((record) => record.org_prompt_id === promptId)) {
-    cacheActivityHistory(userId, current.filter((record) => record.org_prompt_id !== promptId));
+  if (current?.some((record) => promptIds.has(record.org_prompt_id))) {
+    cacheActivityHistory(userId, current.filter((record) => !promptIds.has(record.org_prompt_id)));
   }
 }
