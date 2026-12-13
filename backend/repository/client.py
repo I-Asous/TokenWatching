@@ -18,7 +18,8 @@ shared_http = httpx.Client(http2=True, timeout=30)
 # this is not for actual users...
 @cache
 def get_supabase() -> Client:
-    return create_client(os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_KEY"))
+    return create_client(os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_KEY"),
+                         options=ClientOptions(httpx_client=httpx.Client(http2=False, timeout=30)))
 
 
 # this creates a client wiht the user token so we can make sure any action is based on what the user is allowed to do
