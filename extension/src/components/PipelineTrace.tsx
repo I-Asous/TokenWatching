@@ -12,7 +12,7 @@ export default function PipelineTrace({ runs }: { runs: PipelineRun[] }) {
   if (!latest) return null;
   return <details className="pipeline-trace">
     <summary>
-      <span>trace</span>
+      <span>Trace</span>
       <span className={`pipeline-trace-status pipeline-trace-${latest.status}`}>{STATUS[latest.status]}</span>
     </summary>
     <div className="pipeline-trace-body">

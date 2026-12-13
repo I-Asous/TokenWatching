@@ -2,6 +2,7 @@
 // in-page token chip (a content script can't hold the Clerk session, so the chip asks here)
 import { createClerkClient } from '@clerk/chrome-extension/client';
 import { runOrchestration } from './orchestrator';
+import { markCleanPrompt } from './cleanHistory';
 
 const PUBLISHABLE_KEY = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string;
 const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
@@ -13,10 +14,12 @@ export type ChipCleanResult =
   | { ok: true; finalPrompt: string; wasOptimized: boolean; originalTokens: number | null; tokensSaved: number | null; percentSaved: number | null }
   | { ok: false; reason: 'signed-out' | 'unreachable' | 'failed'; message?: string };
 
-async function sessionToken(): Promise<string | null> {
+async function activeSession(): Promise<{ token: string; userId: string } | null> {
   try {
     const clerk = await createClerkClient({ publishableKey: PUBLISHABLE_KEY, background: true });
-    return (await clerk.session?.getToken()) ?? null;
+    const session = clerk.session;
+    const token = await session?.getToken();
+    return session && token ? { token, userId: session.user.id } : null;
   } catch {
     return null;
   }
@@ -24,12 +27,15 @@ async function sessionToken(): Promise<string | null> {
 
 // The free cleanup only: no LLM call and no API key. The run is saved to History like any other
 async function cleanForChip(prompt: string, target: string, model: string | null): Promise<ChipCleanResult> {
-  const token = await sessionToken();
-  if (!token) return { ok: false, reason: 'signed-out' };
+  const session = await activeSession();
+  if (!session) return { ok: false, reason: 'signed-out' };
   try {
-    const result = await runOrchestration(API_BASE_URL, token, { prompt, target, model, optimizeFurther: false },
-      () => {}, new AbortController().signal);
+    const result = await runOrchestration(API_BASE_URL, session.token, { prompt, target, model, optimizeFurther: false },
+      () => {}, new AbortController().signal, {
+        onSaved: () => { void chrome.runtime.sendMessage({ action: 'prompt-history-updated' }).catch(() => {}); },
+      });
     if (result.error) return { ok: false, reason: 'failed', message: result.error };
+    await markCleanPrompt(session.userId, result.prompt_id).catch(() => {});
     return { ok: true, finalPrompt: result.finalPrompt, wasOptimized: result.wasOptimized,
       originalTokens: result.auditResult?.token_count ?? null, tokensSaved: result.tokensSaved ?? null,
       percentSaved: result.percentSaved ?? null };

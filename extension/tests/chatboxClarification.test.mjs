@@ -24,11 +24,16 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
   const state = [];
   const requests = [];
   const applied = [];
+  const inserted = [];
   const uploads = [];
   const stageCallbacks = [];
+  let cleanIntroSaves = 0;
   let cursor = 0;
   let tree;
-  const mockReact = { ...React, useEffect() {}, useRef: (current) => ({ current }),
+  const mockReact = { ...React,
+    useEffect() {},
+    useId: () => "clean-info",
+    useRef(initial) { return state[cursor++] ??= { current: initial }; },
     useState(initial) {
       const index = cursor++;
       if (!(index in state)) state[index] = initial;
@@ -38,7 +43,8 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
   const imports = {
     react: mockReact,
     "@clerk/chrome-extension": { useAuth: () => ({ userId: "user-test" }) },
-    "../settings": { loadApiKey: async () => "example-key" },
+    "../settings": { loadApiKey: async () => "example-key", loadSkipCleanIntro: async () => false,
+      saveSkipCleanIntro: async () => { cleanIntroSaves += 1; } },
     "../api": { useApi: () => async () => ({}), useOrchestrator: () => async (request, onStage) => {
       requests.push(request);
       stageCallbacks.push(onStage);
@@ -54,7 +60,10 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
     },
     "../audit": { runAudit: async () => { throw new Error("Unexpected audit request"); } },
     "../auditHistory": { saveAuditHistory: async () => {} },
-    "../autoApply": { prepareAutoApply: async () => null, autoApplyResult: async (source, result) => {
+    "../autoApply": { prepareAutoApply: async () => null, insertIntoChat: async (target, text) => {
+      inserted.push({ target, text });
+      return null;
+    }, autoApplyResult: async (source, result) => {
       applied.push(result);
       return { source, message: null };
     } },
@@ -79,7 +88,10 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
   });
   const Component = compiled.exports.default;
   globalThis.window = { dispatchEvent() {} };
-  function update() { cursor = 0; tree = Component(); }
+  function update() {
+    cursor = 0;
+    tree = Component();
+  }
   function nodes(node) {
     if (!node || typeof node !== "object") return [];
     if (Array.isArray(node)) return node.flatMap(nodes);
@@ -93,7 +105,7 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
   async function settle() { await new Promise((resolve) => setImmediate(resolve)); update(); }
   update();
   return {
-    requests, applied, uploads,
+    requests, applied, uploads, inserted,
     traces: () => nodes(tree).filter((node) => node.type?.displayName === "PipelineTrace").map((node) => node.props.runs),
     stage(value) { stageCallbacks.at(-1)(value); update(); },
     flush: settle,
@@ -132,8 +144,12 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
       nodes(tree).find((node) => node.type === "textarea").props.onChange({ target: { value } });
       update();
     },
-    async reoptimize() {
-      nodes(tree).find((node) => node.type === "button" && node.props["aria-label"] === "Run again").props.onClick();
+    async reoptimize(label = "rerun") {
+      nodes(tree).find((node) => node.type === "button" && text(node) === label).props.onClick();
+      await settle();
+    },
+    async insertResult() {
+      nodes(tree).find((node) => node.type === "button" && text(node).startsWith("insert into chat")).props.onClick();
       await settle();
     },
     // each finished result carries its text on data-result, whichever view (diff or clean) is showing
@@ -151,20 +167,27 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
       update();
     },
     visibleResult: () => nodes(tree).some((node) => node.props?.["data-result"] === firstResult.finalPrompt),
-    // "Make clearer" (the AI pass); clean() is the free Enter path
+    cleanIntro: () => ({
+      trigger: nodes(tree).find((node) => node.props?.["aria-label"] === "Clean prompt"),
+      dialog: nodes(tree).find((node) => node.props?.className === "clean-intro"),
+      confirm: nodes(tree).find((node) => node.type === "button" && text(node) === "run clean"),
+      remember: nodes(tree).find((node) => node.type === "input" && node.props.type === "checkbox"),
+      close: nodes(tree).find((node) => node.type === "button" && text(node) === "close"),
+      saves: cleanIntroSaves,
+    }),
     async send(label = "Make clearer") {
       nodes(tree).find((node) => node.type === "textarea" && node.props.className === "composer-textarea").props.onChange({ target: { value: prompt } });
       update();
-      nodes(tree).find((node) => node.type === "button" && node.props["aria-label"] === label).props.onClick();
+      nodes(tree).find((node) => node.type === "button" && (node.props["aria-label"] ?? text(node)) === label).props.onClick();
       await settle();
     },
-    clean() { return this.send("Clean prompt"); },
+    clean() { return this.send("run clean"); },
     clear(index = 0) {
       nodes(tree).filter((node) => node.type === "button" && node.props["aria-label"] === "Clear this result")[index].props.onClick();
       update();
     },
     clearAll() {
-      nodes(tree).find((node) => node.type === "button" && text(node) === "clear all").props.onClick();
+      nodes(tree).find((node) => node.type === "button" && text(node) === "Clear all").props.onClick();
       update();
     },
     async skipQuestions() {
@@ -173,6 +196,46 @@ function chatbox(responses, prompt = original, contextOutcome = { context: [] })
     },
   };
 }
+
+test("Home inserts the displayed result into chat when requested", async () => {
+  const app = chatbox([firstResult]);
+  await app.send();
+  await app.insertResult();
+  assert.deepEqual(app.inserted, [{ target: null, text: firstResult.finalPrompt }]);
+  assert.match(app.detailsText(), /Inserted into the chat/);
+});
+
+test("Clean opens its explanation and only Run Clean starts the free pass", async () => {
+  const app = chatbox([firstResult]);
+  const { trigger, dialog, confirm } = app.cleanIntro();
+  assert.equal(trigger.props.popoverTarget, dialog.props.id);
+  assert.equal(trigger.props.onClick, undefined);
+  assert.equal(trigger.props.disabled, true);
+  assert.equal(confirm.props.disabled, true);
+  assert.equal(app.requests.length, 0);
+  app.setDraft("  \n  ");
+  assert.equal(app.cleanIntro().trigger.props.disabled, true);
+  app.setDraft("A prompt to clean");
+  assert.equal(app.cleanIntro().trigger.props.disabled, false);
+  await app.clean();
+  assert.equal(app.requests[0].optimizeFurther, false);
+});
+
+test("opting out of the Clean explanation saves the choice and future clicks run directly", async () => {
+  const app = chatbox([firstResult]);
+  app.setDraft("A prompt to clean");
+  app.cleanIntro().remember.props.onChange({ target: { checked: true } });
+  await app.flush();
+  app.cleanIntro().close.props.onClick();
+  await app.flush();
+  assert.equal(app.cleanIntro().saves, 1);
+  assert.equal(app.cleanIntro().dialog, undefined);
+  assert.equal(app.cleanIntro().trigger.props.popoverTarget, undefined);
+  assert.equal(app.requests.length, 0);
+  await app.send("Clean prompt");
+  assert.equal(app.requests[0].optimizeFurther, false);
+  assert.equal(app.cleanIntro().trigger.props.disabled, true);
+});
 
 test("Chatbox asks only the agent's own questions, in the chat, and waits to paste while it asks", async () => {
   const app = chatbox([askedResult]);
@@ -189,10 +252,25 @@ test("Clean runs only the free cleanup: no AI pass and no API key needed", async
   const result = { ...firstResult, vagueness: { level: "clear", questions: [] }, canOptimizeFurther: true };
   const app = chatbox([result]);
   await app.clean();
-  assert.deepEqual(app.requests[0], { prompt: original, target: "chatgpt", model: null, context: [], optimizeFurther: false });
+  assert.deepEqual(app.requests[0], { prompt: original, target: null, model: null, context: [], optimizeFurther: false });
   assert.deepEqual(app.results(), [result.finalPrompt]);
   assert.equal(app.traces()[0][0].label, "Cleanup");
   assert.deepEqual(app.applied, [result]);
+});
+
+test("a Clean result can be made clearer with AI using the cleaned text", async () => {
+  const cleaned = { ...firstResult, finalPrompt: "Help me plan a community garden." };
+  const clearer = { ...firstResult, finalPrompt: "Plan a community garden." };
+  const app = chatbox([cleaned, clearer]);
+  await app.clean();
+  assert.ok(app.buttons().includes("make cleaner"));
+  assert.ok(!app.buttons().includes("rerun"));
+  app.setDraft("My next prompt.");
+  await app.reoptimize("make cleaner");
+  assert.deepEqual(app.requests[1], { prompt: cleaned.finalPrompt, target: null, model: null, context: [], optimizeFurther: true });
+  assert.deepEqual(app.results(), [cleaned.finalPrompt, clearer.finalPrompt]);
+  assert.equal(app.conversationLayout().draft, "My next prompt.");
+  assert.ok(app.buttons().includes("rerun"), "The AI result can still be rerun");
 });
 
 test("the free vagueness questions aren't asked when the agent chose to rewrite", async () => {
@@ -386,7 +464,7 @@ test("Reoptimize submits the displayed result as a new turn and retains uploaded
   const nextFile = { name: "next.pdf", size: 12, lastModified: 2 };
   app.attach([nextFile]);
   await app.reoptimize();
-  assert.deepEqual(app.requests[1], { prompt: first.finalPrompt, target: "chatgpt", model: null, context, optimizeFurther: true });
+  assert.deepEqual(app.requests[1], { prompt: first.finalPrompt, target: null, model: null, context, optimizeFurther: true });
   assert.deepEqual(app.results(), [first.finalPrompt, second.finalPrompt]);
   assert.equal(app.conversationLayout().turns, 2);
   assert.equal(app.conversationLayout().draft, "My next, unrelated prompt.");

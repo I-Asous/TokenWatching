@@ -6,7 +6,7 @@ type ValidationScoreProps = {
 // The Validator's score as ten square cells, filled up to the score
 export default function ValidationScore({ score, passed }: ValidationScoreProps) {
   const value = score !== null && Number.isFinite(score) && score >= 0 && score <= 10 ? score : null;
-  const status = value === null ? "not scored" : passed ? "passed validation" : "did not pass validation";
+  const status = value === null ? "Not scored" : passed ? "Passed validation" : "Did not pass validation";
 
   return (
     <div className="validator-score" role="img" aria-label={value === null

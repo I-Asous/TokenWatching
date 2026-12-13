@@ -2,6 +2,7 @@ import { useAuth } from '@clerk/chrome-extension';
 import { useCallback, useEffect, useRef } from 'react';
 import { runOrchestration, type OrchestrationRequest, type OrchestrationResponse } from './orchestrator';
 import { loadApiKey } from './settings';
+import { markCleanPrompt } from './cleanHistory';
 
 export function useApi() {
   const { getToken } = useAuth();
@@ -52,10 +53,14 @@ export function useOrchestrator() {
         delete request.apiKey;
       }
       const apiBaseUrl = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
-      return await runOrchestration(apiBaseUrl, token, request, onStage, controller.signal, {
+      const result = await runOrchestration(apiBaseUrl, token, request, onStage, controller.signal, {
         ...(onDraft ? { onDraft } : {}),
         onSaved: () => { window.dispatchEvent(new Event('prompt-history-updated')); },
       });
+      if (!request.optimizeFurther && !result.error) {
+        await markCleanPrompt(userId, result.prompt_id).catch(() => {});
+      }
+      return result;
     } finally {
       cancel?.removeEventListener('abort', abort);
       controllers.current.delete(controller);

@@ -19,23 +19,22 @@ const counts = [
   { id: "repetition", label: "Repeated instructions", count: 2 },
 ];
 const render = (props = {}) => renderToStaticMarkup(createElement(AuditIssueChart, {
-  counts: [], auditCount: 0, periodLabel: "This Week", loading: false, error: "", ...props,
+  counts: [], auditCount: 0, loading: false, error: "", ...props,
 }));
 
-test("names the highest-count category and renders accessible bars in descending order", () => {
+test("highlights the highest-count category and renders accessible tags in descending order", () => {
   const unsorted = [counts[2], counts[0], counts[1]];
   const html = render({ counts: unsorted, auditCount: 10 });
-  assert.match(html, /Most Flagged Issues/);
-  assert.match(html, /This Week/);
-  assert.match(html, /Your most common source of unnecessary tokens: <strong>Politeness &amp; filler<\/strong>/);
+  assert.match(html, /Most flagged issues/);
+  assert.match(html, /\(03\) →/);
+  assert.match(html, /audit-issue-chart-tag-top[^>]*>.*?\[01\] Politeness &amp; filler/);
   assert.match(html, /<ul[^>]+aria-label="History entries flagging each issue"/);
   for (const label of ["Politeness &amp; filler", "Wordiness", "Repeated instructions"]) {
     assert.ok(html.includes(label));
   }
   for (const count of [8, 4, 2]) {
-    assert.match(html, new RegExp(`<strong[^>]*>${count}<span[^>]*> saved entries</span>`));
+    assert.match(html, new RegExp(`<span>${count}<span[^>]*> saved entries</span>`));
   }
-  for (const width of [100, 50, 25]) assert.ok(html.includes(`width:${width}%`));
   const list = html.slice(html.indexOf("<ul"));
   assert.ok(list.indexOf("Politeness &amp; filler") < list.indexOf("Wordiness"));
   assert.ok(list.indexOf("Wordiness") < list.indexOf("Repeated instructions"));
@@ -56,9 +55,7 @@ test("distinguishes no completed audits from completed audits with no flags", ()
 
 test("loading and failed reads do not claim that audits are clean or absent", () => {
   const loading = render({ loading: true });
-  assert.match(loading, /Loading audit history/);
   assert.match(loading, /aria-busy="true"/);
-  assert.match(loading, /role="status"/);
   const failed = render({ error: "Could not load saved audit findings." });
   assert.match(failed, /Could not load saved audit findings/);
   assert.match(failed, /role="alert"/);
@@ -72,8 +69,8 @@ test("available categories remain visible during loading or partial read failure
   for (const state of [{ loading: true }, { error: "Some saved audit findings could not be loaded." }]) {
     const html = render({ counts, auditCount: 10, ...state });
     assert.match(html, /Wordiness/);
-    assert.match(html, /width:50%/);
-    assert.match(html, /Your most common source of unnecessary tokens: <strong>Politeness &amp; filler<\/strong>/);
+    assert.match(html, /\[02\] Wordiness/);
+    assert.match(html, /audit-issue-chart-tag-top[^>]*>.*?\[01\] Politeness &amp; filler/);
     assert.doesNotMatch(html, /No issues flagged|No saved History entries/);
     if (state.error) assert.match(html, /Showing available audit data/);
   }
@@ -87,12 +84,12 @@ test("leaves zero-count categories out of the ranking and omits technical captio
   assert.doesNotMatch(html, /Counts use the saved audit and optimization entries in History|Each category counts once|An entry can flag multiple categories/);
 });
 
-test("replaces coverage and source breakdowns with the top-category summary", () => {
+test("omits coverage and source breakdowns when ranking issues", () => {
   const html = render({
     counts, auditCount: 10, optimizationAuditCount: 0, auditOnlyCount: 10,
     missingOptimizationCount: 37, historyEntryCount: 47,
   });
-  assert.match(html, /Your most common source of unnecessary tokens: <strong>Politeness &amp; filler<\/strong>/);
+  assert.match(html, /audit-issue-chart-tag-top[^>]*>.*?\[01\] Politeness &amp; filler/);
   assert.doesNotMatch(html, /saved entries with auditor findings|Includes .*optimization entries|saved History entries have auditor findings available|do not include saved auditor flags yet/);
 });
 

@@ -33,11 +33,11 @@ export default function ChatReply({ disabled, asking, onSend, onSkip }: ChatRepl
     <div className="reply-bar">
       <textarea className="reply-input" value={draft} maxLength={2000} disabled={disabled} rows={1}
         aria-label="Reply to Token Watching"
-        placeholder={asking ? "answer, or tell it what you want" : "tell it what to change"}
+        placeholder={asking ? "Answer, or tell it what you want" : "Tell it what to change"}
         onChange={(event) => setDraft(event.target.value)} onKeyDown={sendOnEnter} />
       <button type="submit" className="reply-send" disabled={disabled || !draft.trim()}
         aria-label={asking ? "Rewrite with answers" : "Send"} title={asking ? "Rewrite with answers (Enter)" : "Send (Enter)"}>↵</button>
     </div>
-    {asking && onSkip && <button type="button" className="link reply-skip" disabled={disabled} onClick={onSkip}>skip the questions</button>}
+    {asking && onSkip && <button type="button" className="link reply-skip" disabled={disabled} onClick={onSkip}>Skip the questions</button>}
   </form>;
 }

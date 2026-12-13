@@ -115,12 +115,12 @@ export default function QuestionBlanks({ prompt, clarifications, answers, onAnsw
 
   return <section className="blanks" aria-label="The agent's questions">
     <div className="row row-inv paused-bar"><div className="split">
-      <span className="b"><span className="pause-icon" aria-hidden="true" />paused · {count} {count === 1 ? "blank" : "blanks"} to fill</span>
+      <span className="b"><span className="pause-icon" aria-hidden="true" />Paused · {count} {count === 1 ? "blank" : "blanks"} to fill</span>
       <span className="num">{filled} / {count} filled</span>
     </div></div>
 
     <div className="row">
-      <p className="cap meta">your prompt · tap a yellow blank</p>
+      <p className="cap meta">Your prompt · tap a yellow blank</p>
       <p className="blank-prompt">
         {promptSegments(prompt, clarifications).map((segment, key) => {
           if ("text" in segment) return <span key={key}>{segment.text}</span>;
@@ -144,7 +144,7 @@ export default function QuestionBlanks({ prompt, clarifications, answers, onAnsw
             <span className="cap meta answer-k">{blankLabel(clarification, index)}</span>
             <span className="answer-v"><span aria-hidden="true">✓ </span>{shortAnswer(answers[index]!)}</span>
             <button type="button" className="link" disabled={disabled}
-              aria-label={`Change your answer to: ${clarification.question}`} onClick={() => reopen(index)}>change</button>
+              aria-label={`Change your answer to: ${clarification.question}`} onClick={() => reopen(index)}>Change</button>
           </li>
         : null)}
     </ul>}
@@ -164,22 +164,22 @@ export default function QuestionBlanks({ prompt, clarifications, answers, onAnsw
         <form className="blank-own" onSubmit={submitTyped}>
           {current.options.length > 0
             ? <input className="field" value={draft} maxLength={500} disabled={disabled} aria-label="Type your own answer"
-                placeholder="or type your own…" onChange={(event) => setDraft(event.target.value)} onKeyDown={typedKey} />
+                placeholder="Or type your own…" onChange={(event) => setDraft(event.target.value)} onKeyDown={typedKey} />
             : <textarea className="field" value={draft} rows={2} maxLength={1500} disabled={disabled}
-                aria-label="Type your answer" placeholder="type your answer…"
+                aria-label="Type your answer" placeholder="Type your answer…"
                 onChange={(event) => setDraft(event.target.value)} onKeyDown={typedKey} />}
-          <button type="submit" className="btn" disabled={disabled || !draft.trim()}>set</button>
+          <button type="submit" className="btn" disabled={disabled || !draft.trim()}>Set</button>
         </form>
       </div>
     </div>}
 
     <div className="row"><div className="btns">
       <button type="button" className="btn btn-fill" disabled={disabled || !allFilled} onClick={() => void send()}>
-        continue <span className="key">↵</span>
+        Continue <span className="key">↵</span>
       </button>
-      <button type="button" className="link" disabled={disabled} onClick={onSkip}>skip</button>
+      <button type="button" className="link" disabled={disabled} onClick={onSkip}>Skip</button>
       <span className="spacer" />
-      <button type="button" className="link" disabled={disabled} onClick={onTypeInstead}>type a reply instead</button>
+      <button type="button" className="link" disabled={disabled} onClick={onTypeInstead}>Type a reply instead</button>
     </div></div>
   </section>;
 }

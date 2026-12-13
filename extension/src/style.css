@@ -104,21 +104,41 @@ textarea.field, .composer-textarea { resize: vertical; min-height: 96px; display
 /* ---------- lists ---------- */
 .li { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 12px var(--pad-x); border-bottom: 1px solid var(--rule); text-align: left; }
 button.li:hover { background: var(--panel); }
-.li-open, button.li-open:hover { background: var(--ink); color: var(--paper); border-bottom-color: var(--ink); }
+.li-open, button.li-open:hover { background: #dedede; color: var(--ink); }
 .li-time { width: 52px; flex: none; font-variant-numeric: tabular-nums; }
 .li-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity .li[aria-expanded="true"] { align-items: flex-start; }
+.activity .li[aria-expanded="true"] .li-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .li-v { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; }
 .findings li { display: flex; gap: var(--gap); padding: 6px 0; border-top: 1px solid var(--rule); }
 .findings li:first-child { border-top: 0; }
 
 /* ---------- diff ---------- */
 .diff { line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
-.del { background: var(--highlight); color: var(--ink); padding: 1px 4px; }
+.diff .del { background: var(--highlight); color: var(--ink); }
 .result-prompt { white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--lh); }
 
 /* ---------- home ---------- */
 .prompt-results-section { display: flex; flex-direction: column; }
 .chat-turn { display: flex; flex-direction: column; border-bottom: 2px solid var(--ink); }
+.clean-intro {
+  position: fixed;
+  inset: 0;
+  width: min(350px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: 16px;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 15%);
+  overflow: auto;
+}
+.clean-intro h2 { font-size: var(--fs); }
+.clean-intro p { margin-top: 10px; font-size: var(--fs-sm); }
+.clean-intro-preference { display: flex; align-items: center; gap: 7px; margin-top: 12px; font-size: var(--fs-sm); cursor: pointer; }
+.clean-intro-preference input { margin: 0; accent-color: var(--ink); }
+.clean-intro .btns { margin-top: 14px; }
 .chat-turn > .row:last-child { border-bottom: 0; }
 .prompt-editor-section { display: flex; flex-direction: column; }
 .stage-list .li { min-height: 40px; padding: 8px var(--pad-x); }
@@ -155,6 +175,7 @@ button.li:hover { background: var(--panel); }
   gap: 6px; padding: 0 10px; font-size: var(--fs-sm); white-space: nowrap; }
 .action + .action { border-left: 1px solid var(--ink); }
 .action-primary { flex: 1.8; background: var(--ink); color: var(--paper); }
+.action-clearer { flex: 1.5; text-align: center; white-space: normal; }
 .action:hover:not(:disabled) { background: var(--panel); }
 .action-primary:hover:not(:disabled) { background: var(--ink-2); }
 .action:disabled { color: var(--off); }
@@ -219,6 +240,24 @@ button.li:hover { background: var(--panel); }
 .validator-score-bar span.on { background: var(--ink); }
 
 /* ---------- activity ---------- */
+.activity-filter-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+.activity-delete-actions { justify-content: flex-end; }
+.activity-delete-actions button:disabled { opacity: .45; }
+.activity-delete-entry { cursor: pointer; }
+.activity-delete-entry input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--ink); }
+.history-actions { flex-wrap: nowrap; align-items: center; gap: 6px; }
+.history-actions > .btn { min-height: 36px; padding-inline: 8px; gap: 4px; font-size: var(--fs-xs); }
+.history-diff-switch { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: auto; font-size: var(--fs-xs); }
+.history-diff-switch .seg { align-self: center; }
+.history-diff-switch .seg > button { padding-inline: 8px; font-size: var(--fs-xs); }
+@media (max-width: 420px) {
+  .history-actions { gap: 4px; }
+  .history-actions > .btn { padding-inline: 5px; }
+  .history-actions .key { display: none; }
+}
+@media (max-width: 330px) {
+  .history-diff-switch > span { display: none; }
+}
 .kpis { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--rule); }
 .kpi { padding: 12px var(--pad-x); border-left: 1px solid var(--rule); display: flex; flex-direction: column; min-width: 0; }
 .kpi:first-child { border-left: 0; }

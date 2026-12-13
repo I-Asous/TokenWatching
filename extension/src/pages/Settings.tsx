@@ -2,15 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { useClerk, useUser } from "@clerk/chrome-extension";
 import { DEFAULT_PREFERENCES, loadPreferences, savePreferences, type UserPreferences } from "../settings";
 import ApiKeySettings from "../components/ApiKeySettings";
+import OnOff from "../components/OnOff";
 
 type SaveState = { field: keyof UserPreferences; status: "saving" | "saved" | "failed" } | null;
-
-function OnOff({ label, value, onChange }: { label: string; value: boolean; onChange: (value: boolean) => void }) {
-  return <div className="seg" role="group" aria-label={label}>
-    <button type="button" aria-pressed={value} onClick={() => onChange(true)}>on</button>
-    <button type="button" aria-pressed={!value} onClick={() => onChange(false)}>off</button>
-  </div>;
-}
 
 // Frame 12: a ruled list grouped by job. Every change saves on its own, and a ✓ appears beside the control
 export default function Settings() {
@@ -65,28 +59,28 @@ export default function Settings() {
   }
 
   const mark = (field: keyof UserPreferences) => save?.field === field
-    ? <span role="status" className={save.status === "failed" ? "b" : "meta"}>{save.status === "saved" ? "✓" : save.status === "failed" ? "not saved" : "…"}</span>
+    ? <span role="status" className={save.status === "failed" ? "b" : "meta"}>{save.status === "saved" ? "✓" : save.status === "failed" ? "Not saved" : "…"}</span>
     : null;
   const email = user?.primaryEmailAddress?.emailAddress ?? "";
 
   return (
     <main className="view">
-      {!isLoaded ? <p className="row" role="status">loading…</p> : <>
+      {!isLoaded ? <p className="row" role="status">Loading…</p> : <>
         {loadError && <p className="row b" role="alert">{loadError}</p>}
 
-        <p className="row row-grey cap">insertion</p>
+        <p className="row row-grey cap">Insertion</p>
         <div className="row">
           <div className="split">
-            <span id="auto-apply-label">insert result into chat automatically</span>
+            <span id="auto-apply-label">Insert result into chat automatically</span>
             <span className="split">{mark("autoApplyOptimizedPrompt")}
               <OnOff label="Insert result into chat automatically" value={preferences.autoApplyOptimizedPrompt}
                 onChange={(value) => void update("autoApplyOptimizedPrompt", { autoApplyOptimizedPrompt: value })} /></span>
           </div>
-          <p className="meta">Accepted results replace the draft in ChatGPT or Claude. Nothing is sent: you review and send it.</p>
+          <p className="meta">Accepted results replace the draft in CHATGPT or CLAUDE. Nothing is sent: you review and send it.</p>
         </div>
         <div className="row">
           <div className="split">
-            <span>token chip on chat pages</span>
+            <span>Token chip on chat pages</span>
             <span className="split">{mark("showTokenChip")}
               <OnOff label="Token chip on chat pages" value={preferences.showTokenChip}
                 onChange={(value) => void update("showTokenChip", { showTokenChip: value })} /></span>
@@ -94,13 +88,13 @@ export default function Settings() {
           <p className="meta">A token count and a Clean button on the chat box itself.</p>
         </div>
 
-        <p className="row row-grey cap">ai pass</p>
+        <p className="row row-grey cap">AI pass</p>
         <ApiKeySettings />
 
-        <p className="row row-grey cap">account</p>
+        <p className="row row-grey cap">Account</p>
         <div className="row"><div className="split">
-          <span className="li-text">{email || "signed in"}</span>
-          <button type="button" className="link" onClick={() => void signOut()}>sign out</button>
+          <span className="li-text">{email || "Signed in"}</span>
+          <button type="button" className="link" onClick={() => void signOut()}>Sign out</button>
         </div></div>
       </>}
     </main>

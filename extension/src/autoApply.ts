@@ -61,7 +61,7 @@ export async function autoApplyResult(source: PromptSource | null, result: Optim
     }) as { applied?: boolean; reason?: string; promptText?: string } | undefined;
     if (response?.applied) return {
       source: { ...source, promptText: response.promptText ?? result.finalPrompt },
-      message: `Optimized prompt added to ${target === "claude" ? "Claude" : "ChatGPT"}. Ready for you to review and send.`,
+      message: `Optimized prompt added to ${target === "claude" ? "CLAUDE" : "CHATGPT"}. Ready for you to review and send.`,
     };
     if (response?.reason === "permission-disabled") return unchanged();
     if (response?.reason === "draft-changed" || response?.reason === "page-changed") {
@@ -76,7 +76,7 @@ export async function autoApplyResult(source: PromptSource | null, result: Optim
 // Puts text into the active ChatGPT or Claude chat box because the person pressed Insert (or I). Unlike the
 // automatic fill this needs no setting: it's their click. Resolves to a message to show, or null when it worked
 export async function insertIntoChat(target: string | null, text: string): Promise<string | null> {
-  const site = target === "claude" ? "Claude" : target ? "ChatGPT" : "ChatGPT or Claude";
+  const site = target === "claude" ? "CLAUDE" : target ? "CHATGPT" : "ChatGPT or Claude";
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const tabTarget = getPromptTarget(tab?.url ?? "");

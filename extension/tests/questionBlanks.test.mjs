@@ -88,20 +88,20 @@ function staticBlanks(props) {
 
 test("the paused state shows the prompt with yellow blanks, the count, and the first question open", () => {
   const html = staticBlanks();
-  assert.match(html, /paused · 2 blanks to fill/);
+  assert.match(html, /Paused · 2 blanks to fill/);
   assert.match(html, /0 \/ 2 filled/);
   assert.match(html, /class="blank"[^>]*>it ▾/);
   assert.match(html, /class="blank"[^>]*>better ▾/);
   assert.match(html, /What does &quot;it&quot; refer to\?/, "The first unanswered question is open");
   assert.match(html, /<textarea/, "A question with no options takes a typed answer");
-  assert.match(html, /disabled="">continue/, "Continue waits for every answer");
+  assert.match(html, /disabled="">Continue/, "Continue waits for every answer");
 });
 
 test("an answered blank shows its answer and folds into an answer row with change", () => {
   const html = staticBlanks({ answers: ["the intro", null] });
   assert.match(html, /class="blank blank-done"[^>]*>the intro ▾/);
   assert.match(html, /class="answer-row"/);
-  assert.match(html, />change</);
+  assert.match(html, />Change</);
   assert.match(html, /1 \/ 2 filled/);
   assert.match(html, /What should &quot;better&quot; mean here\?/, "The next unanswered question is open");
   assert.match(html, /aria-pressed="false"[^>]*><span class="pill-key" aria-hidden="true">1<\/span>shorter/);
@@ -180,7 +180,7 @@ test("a tapped option shows a check, then folds into an answer and the next blan
     mock.timers.tick(250);
     assert.deepEqual(app.answers(), ["the intro", "clearer"]);
     assert.equal(app.openQuestion(), undefined, "Nothing is left to open");
-    assert.equal(app.button("continue").props.disabled, false);
+    assert.equal(app.button("Continue").props.disabled, false);
   } finally {
     mock.timers.reset();
   }
@@ -192,11 +192,11 @@ test("typed answers, change and continue send every answer as one reply", async 
   assert.deepEqual(app.answers(), ["the intro paragraph", null]);
   assert.equal(app.openQuestion(), 'What should "better" mean here?');
   app.typed("punchier");
-  assert.equal(app.button("continue").props.disabled, false);
-  app.button("change").props.onClick();
+  assert.equal(app.button("Continue").props.disabled, false);
+  app.button("Change").props.onClick();
   assert.equal(app.openQuestion(), 'What does "it" refer to? Paste it or name it.', "Change reopens that question");
   app.typed("the summary");
-  await app.button("continue").props.onClick();
+  await app.button("Continue").props.onClick();
   assert.deepEqual(app.sent, ["It: the summary\nGoal: punchier"]);
 });
 
