@@ -6,7 +6,7 @@ langsmith>=0.16.0
 deepeval>=4.3.4
 typesafe-sdk
 #Eval-only: streams wop/just-user-prompts for scripts/eval_hf_sample.py
-datasets>=3.0
+datasets>=5.2.0
 #Eval reports: scripts/report_calibration.py
 matplotlib
 reportlab
