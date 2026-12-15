@@ -1,7 +1,7 @@
 -r requirements.txt
 pylint
 pytest
-langsmith>=0.16.0
+langsmith>=0.16.3
 #Eval-only: the Jev judge (scripts/jev_judge.py)
 deepeval>=4.3.4
 typesafe-sdk
