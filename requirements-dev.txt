@@ -3,7 +3,7 @@ pylint
 pytest
 langsmith>=0.16.0
 #Eval-only: the Jev judge (scripts/jev_judge.py)
-deepeval>=4.3.4
+deepeval>=4.3.6
 typesafe-sdk
 #Eval-only: streams wop/just-user-prompts for scripts/eval_hf_sample.py
 datasets>=3.0
