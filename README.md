@@ -32,7 +32,7 @@ Token Watching sits on top of the AI tools people already use (ChatGPT, Claude.a
 3. On request ("Make clearer", ⌘Enter), rewrites the prompt with an AI pass for a clearer, more direct prompt, and checks the rewrite still asks for the same thing (free local checks, then an AI Validator). The AI pass runs on the Anthropic API key you add in Settings. Secrets and personal data in the prompt (API keys, passwords, emails, phone numbers, card numbers) are swapped for placeholders on this machine before the AI pass sees them, and put back in the result
 4. Lets you reply to the result: answer the questions it asks about a vague prompt, or say what to change, and it runs again with your reply. Files can be attached to a prompt: they're saved with it, and the AI pass is told their names (not their contents) so it keeps "this file" pointing at them
 5. Optionally puts the result back into the chat box for you to review and send (off by default, in Settings)
-6. Keeps every run in Activity: search it, run a past prompt again, and see which audit issues come up most
+6. Keeps every run in Activity: search it, open a prompt to see every stage of its runs, run a past prompt again, delete it, see your totals for a day, week, month or year (prompts sent, tokens and money saved), and see which audit issues come up most
 
 The same tools work outside the browser too: an [MCP server](mcp_server/README.md) exposes token counting, the audit, the free cleanup and the AI rewrite (`clarify_prompt`) to Claude Desktop, Claude Code, VS Code / GitHub Copilot, Cursor and any other MCP client.
 
@@ -180,11 +180,17 @@ TokenWatching/
 ├── backend/                    # FastAPI API
 │   ├── main.py                 # App entry point (uvicorn main:app)
 │   ├── auth.py                 # Clerk token verification, CORS origins
-│   ├── routes/                 # /orchestrator (POST and /ws), /prompts, /optimized-prompts, /prompt-w-optimized,
-│   │                           # /audits, /validations, /contexts (attachments and their upload URLs), /users/stats
+│   ├── routes/                 # /orchestrator (POST and /ws), /prompts (list, details, delete), /optimized-prompts,
+│   │                           # /prompt-w-optimized (history), /audits, /validations, /contexts (attachments and
+│   │                           # their upload URLs), /users/stats
 │   ├── service/                # RunOrchestrator: runs the pipeline and saves every stage to Supabase
 │   ├── repository/             # Supabase queries
-│   └── schema/                 # Pydantic models
+│   ├── schema/                 # Pydantic models
+│   ├── util/                   # Shared helpers (decorators)
+│   └── migrations/             # One-off SQL migrations, run in Supabase
+│
+├── supabase/
+│   └── reference/              # The current schema: tables, RPC functions, views, and the Clerk webhook Edge Function
 │
 ├── extension/                  # Chrome extension (MV3): React + TypeScript side panel, built with Vite + @crxjs/vite-plugin
 │   ├── manifest.json           # Extension manifest (side panel, ⌥⇧O / ⌥⇧K commands)
@@ -196,11 +202,13 @@ TokenWatching/
 │   │   ├── promptCapture.ts    # Finding the chat box and replacing its text
 │   │   ├── orchestrator.ts     # WebSocket client for /orchestrator/ws
 │   │   ├── api.ts              # Backend calls; adds your Anthropic API key to "Make clearer" requests
-│   │   ├── settings.ts         # Preferences (strictness, auto-apply, token chip) and the API key
+│   │   ├── settings.ts         # Preferences (auto-apply, token chip) and the API key
 │   │   ├── context.ts          # File attachments uploaded as context
-│   │   ├── autoApply.ts, clarify.ts, promptDiff.ts, sessionTurns.ts, tokenEstimate.ts, ...
+│   │   ├── GoogleTab.tsx       # Google sign-in, run in its own tab
+│   │   ├── autoApply.ts, clarify.ts, promptDiff.ts, promptDetails.ts, sessionTurns.ts, tokenEstimate.ts, ...
+│   │   ├── hooks/              # useStats (/users/stats), useAuditIssueStats
 │   │   ├── pages/              # Chatbox (home), Activity, Settings, Login
-│   │   └── components/         # AuditFindings, ChatReply, QuestionBlanks, PipelineTrace, ApiKeySettings, Shortcuts, ...
+│   │   └── components/         # AuditFindings, ChatReply, QuestionBlanks, PipelineTrace, PromptDetails, AuditIssueChart, ...
 │   └── tests/                  # node --test unit tests
 │
 ├── dashboard/                  # React + TypeScript (Vite), Clerk: currently the Google sign-in hand-off for the extension
@@ -208,6 +216,7 @@ TokenWatching/
 ├── evals/
 │   ├── prompts.jsonl           # The 1,000-case eval set
 │   ├── sources/                # Hand-written cases it's built from
+│   ├── training/               # Labeled pairs for training a local judge, kept separate from the eval set
 │   └── results/                # Eval and calibration runs (.jsonl, .summary.json, .report.pdf)
 │
 ├── scripts/
@@ -218,10 +227,17 @@ TokenWatching/
 │   ├── report_calibration.py   # PDF report of a calibration run
 │   ├── judge.py, jev_judge.py, embed_judge.py, nli_judge.py   # Eval-only judges
 │   ├── calibrate_claude_tokens.py   # Measures the Claude-to-o200k token ratio
+│   ├── eval_gate.py            # What the Optimizer would have added for prompts the gate skips
+│   ├── eval_hf_sample.py       # Stress-test sample from a large public prompt set
+│   ├── traces.py               # Browses the local trace store
+│   ├── build_training_set.py, build_nli_checks.py, train_nli_lora.py   # Training a LoRA adapter for the NLI judge
+│   ├── dspy_validator.py       # Offline experiment: a DSPy-written Validator prompt
 │   ├── overseer/               # oversee.py (the Overseer's loop) and tools.py (what the MCP server exposes)
 │   └── package_extension.py    # Validates manifest.json and zips the whole build output (extension/dist)
 │
 ├── tests/                      # pytest: agents, backend (auth, CORS, access control, websocket), eval scripts
+│   ├── db/                     # Repository, orchestrator and RLS tests against a real Supabase test project
+│   └── e2e/                    # Eval prompts through the extension's client code, backend and Supabase (tests/e2e/README.md)
 ├── config/
 │   ├── prices.yaml             # Per-model prices and cache/batch modifiers
 │   ├── lessons.jsonl           # The Overseer's kept lessons for the Validator
@@ -230,6 +246,8 @@ TokenWatching/
 ├── requirements.txt            # Runtime deps (anthropic, tiktoken, spacy, textstat, fastapi, supabase, ...)
 ├── requirements-dev.txt        # + pylint, pytest, langsmith, eval-only judges and report deps
 ├── requirements-embed.txt      # Eval-only local judges (sentence-transformers, pulls in torch)
+├── requirements-dspy.txt       # The DSPy experiment only (scripts/dspy_validator.py)
+├── requirements-train.txt      # NLI judge training only (scripts/train_nli_lora.py)
 ├── pylintrc.toml               # Pylint config (CI fails below fail-under score)
 ├── pytest.ini                  # Pytest config (skips `live` tests unless run with -m live)
 └── .env                        # Local secrets, never committed
@@ -247,6 +265,8 @@ pytest              # offline tests only, no API key needed
 pytest -m live      # live Validator tests (needs ANTHROPIC_API_KEY)
 cd extension && npm test                  # extension unit tests
 ```
+
+The tests in `tests/db/` run against a separate Supabase test project with two Clerk test users. They need `TEST_SUPABASE_URL`, `TEST_SUPABASE_KEY`, `TEST_SUPABASE_PUB_KEY` and `CLERK_SECRET_KEY` in `.env`, are skipped without them, and refuse to run if the test URL is the same as `SUPABASE_URL`.
 
 Without the spaCy model or `cmudict`, those checks are skipped with a warning and their tests are skipped, so the rest still runs. On macOS with the python.org Python, run `Install Certificates.command` (in the Python folder under Applications) first, or the `cmudict` download fails with `CERTIFICATE_VERIFY_FAILED`.
 
@@ -269,6 +289,10 @@ cd backend && PYTHONPATH=.. uvicorn main:app --reload
 # or with Docker, from the repo root:
 docker build -t tokenwatching . && docker run -p 8000:8000 --env-file .env tokenwatching
 ```
+
+### Database
+
+The backend needs a Supabase project with the schema in `supabase/reference/`. Run `functions.sql`, then `tables.sql`, then `views.sql` in the Supabase SQL editor (the tables' triggers need the functions first). Then deploy `clerk-webhook.ts` as an Edge Function with `CLERK_WEBHOOK_SECRET` set, and add a Clerk webhook for `user.created`, `user.updated` and `user.deleted` that points at it, so signing up creates the user's row. [supabase/reference/README.md](supabase/reference/README.md) describes every table, the RPC functions and how access works.
 
 ### MCP server
 
@@ -315,7 +339,6 @@ Configured in [`.github/dependabot.yml`](.github/dependabot.yml). Review and mer
 - **Testing & CI:** pytest (offline + live suites), node:test, pylint, GitHub Actions, Dependabot
 - **Future Goals**
 
-  - **Dashboard:** usage and savings views (Tailwind, Recharts)
   - **Deployment:** Railway/Render (backend), Vercel (dashboard)
 
 ---
