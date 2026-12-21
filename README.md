@@ -13,9 +13,9 @@ Token Watching is a Chrome extension for ChatGPT and Claude. A small chip above 
 | Name                   | Role                                                                       |
 | ---------------------- | -------------------------------------------------------------------------- |
 | Islam Asous            | Agents & Orchestrator                                                      |
-| Maida Kucevic          | API & Data Layer (routes, DB, cost calc)                                   |
+| Maida Kucevic          | API & Data Layer (routes, DB, cost calc) & Data Analysis                   |
 | Vincenzo Monterosso    | Integration & Infra (CORS, deployment, testing, error handling, user auth) |
-| Alejandro Moya Ramirez | Frontend (extension UI/UX) & Data Analysis                                 |
+| Alejandro Moya Ramirez | Frontend (extension UI/UX)                                                 |
 
 ---
 

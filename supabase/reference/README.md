@@ -7,12 +7,13 @@ What the Token Watching Supabase (Postgres) database looks like right now, so yo
 | [tables.sql](tables.sql) | All 13 tables, foreign keys, triggers, grants and row-level security policies |
 | [functions.sql](functions.sql) | Trigger functions and the RPC functions the backend calls |
 | [views.sql](views.sql) | `prompt_with_optimized`, the history view |
+| [clerk-webhook.ts](clerk-webhook.ts) | The Supabase Edge Function that receives Clerk webhooks and creates, updates and deletes rows in `users` |
 
 To recreate the database from scratch you would run `functions.sql`, then `tables.sql`, then `views.sql`. The tables' triggers need the functions to exist first.
 
 ## How access works
 
-- **Users** come from Clerk. A Clerk webhook handled in Supabase keeps `users` in sync. Deleting a user deletes everything they own.
+- **Users** come from Clerk. A Clerk webhook handled in Supabase ([clerk-webhook.ts](clerk-webhook.ts)) keeps `users` in sync. Deleting a user deletes everything they own.
 - **Reads:** the backend queries as the logged-in user with their Clerk JWT. Row-level security only returns rows where `user_id` matches the JWT's `sub`.
 - **Writes:** only the backend writes, with the service key, which skips row-level security. Users get `select` on every table. The one other thing they can do is `delete` their own prompts, and that delete cascades to everything under the prompt.
 - `user_id` is copied onto every table so each security policy checks a single column. Composite foreign keys `(user_id, parent_id)` make sure a child row always has the same `user_id` as its parent.
