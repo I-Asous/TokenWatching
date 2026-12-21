@@ -337,8 +337,9 @@ Configured in [`.github/dependabot.yml`](.github/dependabot.yml). Review and mer
 - **Dashboard:** React 19 + TypeScript (Vite), linted with oxlint
 - **Evals:** Claude Opus 5.5 judge, DeepEval's JevEval (TypeSafe), local bge-m3 embeddings and DeBERTa NLI (sentence-transformers), matplotlib + reportlab reports
 - **Testing & CI:** pytest (offline + live suites), node:test, pylint, GitHub Actions, Dependabot
+- **Deployment:** backend on Render (Docker image, secrets as environment variables); extension submitted to the Chrome Web Store (awaiting review) and downloadable from GitHub Releases
 - **Future Goals**
 
-  - **Deployment:** Railway/Render (backend), Vercel (dashboard)
+  - **Dashboard:** usage and savings views (Tailwind, Recharts)
 
 ---
